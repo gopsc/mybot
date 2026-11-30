@@ -40,14 +40,14 @@ test = ["pytest>=9.1.1,<10", "ruff>=0.17,<1", "PySide6>=6.10,<7"]
 camera = ["av>=19.0.2,<20"]
 web = ["httpx>=0.28,<1", "beautifulsoup4>=4.12,<5"]
 # MCP 2 renamed the low-level Server API; the server targets the 1.x contract.
-mcp = ["mcp>=1.30,<2"]
+mcp = ["mcp>=1.30,<3"]
 agent = [
   "pydantic-ai-slim[openai,anthropic,mcp]>=2.61,<3",
   "anthropic>=2.3,<3",
   # fastmcp-slim 4 requires mcp>=2.3, which renamed the low-level Server API used
   # by pymybot/mcp_server.py; the 3.x line speaks the 1.x contract.
-  "fastmcp-slim[client]>=3.3,<4",
-  "mcp>=1.30,<2",
+  "fastmcp-slim[client]>=3.3,<5",
+  "mcp>=1.30,<3",
 ]
 # spidev publishes source-first releases for most Linux/Python combinations, so it
 # stays opt-in; smbus2 is pure Python and ships as a base Linux dependency.
