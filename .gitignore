@@ -17,3 +17,4 @@ Thumbs.db
 # Stray source-tree bundle dirs shadow modules/robots/scripts; see pymybot/paths.py.
 /assets/
 /.tmp/
+/ppt_work/

@@ -31,6 +31,12 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The agent's project inventory listed only top-level `scripts/*.mt`
+  basenames, so subdirectory scripts such as `spider/std.mt` looked absent
+  and the model declined to run them even though `list_scripts` could see
+  them. The inventory now walks the scripts root recursively and shows
+  relative paths; the entry cap rose from 24 to 96 and the byte budget still
+  bounds the section.
 - The CLI agent ended the whole session, reporting success, when a console
   line was not valid text: `TextIOWrapper.readline` raised
   `UnicodeDecodeError` (a `ValueError`), which was treated as EOF. A backspace

@@ -12,7 +12,7 @@ from pathlib import Path
 
 MAX_WORKSPACE_ENTRIES = 24
 MAX_ROBOT_ENTRIES = 12
-MAX_SCRIPT_ENTRIES = 24
+MAX_SCRIPT_ENTRIES = 96
 MAX_SKILL_ENTRIES = 16
 MAX_MODULE_ENTRIES = 12
 _TRUNCATION = "# truncated by project-context budget"
@@ -101,7 +101,13 @@ class ProjectContext:
     def _script_lines(self):
         if self.scripts is None or not self.scripts.is_dir():
             return []
-        names = _relative_names(self.scripts, "*.mt", MAX_SCRIPT_ENTRIES)
+        try:
+            names = sorted(item.relative_to(self.scripts).as_posix()
+                           for item in self.scripts.rglob("*.mt")
+                           if item.is_file() and not item.is_symlink())
+        except OSError:
+            return []
+        names = names[:MAX_SCRIPT_ENTRIES]
         if not names:
             return []
         return ["Trusted action scripts (relative to the scripts root): " + ", ".join(names)]

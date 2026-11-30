@@ -98,6 +98,18 @@ def test_project_context_lists_inventory_and_caches(tmp_path):
     assert "second.mt" in context.render().text
 
 
+def test_project_context_lists_nested_scripts(tmp_path):
+    scripts = tmp_path / "scripts"
+    (scripts / "spider").mkdir(parents=True)
+    (scripts / "top.mt").write_text("x", encoding="utf-8")
+    (scripts / "spider" / "std.mt").write_text("x", encoding="utf-8")
+    (scripts / "spider" / "rght-hand.mt").write_text("x", encoding="utf-8")
+    text = ProjectContext(scripts=scripts, budget=4096).render().text
+    assert "top.mt" in text
+    assert "spider/std.mt" in text
+    assert "spider/rght-hand.mt" in text
+
+
 def test_project_context_budget_zero_is_empty(tmp_path):
     (tmp_path / "a.txt").write_text("x", encoding="utf-8")
     result = ProjectContext(workspace=tmp_path, budget=0).render()
