@@ -64,6 +64,44 @@ def test_relay_controller_chain():
     robot.deactivate()
 
 
+def test_question_cell_echoes_call_result_immediately(modules, capsys):
+    with Robot(probe_sql(), module_paths=modules) as robot:
+        capsys.readouterr()
+        outputs = robot.run("@Action\ndev.value;\n1;\n?;\n@")
+    assert [o["value"] for o in outputs] == [1, 0]
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    echoed = json.loads(lines[0])
+    assert echoed["count"] == 2 and echoed["value"] == 0
+
+
+def test_plain_cells_never_echo(modules, capsys):
+    with Robot(probe_sql(), module_paths=modules) as robot:
+        capsys.readouterr()
+        robot.run("@Action\ndev.value;\n1;\n2;\n@")
+    assert capsys.readouterr().out == ""
+
+
+def test_dash_inherits_question_echo(modules, capsys):
+    with Robot(probe_sql(), module_paths=modules) as robot:
+        capsys.readouterr()
+        outputs = robot.run("@Action\ndev.value;\n?;\n-;\n@")
+    assert [o["value"] for o in outputs] == [0, 0]
+    lines = capsys.readouterr().out.splitlines()
+    assert [json.loads(line)["count"] for line in lines] == [1, 2]
+
+
+def test_question_echoes_only_the_marked_column(modules, capsys):
+    sql = probe_sql("INSERT INTO Probe(name,fail) VALUES('dev2','no');")
+    with Robot(sql, module_paths=modules) as robot:
+        capsys.readouterr()
+        outputs = robot.run("@Action\ndev.value dev2.value;\n? 5;\n@")
+    assert [o["value"] for o in outputs] == [0, 5]
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["value"] == 0
+
+
 def test_variable_capture_conditional_loop_and_scope(modules):
     with Robot(probe_sql(), module_paths=modules) as robot:
         result = robot.run("""@Vars

@@ -254,6 +254,7 @@ class ActionRunner:
                 raise ScriptError(f"Action row {row_index} does not match header column count")
             parameters: dict[str, dict] = {}
             captures: dict[str, list[tuple[str, tuple, str]]] = {}
+            echoes: set[str] = set()
             # Entire row is evaluated before ANY device plays. Captured values
             # become visible to subsequent rows/blocks, never same-row cells.
             for col, raw in enumerate(row):
@@ -262,6 +263,10 @@ class ActionRunner:
                 raw = previous[col] if raw == "-" else raw
                 previous[col] = raw
                 if raw == "-" and device in phase_devices:
+                    continue
+                if raw == "?":
+                    # '?' sends no parameter; the call's result is echoed live.
+                    echoes.add(device)
                     continue
                 body = expr_body(raw)
                 if body is not None:
@@ -295,7 +300,7 @@ class ActionRunner:
                     variable = self.registry.require(device)
                     if variable.kind in _SCALARS:
                         raise ScriptError(f"@Action target '{device}' must be a driver, daemon or reflex")
-                if device not in parameters and device not in captures:
+                if device not in parameters and device not in captures and device not in echoes:
                     continue
                 if action is not None:
                     result = self._call_reflex(action, parameters.get(device, {}), sink)
@@ -305,6 +310,8 @@ class ActionRunner:
                     self._apply_capture(result, var, keys, path)
                 if action is None:
                     sink.add(result)
+                if device in echoes:
+                    print(dumps(result), flush=True)
                 self.budget.check()
         return sink.items
 
