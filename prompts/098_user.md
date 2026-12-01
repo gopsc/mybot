@@ -13,6 +13,7 @@ run_action_script(script="spider/left-turn.mt", vars={"D": "30"})。
 头部摄像头云台移动（调整相机朝向，不是机体移动）：spider/head-mv.mt
 （s9 水平、s10 垂直，中位均为 90 度）。
 必须通过 vars 同时注入 H（水平差异）和 V（垂直差异），范围 -45 到 45，可为负数；
+方向约定：H 为正往左、为负往右；V 为正往下、为负往上。
 不需要移动的方向传 0，缺任一个都会执行失败。例如：
 run_action_script(script="spider/head-mv.mt", vars={"H": "10", "V": "-5"})。
 
