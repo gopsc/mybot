@@ -14,7 +14,8 @@ release; security and reproducibility work takes precedence.
 ## 0.3.x — operator experience
 
 - [ ] First-run model setup wizard in the GUI (no shared key, no hidden default).
-- [ ] Guided hardware discovery for UART/FTDI devices.
+- [ ] In-GUI guided hardware discovery (the CLI `discover` command already
+  covers read-only UART/FTDI/I2C/SPI enumeration).
 - [x] Action-script editor with syntax highlighting and dry-run.
 - [ ] Sampling charts and a session timeline in the GUI.
 - [x] Bounded conversation transcripts under `~/.mybot/sessions`

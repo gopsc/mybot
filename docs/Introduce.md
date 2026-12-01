@@ -68,7 +68,7 @@ Windows 使用 `.venv\Scripts\pip` 和 `.venv\Scripts\python`。
 输出是一行 JSON：
 
 ```json
-{"ok":true,"command":"run","outputs":[{"slept":1,"result":"OK"}]}
+{"ok":true,"command":"run","outputs":[{"result":"OK","slept":1}]}
 ```
 
 ### 2. 打开 GUI
