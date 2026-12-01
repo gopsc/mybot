@@ -8,7 +8,7 @@ name   value;
 
 @Action
   s1.A  s2.A    s3.A  s4.A    s5.A  s6.A    s7.A  s8.A    spk.F  spk.delay;	# column name
-  $(S)     -    $(S)     -    $(S)     -    $(S)     -       10        200;	# stand
+  $(S)     0    $(S)     0    $(S)     0    $(S)     0       10        200;	# stand
      -    45       -     -       -    45       -     -        -        100;
 $(S+D)     -       -     -  $(S+D)     -       -     -        -         50;	# stand
 
