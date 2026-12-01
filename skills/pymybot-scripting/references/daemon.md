@@ -9,7 +9,7 @@ chunk）与 `modules/lib/sensor_aggregate.lua`（聚合）。
 ```sql
 CREATE TABLE Daemon (
     name     String,
-    chunk    String,   -- 采样 chunk，模块相对路径，缺省 lib/sensor_daemon.lua
+    chunk    String,   -- 采样 chunk，模块相对路径，必填（通常为 lib/sensor_daemon.lua）
     driver   String,   -- 器件驱动名（sensor_daemon 必填）
     proto    String,   -- i2c（缺省）/ spi / uart / virt
     path     String,   -- 总线路径（缺省 i2c:/dev/i2c-1，spi:/dev/spidev0.0）

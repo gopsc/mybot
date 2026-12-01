@@ -19,7 +19,7 @@ The suite must run without physical hardware. The `test` extra includes
 PySide6; GUI tests use Qt's offscreen platform and run on headless CI. Agent
 tests are not allowed to silently skip when dependencies are missing in the
 agent channel—`ci_smoke.py agent` fails instead. The agent channel installs
-`.[agent,mcp,test]` so `tests/test_mcp*.py` run there rather than skip.
+`.[agent,mcp,web,test]` so `tests/test_mcp*.py` and the web-tool tests run there rather than skip.
 
 ## General commands
 

@@ -119,7 +119,7 @@ pymybot prompts restore --all --yes          # 先备份，再恢复全部默认
 
 `--context-bytes` 控制工程上下文预算（0 关闭，默认 4096）。`--intent auto` 会先判断这次请求是查看、控制、编写还是诊断，只开放对应的工具并收紧预算；混合请求取工具并集，识别不出的闲聊保持原样。
 
-联网工具默认关闭：`--web` 打开 HTTPS 抓取，配了 `--search-endpoint` 才有 SearXNG 搜索。私网/回环地址、超长正文和重定向都会被拒绝，每次请求仍然要审批（`--allow-web` 可以预先批准）。
+联网工具默认关闭：`--web` 打开 HTTPS 抓取，配了 `--search-endpoint` 才有 SearXNG 搜索。私网/回环地址、超长正文会被拒绝；重定向每跳都重新校验目标地址，最多跟随 3 跳。每次请求仍然要审批（`--allow-web` 可以预先批准）。
 
 `mcp.json` 用 Claude Desktop/Cursor 的 `mcpServers` 格式。外部服务是以宿主用户权限运行的可信进程，不是沙箱；结果按 64 KiB 限界，异常回执标成“结果未知”，不会自动重试。
 

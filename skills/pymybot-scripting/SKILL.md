@@ -47,7 +47,7 @@ references 内的相对路径均以仓库根 `mybot/` 为基准。
 10. 默认拒绝物理设备、非回环网络与宿主命令执行（`--allow-hardware` 才放开）；virt 总线、`loop://` 与回环 HTTP（127.0.0.1/localhost/[::1]）不需要该开关。
 11. 使用顶层 `@Reflex(name)` 命名块，无 `name` 列，可声明多个但不得重名或嵌套声明；仅由 `reflexName.varName`
     表头调用。MT `@Trigger` 和旧无名 `@Reflex` 在解析时拒绝；SQL trigger 完全保留。
-12. Reflex 根 body 可声明 Alias/Vars 局部默认值，实参按数值/文本类型覆盖；Action/控制块内不可声明，Struct 仍仅顶层。
+12. Alias/Vars/Struct 可声明在顶层与任意 Action/控制块/Reflex body 内（块级作用域，退出即恢复，内层可遮蔽外层）；Reflex 根声明充当局部默认值，实参按数值/文本类型覆盖。
     默认值、参数及所有内部捕获（含全局 Struct 写入）逐次调用隔离，退出即恢复；用外层 `f.capture` 显式取得最后一次内部器件结果。
     参数保护、precision、递归预算等完整规则见 `references/action-mt.md` 第 7 节，勿沿用旧捕获传播语义。
 
@@ -63,8 +63,7 @@ references 内的相对路径均以仓库根 `mybot/` 为基准。
 .venv/bin/python -m pytest    # 全量回归
 ```
 
-新驱动应配 `tests/fixtures/virt/<驱动小写>_virt.{sql,mt}` 夹具
-（机制见 `tests/test_migrated_drivers.py`，已有 40 对范本）。
+新驱动应配 `tests/fixtures/virt/<驱动小写>_virt.{sql,mt}` 夹具（机制见 `tests/test_migrated_drivers.py`，已有 41 对范本）。
 
 ## 兜底：以源码为准
 

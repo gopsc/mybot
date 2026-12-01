@@ -17,7 +17,7 @@ the state of the repository.
 
 ## Release checklist
 
-1. The default branch (`gui-mybot`) is green on every CI channel.
+1. The default branch (`main`) is green on every CI channel.
 2. Version bumped in `pymybot/__init__.py`, `pyproject.toml` and `CITATION.cff`.
    The tag must equal all three version sources; the release workflow rejects
    a mismatch.
@@ -48,7 +48,7 @@ the state of the repository.
 
 ## Branch and tag policy
 
-- Default branch (`gui-mybot`) — only long-lived branch.
+- Default branch (`main`; historically `gui-mybot`) — the only long-lived branch.
 - `feat/*`, `fix/*`, `docs/*`, `ci/*`, `chore/*` — short-lived, deleted after
   merge.
 - `archive/*` tags preserve historical implementation branches.

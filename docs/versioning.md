@@ -44,9 +44,12 @@ Active archive tags (resolvable in the repository):
 | Tag | Meaning |
 | --- | --- |
 | `v0.2.0` | First reproducible monorepo release |
-| `v0.3.0` | Configurable history byte budget |
+| `v0.3.0` | Configurable history byte budget (`--max-history-bytes`) |
 | `v0.3.1` | Session transcripts, transcript pruning, Nuitka/PyAV bundles |
 | `v0.3.1beta` | Pre-release asset; superseded by `v0.3.1` |
+| `v0.4.0` | Runtime prompt layers (SOUL/USER/STATS), MCP server and client, abort with `safe()` hooks, named Reflex blocks |
+| `v0.5.0` | GUI editor tab, best-effort abort via serve/GUI, `pymybot new` scaffold, Struct JSON values as text |
+| `v0.5.0+plus` | Block-level MT scope, double-quoted cells, `discover`/`assets` commands, DNS-rebinding hardening |
 
 Retired tags (removed from the remote, kept only as historical notes):
 

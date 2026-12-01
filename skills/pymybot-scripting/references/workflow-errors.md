@@ -16,7 +16,7 @@ Source: 命令与开关的权威是 [docs/cli.md](../../../docs/cli.md)，测试
     ▼
 （可选）加 tests/fixtures/virt/ 夹具进 pytest
     │  约定：<驱动小写>_virt.sql + <驱动小写>_virt.mt 成对；
-    │  机制见 tests/test_migrated_drivers.py（40 对既有夹具）
+    │  机制见 tests/test_migrated_drivers.py（41 对既有夹具）
     ▼
 写真机结构（与虚拟 SQL 分别命名！）
     │  pymybot run --allow-hardware --robot robots/<任务>_real.sql ...
@@ -126,4 +126,4 @@ HTTP/TCP 的回环主机（`127.0.0.1` / `localhost` / `[::1]`）默认可用，
 | HAL 桥接 | `modules/lib/HAL.lua`、`modules/lib/hal/{i2c,spi}.lua` |
 | 虚拟总线 | `modules/lib/virtbus.lua`、`modules/lib/virtbus/regmap.lua` |
 | 采样 chunk | `modules/lib/sensor_daemon.lua`、`modules/lib/sensor_aggregate.lua` |
-| 逐驱动无硬件夹具（40 对） | `tests/fixtures/virt/`（机制见 `tests/test_migrated_drivers.py`） |
+| 逐驱动无硬件夹具（41 对） | `tests/fixtures/virt/`（机制见 `tests/test_migrated_drivers.py`） |
