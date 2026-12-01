@@ -86,8 +86,8 @@ class AgentConfig:
     base_url: str | None = None
     api_key_env: str | None = None
     timeout: float = 180
-    request_limit: int = 8
-    tool_calls_limit: int = 16
+    request_limit: int = 20
+    tool_calls_limit: int = 40
     history_turns: int = 6
     history_bytes: int = MAX_HISTORY
     max_context_tokens: int | None = None

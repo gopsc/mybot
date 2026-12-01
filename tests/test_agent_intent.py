@@ -60,7 +60,7 @@ def test_mixed_request_unions_tool_sets():
     decision = classify_intent("write a script and run it with shell")
     assert decision.name == "author"
     assert {"write_file", "edit_file", "run_action_script", "shell"} <= decision.tools
-    assert decision.max_requests == 8 and decision.max_tool_calls == 20
+    assert decision.max_requests == 20 and decision.max_tool_calls == 40
 
 
 def test_no_keywords_stays_unrestricted():

@@ -220,8 +220,8 @@ def parser():
             command.add_argument("--camera-var", action="append", default=[], metavar="NAME", help="allow image capture from this Camera variable; repeatable")
             command.add_argument("--allow-actions", action="store_true", help="start with agent action approval disabled")
             command.add_argument("--allow-hardware", action="store_true", help="start with physical device access checked")
-            command.add_argument("--max-requests", type=bounded_int(1, 100), default=8, help="model requests per task (default: 8)")
-            command.add_argument("--max-tool-calls", type=bounded_int(1, 1000), default=16, help="tool calls per task (default: 16)")
+            command.add_argument("--max-requests", type=bounded_int(1, 100), default=20, help="model requests per task (default: 20)")
+            command.add_argument("--max-tool-calls", type=bounded_int(1, 1000), default=40, help="tool calls per task (default: 40)")
             command.add_argument("--prompt-file", metavar="FILE",
                                  help="additional operator prompt/profile (UTF-8, max 8 KiB); does not replace runtime USER")
             command.add_argument("--context-bytes", type=bounded_int(0, 64 * 1024), default=4 * 1024,
@@ -339,8 +339,8 @@ def parser():
                                  help="preapprove shell commands; requires --enable-shell; grants host-user permissions")
             command.add_argument("--allow-file-writes", action="store_true",
                                  help="preapprove workspace file creation/edits; requires --workspace-dir")
-            command.add_argument("--max-requests", type=bounded_int(1, 100), default=8, help="model requests per task (default: 8)")
-            command.add_argument("--max-tool-calls", type=bounded_int(1, 1000), default=16, help="tool calls per task (default: 16)")
+            command.add_argument("--max-requests", type=bounded_int(1, 100), default=20, help="model requests per task (default: 20)")
+            command.add_argument("--max-tool-calls", type=bounded_int(1, 1000), default=40, help="tool calls per task (default: 40)")
             command.add_argument("--history-turns", type=bounded_int(1, 20), default=6,
                                  help="retained complete conversation turns (default: 6)")
             command.add_argument("--max-history-bytes", type=bounded_int(64 * 1024, 64 * 1024 * 1024),

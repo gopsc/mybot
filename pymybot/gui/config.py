@@ -82,8 +82,8 @@ class GuiConfig:
     camera_vars: list[str] = field(default_factory=list)
     vars: dict[str, str] = field(default_factory=dict)
     timeout: float = 180.0
-    max_requests: int = 8
-    max_tool_calls: int = 16
+    max_requests: int = 20
+    max_tool_calls: int = 40
     history_turns: int = 6
     max_history_bytes: int = 4 * 1024 * 1024
     max_context_tokens: int | None = None
@@ -126,8 +126,8 @@ class GuiConfig:
             camera_vars=_names(self.camera_vars),
             vars=_bindings(self.vars),
             timeout=self.timeout if isinstance(self.timeout, (int, float)) and 0 < self.timeout <= 3600 else 180.0,
-            max_requests=self.max_requests if isinstance(self.max_requests, int) and 1 <= self.max_requests <= 100 else 8,
-            max_tool_calls=self.max_tool_calls if isinstance(self.max_tool_calls, int) and 1 <= self.max_tool_calls <= 1000 else 16,
+            max_requests=self.max_requests if isinstance(self.max_requests, int) and 1 <= self.max_requests <= 100 else 20,
+            max_tool_calls=self.max_tool_calls if isinstance(self.max_tool_calls, int) and 1 <= self.max_tool_calls <= 1000 else 40,
             history_turns=self.history_turns if isinstance(self.history_turns, int) and 1 <= self.history_turns <= 20 else 6,
             max_history_bytes=(self.max_history_bytes if isinstance(self.max_history_bytes, int)
                                and 64 * 1024 <= self.max_history_bytes <= 64 * 1024 * 1024

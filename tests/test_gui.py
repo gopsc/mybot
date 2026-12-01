@@ -120,7 +120,7 @@ def test_config_rejects_hostile_values(tmp_path):
     path.write_text(json.dumps({"timeout": "soon", "max_requests": 0, "api_key_env": "bad name",
                                 "workspace": 5, "python": "x" * 9000}), encoding="utf-8")
     cfg = GuiConfig.load(path)
-    assert cfg.timeout == 180 and cfg.max_requests == 8 and cfg.api_key_env == ""
+    assert cfg.timeout == 180 and cfg.max_requests == 20 and cfg.api_key_env == ""
     assert cfg.workspace == "" and cfg.python == ""
 
 

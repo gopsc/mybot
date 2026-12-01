@@ -25,7 +25,7 @@ TOOLS_BY_INTENT = {
     "author": READ_TOOLS | {"write_file", "edit_file", "update_prompt", "create_skill"},
     "diagnose": READ_TOOLS | {"shell"},
 }
-BUDGETS = {"chat": (3, 4), "inspect": (4, 8), "control": (8, 16),
+BUDGETS = {"chat": (3, 4), "inspect": (4, 8), "control": (20, 40),
            "author": (8, 20), "diagnose": (6, 12)}
 _RULES = {
     "control": ("运行", "执行", "启动", "停止", "自检", "动作", "读取", "采样", "拍照",
@@ -56,8 +56,8 @@ class IntentDecision:
     reason: str
     tools: frozenset[str] = frozenset()
     restricted: bool = True
-    max_requests: int = 8
-    max_tool_calls: int = 16
+    max_requests: int = 20
+    max_tool_calls: int = 40
 
     def allows(self, tool):
         return not self.restricted or tool in self.tools
