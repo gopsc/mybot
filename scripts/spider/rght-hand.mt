@@ -1,8 +1,16 @@
 # 控制蜘蛛，举起右手（右前方），同时需要额外的支撑
-@Action
-s1.A  s2.A  s3.A  s4.A  s5.A  s6.A  s7.A  s8.A  s9.A  s10.A  spk.F  spk.delay;	# column name
-  45     -    45     -    45     -    45     -    90     90     10        200;	# stand
-   -     -     -     -     -     -     -     -     -      -    400        200;
-  90     -     -     -     -     -     -   180     -      -   1000       1000;
-  45     -     -     -     -     -     -     0     -      -     10         20;
+
+# 定义哪个关节是要举起的手，以及哪个关节是要伸出的平衡脚
+@Alias
+name      alias;
+main_hand_x  s6;
+ sub_foot_x  s3;
+main_hand    s8;
+ sub_foot    s1;
 @
+
+@Include
+path;
+up-hand.mt;
+@
+
