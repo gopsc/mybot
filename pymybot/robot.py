@@ -447,11 +447,10 @@ class Robot:
                 runner.declare_scalars(matrices)
                 for name, value in (vars or {}).items():
                     existing = self.registry.get(name)
-                    # Keep numeric variables numeric: metadata $(name) resolves
-                    # through resolve_number, which rejects an Alias.
-                    if existing is not None and existing.kind == "vars":
-                        var = Number(name, str(value), self.registry.resolve_number, precision=existing.precision)
-                    else:
+                    precision = existing.precision if existing is not None and existing.kind == "vars" else None
+                    try:
+                        var = Number(name, str(value), self.registry.resolve_number, precision=precision)
+                    except ScriptError:
                         var = Alias(name, value)
                     self.registry.override(name, var)
                 driver_vars = [var for var in self.registry.values() if isinstance(var, DriverVariable)]
