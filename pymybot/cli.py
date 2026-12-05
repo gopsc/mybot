@@ -365,6 +365,9 @@ def parser():
             command.add_argument("--camera-var", action="append", default=[], metavar="NAME", help="allow image capture from this declared Camera variable; repeatable")
             command.add_argument("--allow-actions", action="store_true",
                                  help="preapprove agent scripts/reads/capture for this session; does NOT imply --allow-hardware")
+            command.add_argument("--enable-dnfs", action="store_true",
+                                 help="expose dnfs tree-note tools (list/read/add/update/delete); writes always need approval. "
+                                      "Configure [server] in --dnfs-config (default ~/.mybot/dnfs.toml)")
             command.add_argument("--workspace-dir", metavar="DIR",
                                  help="enable file tools in this existing directory; file contents may be sent to the model")
             command.add_argument("--enable-shell", action="store_true",

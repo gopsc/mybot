@@ -97,6 +97,7 @@ class GuiConfig:
     intent_mode: str = "auto"
     sandbox_mode: str = "auto"
     enable_web: bool = False
+    enable_dnfs: bool = False
     search_endpoint: str = ""
     session_log: bool = True
     # Tool availability is a preference; approval grants stay runtime-only.
@@ -152,6 +153,7 @@ class GuiConfig:
             sandbox_mode=(self.sandbox_mode if self.sandbox_mode in {"auto", "off", "bwrap"}
                           else "auto"),
             enable_web=bool(self.enable_web),
+            enable_dnfs=bool(self.enable_dnfs),
             search_endpoint=_text(self.search_endpoint, 2048),
             allow_web=bool(self.allow_web and self.enable_web),
             session_log=self.session_log if isinstance(self.session_log, bool) else True,

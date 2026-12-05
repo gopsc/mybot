@@ -626,6 +626,7 @@ class Server:
             "workspaceDir": params.text("workspaceDir", cap=4096),
             "enableShell": params.flag("enableShell"), "allowShell": params.flag("allowShell"),
             "allowFileWrites": params.flag("allowFileWrites"),
+            "enableDnfs": params.flag("enableDnfs"), "dnfsConfig": params.text("dnfsConfig", cap=4096),
         }
         if is_dnfs:
             structure, mods, scripts_dir = _resolve_dnfs(params, key["robot"], key["modulePaths"])
@@ -710,7 +711,9 @@ class Server:
                              sandbox_mode=key.get("sandbox") or "auto",
                              enable_web=key.get("enableWeb", False),
                              allow_web=key.get("allowWeb", False),
-                             search_endpoint=key.get("searchEndpoint") or "")
+                             search_endpoint=key.get("searchEndpoint") or "",
+                             enable_dnfs=key.get("enableDnfs", False),
+                             dnfs_config=key.get("dnfsConfig") or None)
         from .mcp_client import load_servers
         try:
             mcp_servers = load_servers(config.mcp_config)

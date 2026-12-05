@@ -200,6 +200,13 @@ pymybot check --source dnfs --robot spider
 pymybot run   --source dnfs --robot spider --input spider/left-b.mt
 ```
 
+The Agent can also read/write dnfs tree notes through `dnfs_list` / `dnfs_read` /
+`dnfs_add` / `dnfs_update` / `dnfs_delete` when started with `--enable-dnfs`
+(GUI **dnfs 工具** checkbox, or the `enableDnfs` serve parameter). Reads are
+unapproved; every add/update/delete calls the host approval prompt, and all
+results are treated as untrusted data. Writes need a logged-in owner
+(`[server].username` + `MYBOT_DNFS_PASSWORD`) and pass server-side moderation.
+
 ## Examples
 
 ```sh
@@ -308,6 +315,7 @@ Agent mode is documented in the README. The important flags are:
 | `--workspace-dir DIR` | Enable bounded file tools inside `DIR`. |
 | `--enable-shell` | Enable the shell tool inside the workspace; protected prompts require usable bubblewrap, with no unisolated fallback. |
 | `--allow-actions` | Pre-approve action scripts/reads/captures for this session. |
+| `--enable-dnfs` | Expose dnfs tree-note tools `dnfs_list`/`dnfs_read`/`dnfs_add`/`dnfs_update`/`dnfs_delete`. Every add/update/delete requires host approval; connection uses `--dnfs-config` `[server]` (+ `MYBOT_DNFS_PASSWORD` to log in). |
 | `--allow-file-writes` | Pre-approve file creation/editing. |
 | `--allow-shell` | Pre-approve shell commands (requires `--enable-shell`). |
 | `--max-requests`, `--max-tool-calls`, `--max-history-bytes`, `--timeout` | Budgets. `--max-history-bytes` bounds retained conversation history (64 KiB–64 MiB, default 4 MiB). |

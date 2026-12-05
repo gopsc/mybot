@@ -333,6 +333,10 @@ class App(QMainWindow):
             elif mode == "edit":
                 row.addWidget(_button("编辑", self.open_mcp))
             form.addRow(label, row)
+        self.dnfs_toggle = QCheckBox("启用 dnfs 工具（Agent 可读写树状笔记，写需审批）")
+        self.dnfs_toggle.setChecked(bool(self.cfg.enable_dnfs))
+        self.dnfs_toggle.stateChanged.connect(self._sync_config)
+        form.addRow("dnfs 工具", self.dnfs_toggle)
         layout.addWidget(robot)
 
         hardware = QGroupBox("硬件")
@@ -649,6 +653,7 @@ class App(QMainWindow):
         self.cfg.allow_file_writes = self.file_writes_toggle.isChecked()
         self.cfg.allow_shell = self.shell_grant_toggle.isChecked()
         self.cfg.enable_web = self.web_tools_toggle.isChecked()
+        self.cfg.enable_dnfs = self.dnfs_toggle.isChecked()
         self.cfg.allow_web = self.web_grant_toggle.isChecked()
         self.cfg.allow_mcp_tools = self.mcp_tools_toggle.isChecked()
         self.sync_editor()
@@ -668,6 +673,7 @@ class App(QMainWindow):
         self.file_writes_toggle.setChecked(bool(self.cfg.allow_file_writes))
         self.shell_grant_toggle.setChecked(bool(self.cfg.allow_shell))
         self.web_tools_toggle.setChecked(bool(self.cfg.enable_web))
+        self.dnfs_toggle.setChecked(bool(self.cfg.enable_dnfs))
         self.web_grant_toggle.setChecked(bool(self.cfg.allow_web))
         self.mcp_tools_toggle.setChecked(bool(self.cfg.allow_mcp_tools))
         self._sync_role_paths()
@@ -1119,7 +1125,7 @@ class App(QMainWindow):
             "task": task, "role": self.cfg.role or None,
             "robot": self._robot_path(), "scriptsDir": self._scripts_root(),
             "source": self.cfg.source, "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
-            "dnfsRobot": self.cfg.dnfs_robot,
+            "dnfsRobot": self.cfg.dnfs_robot, "enableDnfs": self.cfg.enable_dnfs,
             "cameraSrcDir": _absolute(self.cfg.camera_src_dir, workspace),
             "skillsDir": "" if self.cfg.role else self._skills_root(),
             "mcpConfig": "" if self.cfg.role else self._mcp_root(),
