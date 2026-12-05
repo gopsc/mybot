@@ -293,9 +293,18 @@ def parser():
             continue
         if name in {"serve", "doctor"}:
             continue
-        command.add_argument("--robot", required=True, metavar="FILE", help="structure SQL file (at most 8 MiB)")
+        command.add_argument("--robot", required=True, metavar="FILE", help="structure SQL file (at most 8 MiB);"
+                             " with --source dnfs this is the robot name from dnfs.toml")
         command.add_argument("--module-path", action="append", metavar="DIR", help="trusted Lua module root; repeatable")
         command.add_argument("--camera-src-dir", metavar="DIR", help="explicit local camera image root")
+        command.add_argument("--source", choices=("filesystem", "dnfs"), default="filesystem",
+                             help="where to load structure/drivers/scripts from (default: filesystem)")
+        command.add_argument("--dnfs-config", metavar="FILE",
+                             help="dnfs.toml manifest (default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG)")
+        command.add_argument("--dnfs-robot", metavar="NAME",
+                             help="robot name in dnfs.toml (default: the --robot value)")
+        command.add_argument("--refresh", action="store_true",
+                             help="force re-download of the dnfs cache instead of reusing a matching fingerprint")
         if name in {"check", "run", "agent"}:
             command.add_argument("--input", required=name == "run", metavar="MT", help="direct action script (agent entry requires --no-agent)")
         if name in {"query", "apply-sql"}:
@@ -402,11 +411,13 @@ def parse_args(argv=None):
     args = parser().parse_args(arguments)
     # --robot/--input default to the bundled asset roots: an absolute path or a
     # path that already exists relative to CWD wins, otherwise a bare or relative
-    # name resolves under the bundled robots/scripts root.
-    if getattr(args, "robot", None):
-        args.robot = resolve_asset_relative(args.robot, "robots")
-    if getattr(args, "input", None):
-        args.input = resolve_asset_relative(args.input, "scripts")
+    # name resolves under the bundled robots/scripts root. With --source dnfs the
+    # values are robot/script *names* in dnfs.toml, so leave them untouched.
+    if getattr(args, "source", "filesystem") != "dnfs":
+        if getattr(args, "robot", None):
+            args.robot = resolve_asset_relative(args.robot, "robots")
+        if getattr(args, "input", None):
+            args.input = resolve_asset_relative(args.input, "scripts")
     if args.command == "mcp":
         if args.allow_hardware and not args.allow_execution:
             raise UsageError("--allow-hardware requires --allow-execution")
@@ -702,6 +713,26 @@ def role_command(args):
     return clear_role_history(args.name)
 
 
+def _apply_dnfs_source(args):
+    """When --source dnfs is set, materialise the robot and rewrite path args."""
+    from .source import DnfsSource, SourceError, load_dnfs_config
+    robot_name = getattr(args, "dnfs_robot", None) or args.robot
+    try:
+        config = load_dnfs_config(getattr(args, "dnfs_config", None))
+        layout = DnfsSource(config, refresh=getattr(args, "refresh", False)).prepare(robot_name)
+    except SourceError as exc:
+        raise UsageError(str(exc)) from None
+    args.robot = str(layout.structure)
+    args.module_path = [str(path) for path in layout.module_paths]
+    if getattr(args, "input", None):
+        try:
+            args.input = str(layout.resolve_input(args.input))
+        except SourceError as exc:
+            raise UsageError(str(exc)) from None
+    if hasattr(args, "scripts_dir"):
+        args.scripts_dir = str(layout.scripts_dir)
+
+
 def execute(args, stop):
     if args.command == "new":
         from .scaffold import create_robot
@@ -770,6 +801,8 @@ def execute(args, stop):
                           camera_vars=args.camera_var, timeout=args.timeout,
                           skills_dir=args.skills_dir)
     bindings = session_bindings(args)
+    if getattr(args, "source", "filesystem") == "dnfs":
+        _apply_dnfs_source(args)
     if args.command == "agent":
         try:
             from .agent import run_cli_agent
