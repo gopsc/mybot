@@ -68,6 +68,9 @@ class GuiConfig:
     workspace: str = ""
     python: str = ""
     robot: str = ""
+    source: str = "filesystem"
+    dnfs_config: str = ""
+    dnfs_robot: str = ""
     role: str = ""
     task: str = ""
     scripts_dir: str = ""
@@ -112,6 +115,9 @@ class GuiConfig:
             workspace=_text(self.workspace),
             python=_text(self.python),
             robot=_text(self.robot),
+            source=self.source if self.source in {"filesystem", "dnfs"} else "filesystem",
+            dnfs_config=_text(self.dnfs_config),
+            dnfs_robot=_text(self.dnfs_robot, 256),
             role=_text(self.role, 64),
             task=_text(self.task, 16 * 1024),
             scripts_dir=_text(self.scripts_dir),
@@ -198,6 +204,9 @@ def merge_args(cfg, args):
     overrides = {
         "workspace": getattr(args, "workspace_dir", None),
         "robot": getattr(args, "robot", None),
+        "source": getattr(args, "source", None),
+        "dnfs_config": getattr(args, "dnfs_config", None),
+        "dnfs_robot": getattr(args, "dnfs_robot", None),
         "role": getattr(args, "role", None),
         "task": getattr(args, "task", None),
         "scripts_dir": getattr(args, "scripts_dir", None),

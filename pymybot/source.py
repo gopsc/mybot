@@ -212,7 +212,6 @@ class FilesystemSource:
 
 class DnfsSource:
     """Materialise a robot's subtree from dnfs into a managed cache directory."""
-
     def __init__(self, config: DnfsConfig, *, refresh: bool = False, client: QsontNotesClient | None = None):
         self.config = config
         self.refresh = refresh

@@ -119,6 +119,17 @@ def agent_available():
     return importlib.util.find_spec("pydantic_ai") is not None
 
 
+def _resolve_dnfs(params, robot, module_paths):
+    """Materialise a dnfs robot for an RPC request; returns (structure, mods, scripts)."""
+    from .source import DnfsSource, SourceError, load_dnfs_config
+    try:
+        layout = DnfsSource(load_dnfs_config(params.text("dnfsConfig") or None),
+                            refresh=params.flag("refresh")).prepare(params.text("dnfsRobot") or robot)
+    except SourceError as exc:
+        raise RpcError(INVALID_PARAMS, f"dnfs source: {exc}") from None
+    return str(layout.structure), [str(path) for path in layout.module_paths], str(layout.scripts_dir)
+
+
 class Server:
     def __init__(self, out, stop, *, enable_agent=True, enable_session_log=True):
         self.out = out
@@ -319,6 +330,9 @@ class Server:
         camera = params.text("cameraSrcDir")
         allow_hardware = params.flag("allowHardware")
         bindings = params.bindings("vars")
+        scripts_dir = None
+        if (params.text("source") or "filesystem") == "dnfs":
+            robot_path, module_paths, scripts_dir = _resolve_dnfs(params, robot_path, module_paths)
         self.require_owner("session")
         if self.deactivating is not None:
             raise RpcError(BUSY, "Session is deactivating")
@@ -349,7 +363,8 @@ class Server:
             if cancel.is_set():
                 raise BudgetExceeded("Stop requested; activation rolled back")
             self.robot = robot
-            self.session = {"robot": robot.structure_path, "allowHardware": allow_hardware, "since": time.time()}
+            self.session = {"robot": robot.structure_path, "allowHardware": allow_hardware,
+                            "scriptsDir": scripts_dir, "since": time.time()}
         except BaseException:
             # The owner thread must also clean partially completed activation.
             if "robot" in holder:
@@ -466,7 +481,13 @@ class Server:
         robot = self.require_session()
         self.claim(ident, "run")
         try:
-            path = Path(source).absolute()
+            path = Path(source)
+            scripts_dir = (self.session or {}).get("scriptsDir")
+            if not path.is_absolute() and scripts_dir:
+                candidate = Path(scripts_dir) / source
+                if candidate.is_file():
+                    path = candidate
+            path = path.absolute()
             def run():
                 return robot.run(read_file(path), base_dir=str(path.parent), vars=bindings,
                                  timeout=timeout, cancel=cancel)
@@ -577,10 +598,11 @@ class Server:
         task = params.text("task", required=True, cap=16 * 1024)
         if not task.strip():
             raise RpcError(INVALID_PARAMS, "'task' must not be empty")
+        is_dnfs = (params.text("source") or "filesystem") == "dnfs"
         key = {
             "role": params.text("role", cap=64),
             "robot": params.text("robot", required=True), "modulePaths": params.strings("modulePaths"),
-            "cameraSrcDir": params.text("cameraSrcDir"), "scriptsDir": params.text("scriptsDir", required=True),
+            "cameraSrcDir": params.text("cameraSrcDir"), "scriptsDir": params.text("scriptsDir", required=not is_dnfs),
             "skillsDir": params.text("skillsDir"), "model": params.text("model", "", cap=1024),
             "baseUrl": params.text("baseUrl", cap=2048), "apiKeyEnv": params.text("apiKeyEnv", cap=256),
             "readVars": params.strings("readVars", ident=True), "cameraVars": params.strings("cameraVars", ident=True),
@@ -605,6 +627,11 @@ class Server:
             "enableShell": params.flag("enableShell"), "allowShell": params.flag("allowShell"),
             "allowFileWrites": params.flag("allowFileWrites"),
         }
+        if is_dnfs:
+            structure, mods, scripts_dir = _resolve_dnfs(params, key["robot"], key["modulePaths"])
+            key["robot"] = structure
+            key["modulePaths"] = mods
+            key["scriptsDir"] = scripts_dir
         self.require_owner("agent")
         if self.agent_lock.locked():
             raise RpcError(BUSY, "Another agent turn is running")

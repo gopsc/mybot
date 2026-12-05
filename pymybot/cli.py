@@ -265,6 +265,12 @@ def parser():
                                  help="session alias binding and Alias/Vars structure override; repeatable")
             command.add_argument("--var-env", type=variable_env, action="append", default=[], metavar="NAME=ENVVAR",
                                  help="session alias binding read from an environment variable at run time; repeatable")
+            command.add_argument("--source", choices=("filesystem", "dnfs"), default="filesystem",
+                                 help="load structure/drivers/scripts from the local filesystem or dnfs")
+            command.add_argument("--dnfs-config", metavar="FILE",
+                                 help="dnfs.toml manifest (default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG)")
+            command.add_argument("--dnfs-robot", metavar="NAME", help="robot name in dnfs.toml (default: --robot)")
+            command.add_argument("--refresh", action="store_true", help="force re-download of the dnfs cache")
             continue
         if name == "sessions":
             command.add_argument("--no-agent", action="store_true",
@@ -793,6 +799,8 @@ def execute(args, stop):
         except ModuleNotFoundError as exc:
             raise RuntimeError(f"MCP dependencies unavailable ({exc}); install pymybot[mcp] "
                                "(source checkout: pip install -e '.[mcp]')") from exc
+        if getattr(args, "source", "filesystem") == "dnfs":
+            _apply_dnfs_source(args)
         bindings = session_bindings(args)
         return run_server(stop, robot_path=args.robot, scripts_dir=args.scripts_dir,
                           module_paths=args.module_path, camera_src_root=args.camera_src_dir,

@@ -242,3 +242,47 @@ def test_cli_apply_dnfs_source_rewrites_args(dnfs_server, tmp_path):
     assert args.robot.endswith("spider1.sql")
     assert any(Path(p).name == "modules" for p in args.module_path)
     assert Path(args.scripts_dir).name == "scripts"
+
+
+# --- other entry points wiring --------------------------------------------
+
+class _FakeParams:
+    def __init__(self, data):
+        self._data = data
+
+    def text(self, key, default=None, required=False, cap=None):
+        return self._data.get(key, default)
+
+    def flag(self, key, default=False):
+        return self._data.get(key, default)
+
+
+def test_serve_resolve_dnfs_helper(dnfs_server, tmp_path):
+    from pymybot.serve import _resolve_dnfs
+    base, _ = dnfs_server
+    config_path = tmp_path / "dnfs.toml"
+    write_config(config_path, base, tmp_path / "cache")
+    params = _FakeParams({"dnfsConfig": str(config_path), "dnfsRobot": "demo", "refresh": True})
+    structure, mods, scripts = _resolve_dnfs(params, "demo", None)
+    assert structure.endswith("spider1.sql")
+    assert Path(mods[0]).name == "modules"
+    assert Path(scripts).name == "scripts"
+
+
+def test_gui_cli_args_emits_dnfs_flags():
+    from pymybot.gui.protocol import cli_args
+    args = cli_args("hardware", robot="demo", source="dnfs",
+                    dnfs_config="C:/x/dnfs.toml", dnfs_robot="demo")
+    assert "--source=dnfs" in args
+    assert "--dnfs-config=C:/x/dnfs.toml" in args
+    assert "--dnfs-robot=demo" in args
+    # filesystem mode adds none of the dnfs flags
+    plain = cli_args("hardware", robot="robot.sql", source="filesystem")
+    assert not any(a.startswith("--dnfs") or a == "--source=dnfs" for a in plain)
+
+
+def test_gui_config_source_field_sanitized():
+    from pymybot.gui.config import GuiConfig
+    assert GuiConfig(source="bogus").sanitized().source == "filesystem"
+    good = GuiConfig(source="dnfs", dnfs_robot="spider", dnfs_config="C:/x/dnfs.toml").sanitized()
+    assert good.source == "dnfs" and good.dnfs_robot == "spider"
