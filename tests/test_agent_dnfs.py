@@ -102,3 +102,17 @@ def test_dnfs_title_and_body_bounds():
 
 def test_write_tools_membership():
     assert DNFS_WRITE_TOOLS == {"dnfs_add", "dnfs_update", "dnfs_delete"}
+
+
+def test_error_reason_sanitizes_and_truncates():
+    from pymybot.agent_executor import _error_reason
+    assert _error_reason(ValueError("  a\n\tb  ")) == "a b"
+    assert len(_error_reason(Exception("x" * 1000))) <= 300
+
+
+def test_executor_debug_flag_default_off(tmp_path):
+    from pymybot.agent_executor import RobotExecutor
+    ex = RobotExecutor(str(tmp_path / "r.sql"), scripts_dir=str(tmp_path))
+    assert ex._debug_tool_errors is False
+    ex2 = RobotExecutor(str(tmp_path / "r.sql"), scripts_dir=str(tmp_path), debug_tool_errors=True)
+    assert ex2._debug_tool_errors is True

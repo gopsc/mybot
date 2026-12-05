@@ -368,6 +368,9 @@ def parser():
             command.add_argument("--enable-dnfs", action="store_true",
                                  help="expose dnfs tree-note tools (list/read/add/update/delete); writes always need approval. "
                                       "Configure [server] in --dnfs-config (default ~/.mybot/dnfs.toml)")
+            command.add_argument("--debug-tool-errors", action="store_true",
+                                 help="include a bounded, sanitized driver error reason on stderr and in the tool receipt; "
+                                      "operator opt-in, may reveal driver text")
             command.add_argument("--workspace-dir", metavar="DIR",
                                  help="enable file tools in this existing directory; file contents may be sent to the model")
             command.add_argument("--enable-shell", action="store_true",

@@ -120,6 +120,7 @@ class AgentConfig:
     auto_stats: bool = True
     enable_dnfs: bool = False
     dnfs_config: str | None = None
+    debug_tool_errors: bool = False
 
     def __post_init__(self):
         if type(self.auto_stats) is not bool:
@@ -1330,7 +1331,8 @@ async def run_cli_agent(args, stop):
                              search_endpoint=getattr(args, "search_endpoint", "") or "",
                              auto_stats=not getattr(args, "no_prompt_stats", False),
                              enable_dnfs=getattr(args, "enable_dnfs", False),
-                             dnfs_config=getattr(args, "dnfs_config", None))
+                             dnfs_config=getattr(args, "dnfs_config", None),
+                             debug_tool_errors=getattr(args, "debug_tool_errors", False))
         try:
             from .mcp_client import load_servers
             mcp_servers = load_servers(config.mcp_config)
@@ -1352,7 +1354,7 @@ async def run_cli_agent(args, stop):
                                  read_vars=args.read_var, camera_vars=args.camera_var, stop_event=stop,
                                  vars=getattr(args, "bindings", None),
                                  skills=skills, workspace_dir=args.workspace_dir, enable_shell=args.enable_shell,
-                                 sandbox=config.sandbox_mode)
+                                 sandbox=config.sandbox_mode, debug_tool_errors=config.debug_tool_errors)
         if args.enable_shell:
             print(f"Shell enabled: {describe_backend(config.sandbox_mode)}; "
                   f"approval is still separate.", file=sys.stderr)

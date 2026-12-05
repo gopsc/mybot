@@ -316,6 +316,7 @@ Agent mode is documented in the README. The important flags are:
 | `--enable-shell` | Enable the shell tool inside the workspace; protected prompts require usable bubblewrap, with no unisolated fallback. |
 | `--allow-actions` | Pre-approve action scripts/reads/captures for this session. |
 | `--enable-dnfs` | Expose dnfs tree-note tools `dnfs_list`/`dnfs_read`/`dnfs_add`/`dnfs_update`/`dnfs_delete`. Every add/update/delete requires host approval; connection uses `--dnfs-config` `[server]` (+ `MYBOT_DNFS_PASSWORD` to log in). |
+| `--debug-tool-errors` | Include a bounded, sanitized driver error reason on stderr and in the executed tool's receipt. Operator opt-in; may reveal driver text (secrets/user data). Default off. |
 | `--allow-file-writes` | Pre-approve file creation/editing. |
 | `--allow-shell` | Pre-approve shell commands (requires `--enable-shell`). |
 | `--max-requests`, `--max-tool-calls`, `--max-history-bytes`, `--timeout` | Budgets. `--max-history-bytes` bounds retained conversation history (64 KiB–64 MiB, default 4 MiB). |

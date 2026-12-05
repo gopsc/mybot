@@ -627,6 +627,7 @@ class Server:
             "enableShell": params.flag("enableShell"), "allowShell": params.flag("allowShell"),
             "allowFileWrites": params.flag("allowFileWrites"),
             "enableDnfs": params.flag("enableDnfs"), "dnfsConfig": params.text("dnfsConfig", cap=4096),
+            "debugToolErrors": params.flag("debugToolErrors"),
         }
         if is_dnfs:
             structure, mods, scripts_dir = _resolve_dnfs(params, key["robot"], key["modulePaths"])
@@ -713,7 +714,8 @@ class Server:
                              allow_web=key.get("allowWeb", False),
                              search_endpoint=key.get("searchEndpoint") or "",
                              enable_dnfs=key.get("enableDnfs", False),
-                             dnfs_config=key.get("dnfsConfig") or None)
+                             dnfs_config=key.get("dnfsConfig") or None,
+                             debug_tool_errors=key.get("debugToolErrors", False))
         from .mcp_client import load_servers
         try:
             mcp_servers = load_servers(config.mcp_config)
@@ -734,7 +736,7 @@ class Server:
                                      allow_hardware=key["allowHardware"], read_vars=key["readVars"],
                                      camera_vars=key["cameraVars"], vars=key["vars"], skills=skills,
                                      workspace_dir=workspace, enable_shell=key["enableShell"],
-                                     sandbox=config.sandbox_mode)
+                                     sandbox=config.sandbox_mode, debug_tool_errors=config.debug_tool_errors)
 
             async def confirm(name, arguments):
                 reply = await self.ask_client("confirm", {"tool": name, "arguments": arguments})
