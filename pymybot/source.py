@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import tomllib
 import warnings
@@ -80,6 +81,23 @@ def _safe_relpath(title: str, what: str) -> Path:
     for segment in parts:
         clean.append(_safe_component(segment, f"{what} segment"))
     return Path(*clean)
+
+
+_LUA_REQUIRE = re.compile(r"""require\s*\(?\s*['"]([^'"]+)['"]""")
+
+
+def _lua_requires(text):
+    return _LUA_REQUIRE.findall(text or "")
+
+
+def _require_to_title(target):
+    """Map a Lua require target to a modules-group child title."""
+    name = (target or "").strip()
+    if not name:
+        return None
+    if name.endswith(".lua"):
+        return name
+    return name.replace(".", "/") + ".lua"
 
 
 @dataclass(frozen=True)
@@ -328,19 +346,86 @@ class DnfsSource:
         modules_dir.mkdir(parents=True)
         scripts_dir.mkdir(parents=True)
         # structure SQL
+        name = PurePosixPath(spec.structure).name
         node = self._resolve_path(root_id, spec.structure)
-        data = QsontNotesClient._content_to_bytes(
-            self.client.get_note_content(int(node["id"])), PurePosixPath(spec.structure).name)
-        (robots_dir / PurePosixPath(spec.structure).name).write_bytes(data)
-        # drivers (flat group whose child titles are module-relative paths)
-        for group in spec.modules:
-            group_node = self._resolve_path(root_id, group)
-            self._write_group(group_node, modules_dir, relative=True)
-        # action scripts (group children are single file names under a subdir)
+        data = QsontNotesClient._content_to_bytes(self.client.get_note_content(int(node["id"])), name)
+        (robots_dir / name).write_bytes(data)
+        # drivers: fetch only what this structure needs (approach A), not the whole group
+        self._download_modules(root_id, spec, modules_dir, data.decode("utf-8", "replace"))
+        # action scripts (small set; children are single file names under a subdir)
         for script in spec.scripts:
             group_node = self._resolve_path(root_id, script.group)
             target = scripts_dir / script.subdir if script.subdir else scripts_dir
             self._write_group(group_node, target, relative=False)
+
+    def _download_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
+                          structure_text: str) -> None:
+        """Fetch only drivers the structure instantiates, plus shared libs and their
+        Lua ``require`` closure, instead of the whole modules group."""
+        if not spec.modules:
+            return
+        index: dict[str, dict] = {}
+        for group in spec.modules:
+            group_node = self._resolve_path(root_id, group)
+            for child in self.client.iter_children(int(group_node["id"])):
+                title = child.get("title") or ""
+                if title:
+                    index[title] = child  # metadata only (no content yet)
+        needed = self._needed_module_titles(index, structure_text)
+        if needed is None:  # static analysis unsure -> fetch everything (safe)
+            for title, child in index.items():
+                self._write_indexed_module(modules_dir, title, child)
+            return
+        fetched: set[str] = set()
+        queue = list(needed)
+        while queue:
+            title = queue.pop()
+            if title in fetched or title not in index:
+                continue
+            text = self._write_indexed_module(modules_dir, title, index[title])
+            fetched.add(title)
+            if title.endswith(".lua") and text is not None:
+                for target in _lua_requires(text):
+                    dep = _require_to_title(target)
+                    if dep and dep not in fetched and dep in index:
+                        queue.append(dep)
+
+    def _needed_module_titles(self, index: dict[str, dict], structure_text: str):
+        """Set of module titles the structure needs, or None to fall back to all."""
+        try:
+            from .sql import load_structure
+            tables = load_structure(structure_text)
+        except Exception:
+            return None
+        needed: set[str] = set()
+        for name, table in tables.items():
+            if name in {"Alias", "Vars", "Action"}:
+                continue
+            if len(getattr(table, "rows", ())) <= 1:
+                continue  # declared but no instances -> no driver is loaded
+            if name == "Daemon":
+                return None  # chunk/driver come from Daemon rows -> fetch all (safe)
+            hit = next((name + ext for ext in (".py", ".lua") if name + ext in index), None)
+            if hit is None:
+                return None  # unknown driver -> fetch all (safe)
+            needed.add(hit)
+        # Shared Lua libs, top-level helpers, and every Python driver are cheap to
+        # include and avoid missing an import that only shows up at run time.
+        for title in index:
+            if title.startswith("lib/") or title in {"bitcompat.lua", "dummy.lua"} or title.endswith(".py"):
+                needed.add(title)
+        return needed
+
+    def _write_indexed_module(self, modules_dir: Path, title: str, child: dict):
+        rel = _safe_relpath(title, "module title")
+        path = modules_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = QsontNotesClient._content_to_bytes(self.client.get_note_content(int(child["id"])), title)
+        path.write_bytes(data)
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
 
     def _write_group(self, group_node: dict, dest_root: Path, *, relative: bool) -> None:
         for child in self.client.iter_children(int(group_node["id"])):

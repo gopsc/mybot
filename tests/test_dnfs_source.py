@@ -207,7 +207,8 @@ def test_offline_fallback_uses_cache(dnfs_server, tmp_path):
 def test_unsafe_module_title_is_rejected(dnfs_server, tmp_path):
     _, api = dnfs_server
     basic = next(n for n in api.nodes.values() if n["title"] == "basic")
-    api._add(basic["id"], "../evil.lua", I2C_LUA)
+    # A "lib/" node is always fetched (shared libs), so traversal is exercised.
+    api._add(basic["id"], "lib/../evil.lua", I2C_LUA)
     source, _ = make_source(dnfs_server, tmp_path)
     with pytest.raises(SourceError, match="not a safe path component"):
         source.prepare("demo")

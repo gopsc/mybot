@@ -182,10 +182,15 @@ full annotated schema and defaults.
 The mapping is written by the operator, never by the remote tree, so remote
 content cannot change which node is executed as a driver; downloaded drivers
 still pass the same compile/validate gates and `--allow-hardware` rules as local
-files. The subtree is downloaded once into
-`$MYBOT_HOME/cache/dnfs/<domain>/<robot>/` and reused while its
+files. Loading is **selective**: only the structure SQL, the drivers that
+structure actually instantiates (plus the shared `lib/` Lua modules, their
+`require` closure and all Python drivers) and the action-script groups are
+downloaded -- not the whole `modules` group. The result lands under
+`$MYBOT_HOME/cache/dnfs/<domain>/<robot>/` and is reused while its
 `(id, updated_at)` fingerprint is unchanged; `--refresh` forces a re-download and
-an unavailable site falls back to the last cache with a warning.
+an unavailable site falls back to the last cache with a warning. If the
+structure-analysis is unsure (e.g. a `Daemon` table), it safely falls back to
+fetching the whole group.
 
 The same selection works from `pymybot mcp` (add `--source dnfs`), from the
 `serve` JSON-RPC methods (`session.activate`, `run`, `agent.ask` accept
