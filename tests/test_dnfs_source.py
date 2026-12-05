@@ -286,3 +286,25 @@ def test_gui_config_source_field_sanitized():
     assert GuiConfig(source="bogus").sanitized().source == "filesystem"
     good = GuiConfig(source="dnfs", dnfs_robot="spider", dnfs_config="C:/x/dnfs.toml").sanitized()
     assert good.source == "dnfs" and good.dnfs_robot == "spider"
+
+
+# --- dnfs helper commands --------------------------------------------------
+
+def test_dnfs_command_init_and_list(tmp_path):
+    from pymybot.cli import UsageError, dnfs_command
+    target = tmp_path / "d.toml"
+    out = dnfs_command(argparse.Namespace(dnfs_action="init", path=str(target), force=False))
+    assert Path(out["written"]) == target and target.is_file()
+    with pytest.raises(UsageError):
+        dnfs_command(argparse.Namespace(dnfs_action="init", path=str(target), force=False))
+    listing = dnfs_command(argparse.Namespace(dnfs_action="list", dnfs_config=str(target)))
+    assert [r["name"] for r in listing["robots"]] == ["example"]
+    assert listing["robots"][0]["structure"] == "A2/spider1.sql"
+
+
+def test_dnfs_command_groups_reads_remote(dnfs_server):
+    from pymybot.cli import dnfs_command
+    base, _ = dnfs_server
+    result = dnfs_command(argparse.Namespace(dnfs_action="groups", pid=100, base_url=base, dnfs_config=None))
+    titles = {c["title"] for c in result["children"]}
+    assert {"A2", "basic", "spider", "PTU_2"} <= titles

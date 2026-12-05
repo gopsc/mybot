@@ -31,6 +31,9 @@ python -m pymybot doctor
 | `pymybot new NAME [--dir DIR] [--force]` | Generate a runnable `robots/`, `scripts/` and `modules/` skeleton | No |
 | `pymybot assets list [--kind all\|robots\|modules\|scripts]` | List bundled asset files, read-only | No |
 | `pymybot assets read --kind KIND --path REL` | Print one bundled asset as UTF-8 text, read-only | No |
+| `pymybot dnfs list [--dnfs-config FILE]` | List robots defined in a `dnfs.toml` mapping | No |
+| `pymybot dnfs init [--path FILE] [--force]` | Write an annotated `dnfs.toml` template | No |
+| `pymybot dnfs groups [--pid N] [--base-url URL]` | List remote child nodes (read-only) to author the mapping | No |
 | `pymybot doctor` | Environment/dependency/asset diagnostics, including prompt manifest and safety hashes | No |
 | `pymybot sessions [--prune ...]` | List or prune `~/.mybot/sessions` transcripts | No |
 | `pymybot prompts list` | List runtime prompt layers, hashes and modification status | No |
@@ -113,6 +116,10 @@ See [security.md](security.md#system-prompt-ownership) for the trust limits.
 | `--var NAME=VALUE` | Override a structure `Alias`/`Vars` row before activation, and bind a session alias for action scripts; repeatable. |
 | `--var-env NAME=ENVVAR` | Same, but read the value from an environment variable at run time; repeatable, values stay out of argv. |
 | `--allow-hardware` | Open physical devices, non-loopback HTTP or the Shell driver. |
+| `--source filesystem\|dnfs` | Where to load structure/drivers/scripts from (default `filesystem`). With `dnfs`, `--robot` is a robot name from `dnfs.toml`. |
+| `--dnfs-config FILE` | `dnfs.toml` manifest (default `~/.mybot/dnfs.toml`, or `MYBOT_DNFS_CONFIG`). |
+| `--dnfs-robot NAME` | Robot name to load from the manifest (overrides `--robot`). |
+| `--refresh` | Force re-download of the dnfs cache instead of reusing a matching fingerprint. |
 | `--no-gui` | Keep the terminal interface. |
 | `--no-agent` | Bypass the model; with `--robot` and `--input`, run directly. |
 
@@ -154,6 +161,44 @@ showing them rather than injected values. Agent mode passes the same bindings
 into activation and into every `run_action_script` call; operator bindings win
 over model-supplied `vars`. In the GUI, enter them under **设置 → 变量覆盖**;
 they stay in memory for this launch and are never written to `settings.json`.
+
+## dnfs content source
+
+By default (`--source filesystem`) the controller loads a robot's structure SQL,
+drivers and action scripts from local files: `--robot` is a structure file path
+(a bare name falls back to the bundled `robots/` root), `--input` behaves the same
+under `scripts/`, and drivers come from the `--module-path` directories.
+
+Pass `--source dnfs` to load them from the qsont.me tree-notes site instead. In
+this mode `--robot` is **not a path** but a **robot name** resolving to a
+`[robots.<name>]` table in the operator-owned `dnfs.toml`; `--dnfs-robot` selects
+it explicitly and wins over `--robot`. Each table maps a robot to its subtree
+`root`, a `structure` node, driver group(s) in `modules` and action-script
+group(s) in `scripts`. A driver group's child titles are used as module-relative
+paths, so a title like `lib/hal/i2c.lua` materialises to
+`modules/lib/hal/i2c.lua`. See [`dnfs.toml.example`](dnfs.toml.example) for the
+full annotated schema and defaults.
+
+The mapping is written by the operator, never by the remote tree, so remote
+content cannot change which node is executed as a driver; downloaded drivers
+still pass the same compile/validate gates and `--allow-hardware` rules as local
+files. The subtree is downloaded once into
+`$MYBOT_HOME/cache/dnfs/<domain>/<robot>/` and reused while its
+`(id, updated_at)` fingerprint is unchanged; `--refresh` forces a re-download and
+an unavailable site falls back to the last cache with a warning.
+
+The same selection works from `pymybot mcp` (add `--source dnfs`), from the
+`serve` JSON-RPC methods (`session.activate`, `run`, `agent.ask` accept
+`source`, `dnfsConfig`, `dnfsRobot`, `refresh`) and from the GUI (the
+**机器人上下文** panel exposes **内容源 / dnfs.toml / dnfs 机器人名**).
+
+```sh
+pymybot dnfs init                          # scaffold ~/.mybot/dnfs.toml
+pymybot dnfs list                          # show configured robots
+pymybot dnfs groups --pid 869              # inspect the remote tree (read-only)
+pymybot check --source dnfs --robot spider
+pymybot run   --source dnfs --robot spider --input spider/left-b.mt
+```
 
 ## Examples
 
@@ -217,7 +262,7 @@ when the process exits; clients should ignore lines without `jsonrpc`.
 | --- | --- | --- |
 | `initialize` | — | `protocol`, `version`, `agent`, `status` |
 | `session.status` | — | `state`, `robot`, `busy`, ... |
-| `session.activate` | `robot`, optional `modulePaths`, `cameraSrcDir`, `allowHardware`, `vars` | session state |
+| `session.activate` | `robot`, optional `modulePaths`, `cameraSrcDir`, `allowHardware`, `vars`; with `source="dnfs"`, also `dnfsConfig`/`dnfsRobot`/`refresh` (`robot` is then a name) | session state |
 | `session.deactivate` | — | cancels work and cleans drivers |
 | `abort` | — | best-effort stop for the active session or Agent executor; returns `state`, `aborted`, `safe_failures`, `destroy_failures` |
 | `session.abort` | — | abort a direct robot session; always ends the session |
@@ -225,7 +270,7 @@ when the process exits; clients should ignore lines without `jsonrpc`.
 | `run` | `input`, optional `vars`, `timeout` | `outputs` |
 | `apply-sql` | `sql` | session mutation |
 | `sample` | `name`, optional `count`, `intervalMs`, `timeout` | `sample` notifications |
-| `agent.ask` | `task`, `robot`, `scriptsDir`, optional `role`, `vars`, `mcpConfig`, `allowMcpTools`, `historyTurns`, `maxHistoryBytes`, `maxContextTokens`, `contextReserveTokens`, `promptFile`, `autoStats` (boolean, default `true`), `contextBytes`, `intent`, `sandbox`, `enableWeb`, `allowWeb`, `searchEndpoint`, `workspaceDir`, `enableShell`, `allowShell`, `allowFileWrites`, agent options | multi-turn result with `intent` metadata and `agent.event` notifications |
+| `agent.ask` | `task`, `robot`, `scriptsDir`, optional `role`, `vars`, `mcpConfig`, `allowMcpTools`, `historyTurns`, `maxHistoryBytes`, `maxContextTokens`, `contextReserveTokens`, `promptFile`, `autoStats` (boolean, default `true`), `contextBytes`, `intent`, `sandbox`, `enableWeb`, `allowWeb`, `searchEndpoint`, `workspaceDir`, `enableShell`, `allowShell`, `allowFileWrites`, agent options; with `source="dnfs"`, also `dnfsConfig`/`dnfsRobot`/`refresh` | multi-turn result with `intent` metadata and `agent.event` notifications |
 | `agent.reset` | optional `role`, `clearHistory` | closes the conversation and releases hardware; clears role history only when requested |
 | `roles.list` / `roles.show` | optional `name` for `show` | list or inspect role-owned resources |
 | `roles.create` | `name`, optional `description`, `skillsDir`, `mcpConfig` | create from the bundled prompt baseline |
