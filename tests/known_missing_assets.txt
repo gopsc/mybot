@@ -279,3 +279,10 @@ tests/test_virtual_drivers.py::test_synthetic_direct_actions_and_instance_isolat
 tests/test_virtual_drivers.py::test_synthetic_direct_errors_recover_and_remain_isolated
 tests/test_virtual_drivers.py::test_synthetic_direct_result_validation
 tests/test_virtual_drivers.py::test_virtual_bus_proto_uses_virtual_backend_for_legacy_path
+# Linux-only / symlink-dependent tests that still need the migrated top-level assets.
+# They are skipped on Windows (platform or unusable symlinks), so the Windows-generated
+# list above missed them; without these entries they run and fail on Linux CI.
+tests/test_agent_executor.py::test_symlink_file_and_directory_rejected
+tests/test_dev_enum.py::test_dev_enum_i2c_section_on_linux
+tests/test_dev_enum.py::test_dev_enum_spi_section_on_linux
+tests/test_native.py::test_native_symlinks_rejected
