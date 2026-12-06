@@ -37,6 +37,15 @@ MAX_IMAGE_BASE64 = 2 * 1024 * 1024
 MAX_IMAGES = 16
 _UNKNOWN = "Execution outcome is unknown; do not retry. Executor is faulted; operator inspection is required."
 _NOT_EXECUTED = "Request was not executed. Check operator configuration and tool arguments."
+
+
+def _error_reason(exc):
+    """Bounded, whitespace-collapsed exception text for opt-in operator diagnostics."""
+    try:
+        return " ".join(str(exc).split())[:300]
+    except Exception:
+        return ""
+
 _TOOLS = {
     "list_hardware": (set(), set()),
     "list_action_scripts": (set(), set()),
@@ -344,12 +353,13 @@ class RobotExecutor:
     def __init__(self, robot_path, *, module_paths=None, camera_src_root=None,
                  scripts_dir, allow_hardware=False, read_vars=(), camera_vars=(),
                  stop_event=None, robot_factory=Robot, skills=None, workspace_dir=None, enable_shell=False,
-                 vars=None, sandbox="off"):
+                 vars=None, sandbox="off", debug_tool_errors=False):
         if enable_shell and workspace_dir is None:
             raise ValueError("Shell tools require a workspace directory")
         if sandbox not in SANDBOX_MODES:
             raise ValueError("sandbox must be one of off, auto or bwrap")
         self._sandbox = sandbox
+        self._debug_tool_errors = debug_tool_errors is True
         self._vars = _session_vars(vars)
         self._workspace_dir = Path(workspace_dir).absolute() if workspace_dir is not None else None
         self._enable_shell = enable_shell is True
@@ -794,12 +804,14 @@ class RobotExecutor:
             if images:
                 result["images"] = images
         except BaseException as exc:
+            reason = _error_reason(exc)
             if executed:
-                # Operator-only diagnostics: the model still receives the
-                # deliberately vague unknown receipt, but the GUI log and
-                # terminal need the failure class. Never print str(exc):
-                # driver errors may contain secrets or user data.
-                print(f"pymybot: {name} failed after dispatch: {type(exc).__name__}", file=sys.stderr)
+                # Operator-only diagnostics: the model normally receives a vague
+                # unknown receipt because driver text may contain secrets or user
+                # data. With debug_tool_errors the operator opts into a bounded,
+                # whitespace-collapsed reason on stderr and in the receipt.
+                suffix = f": {reason}" if (self._debug_tool_errors and reason) else ""
+                print(f"pymybot: {name} failed after dispatch: {type(exc).__name__}{suffix}", file=sys.stderr)
                 self._interrupted = self._stop.is_set()
                 self._faulted = True
                 self.cancel()
@@ -820,8 +832,11 @@ class RobotExecutor:
             # A request that provably did not run may say why: the reason comes
             # from the model's own arguments (bad SQL, denied variable, bad
             # path), so the agent can correct itself instead of retrying blind.
-            # Dispatched failures stay vague; driver text may contain user data.
-            if not executed and isinstance(exc, (ScriptError, SecurityError, ValueError, PermissionError)):
+            # Dispatched failures stay vague unless debug_tool_errors is set.
+            if executed and self._debug_tool_errors:
+                detail = f"{type(exc).__name__}: {reason}" if reason else type(exc).__name__
+                result["error"]["message"] = f"{_UNKNOWN} Last error: {detail}"
+            elif not executed and isinstance(exc, (ScriptError, SecurityError, ValueError, PermissionError)):
                 reason = " ".join(str(exc).split())[:300]
                 if reason:
                     result["error"]["message"] = reason

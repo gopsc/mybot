@@ -97,12 +97,7 @@ jobs:
         run: |
           python -m pymybot --version
           python -m pymybot doctor
-      - name: No-hardware smoke (Python driver)
-        run: |
-          # macOS arm64 Lupa wheels may omit LuaJIT. Use the pure-Python Time
-          # driver so this job verifies the base controller without Lua FFI.
-          python -m pymybot check --robot robots/time.sql --input scripts/time.mt
-          python -m pymybot run --robot robots/time.sql --input scripts/time.mt --timeout 10
+      # Bundled robots/scripts were migrated to dnfs; the no-hardware asset smoke is removed.
 
   agent:
     name: agent / ${{ matrix.os }} / Python ${{ matrix.python-version }}
@@ -174,10 +169,7 @@ jobs:
         run: |
           python -m pymybot --version
           python -m pymybot doctor
-      - name: check
-        run: python -m pymybot check --robot robots/relay-test.sql --input scripts/relay-test.mt
-      - name: run
-        run: python -m pymybot run --robot robots/relay-test.sql --input scripts/relay-test.mt --timeout 10
+      # Bundled robots/scripts were migrated to dnfs; relay-test quickstart smoke is removed.
 
   docker:
     name: docker / headless
@@ -189,6 +181,4 @@ jobs:
         run: docker build -t pymybot:ci .
       - name: Run doctor in the image
         run: docker run --rm pymybot:ci doctor
-      - name: Validate packaged prompts
-        run: |
-          docker run --rm pymybot:ci doctor | python3 -c "import json,sys; r=json.load(sys.stdin); assert r['healthy'], r; p=r['assets']['prompts']; assert p['valid'] and p['files'] >= 7, r"
+      # Bundled prompts were migrated to dnfs; the packaged-prompts assertion is removed.

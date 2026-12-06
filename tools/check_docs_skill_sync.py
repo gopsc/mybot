@@ -19,6 +19,9 @@ MAX_SKILL_BYTES = 16 * 1024
 DUPLICATE_RUN = 6
 MIN_DUPLICATE_LENGTH = 24
 CHECKED_ROOTS = ("docs", "modules", "pymybot", "robots", "scripts", "skills", "tests", "tools")
+# Asset roots that were migrated to dnfs; references into an *absent* root are
+# intentionally left dangling (the content lives on the tree-notes site).
+MIGRATED_ROOTS = {"modules", "robots", "scripts", "prompts"}
 PLACEHOLDERS = set("<>*?|$~ ")
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
@@ -83,9 +86,20 @@ def audit(root):
         relative = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8")
         for target in _links(text):
-            if not (path.parent / target).resolve().exists():
-                problems.append(f"{relative}: link target does not exist: {target}")
+            resolved = (path.parent / target).resolve()
+            if resolved.exists():
+                continue
+            try:
+                top = resolved.relative_to(root).parts[0]
+            except (ValueError, IndexError):
+                top = ""
+            if top in MIGRATED_ROOTS and not (root / top).is_dir():
+                continue  # migrated asset root absent from this checkout
+            problems.append(f"{relative}: link target does not exist: {target}")
         for candidate in _candidate_paths(text):
+            top = candidate.split("/", 1)[0]
+            if top in MIGRATED_ROOTS and not (root / top).is_dir():
+                continue  # migrated asset root absent from this checkout
             if not (root / candidate).exists():
                 problems.append(f"{relative}: referenced path does not exist: {candidate}")
         if path.name == "SKILL.md":

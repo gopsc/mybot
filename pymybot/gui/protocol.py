@@ -92,6 +92,10 @@ def cli_args(
     module_paths=(),
     camera_src_dir="",
     scripts_dir="",
+    source="",
+    dnfs_config="",
+    dnfs_robot="",
+    refresh=False,
 ):
     """Build the argv for one controller-mode command.
 
@@ -108,6 +112,14 @@ def cli_args(
     if not str(robot).strip():
         raise ValueError(f"{command} requires a structure file")
     args.append(f"--robot={robot}")
+    if str(source).strip() and str(source).strip() != "filesystem":
+        args.append(f"--source={source}")
+    if str(dnfs_config).strip():
+        args.append(f"--dnfs-config={dnfs_config}")
+    if str(dnfs_robot).strip():
+        args.append(f"--dnfs-robot={dnfs_robot}")
+    if refresh:
+        args.append("--refresh")
     for path in module_paths:
         if str(path).strip():
             args.append(f"--module-path={path}")

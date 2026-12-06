@@ -315,6 +315,10 @@ class App(QMainWindow):
             ("scripts_dir", "脚本根目录", "dir"), ("skills_dir", "技能目录", "dir"),
             ("module_paths", "模块路径", None), ("camera_src_dir", "图片源目录", "dir"),
             ("mcp_config", "MCP 配置（mcpServers JSON）", "edit"),
+            ("source", "内容源 (filesystem/dnfs)", None),
+            ("dnfs_config", "dnfs.toml", None),
+            ("dnfs_robot", "dnfs 机器人名", None),
+            ("dnfs_prompts", "dnfs 提示词节点", None),
         )
         for name, label, mode in fields:
             row = QHBoxLayout()
@@ -330,6 +334,10 @@ class App(QMainWindow):
             elif mode == "edit":
                 row.addWidget(_button("编辑", self.open_mcp))
             form.addRow(label, row)
+        self.dnfs_toggle = QCheckBox("启用 dnfs 工具（Agent 可读写树状笔记，写需审批）")
+        self.dnfs_toggle.setChecked(bool(self.cfg.enable_dnfs))
+        self.dnfs_toggle.stateChanged.connect(self._sync_config)
+        form.addRow("dnfs 工具", self.dnfs_toggle)
         layout.addWidget(robot)
 
         hardware = QGroupBox("硬件")
@@ -646,6 +654,7 @@ class App(QMainWindow):
         self.cfg.allow_file_writes = self.file_writes_toggle.isChecked()
         self.cfg.allow_shell = self.shell_grant_toggle.isChecked()
         self.cfg.enable_web = self.web_tools_toggle.isChecked()
+        self.cfg.enable_dnfs = self.dnfs_toggle.isChecked()
         self.cfg.allow_web = self.web_grant_toggle.isChecked()
         self.cfg.allow_mcp_tools = self.mcp_tools_toggle.isChecked()
         self.sync_editor()
@@ -665,6 +674,7 @@ class App(QMainWindow):
         self.file_writes_toggle.setChecked(bool(self.cfg.allow_file_writes))
         self.shell_grant_toggle.setChecked(bool(self.cfg.allow_shell))
         self.web_tools_toggle.setChecked(bool(self.cfg.enable_web))
+        self.dnfs_toggle.setChecked(bool(self.cfg.enable_dnfs))
         self.web_grant_toggle.setChecked(bool(self.cfg.allow_web))
         self.mcp_tools_toggle.setChecked(bool(self.cfg.allow_mcp_tools))
         self._sync_role_paths()
@@ -792,7 +802,12 @@ class App(QMainWindow):
         self.sync_editor()
         self._hardware_timer.start(140)
 
+    def _is_dnfs(self):
+        return str(getattr(self.cfg, "source", "filesystem")).strip().lower() == "dnfs"
+
     def _robot_path(self):
+        if self._is_dnfs():
+            return (self.cfg.dnfs_robot or self.cfg.robot or "").strip()
         return _absolute(self.cfg.robot, self.cfg.workspace or default_workspace())
 
     def _scripts_root(self):
@@ -1110,6 +1125,9 @@ class App(QMainWindow):
         params = {
             "task": task, "role": self.cfg.role or None,
             "robot": self._robot_path(), "scriptsDir": self._scripts_root(),
+            "source": self.cfg.source, "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
+            "dnfsRobot": self.cfg.dnfs_robot, "enableDnfs": self.cfg.enable_dnfs,
+            "dnfsPrompts": self.cfg.dnfs_prompts,
             "cameraSrcDir": _absolute(self.cfg.camera_src_dir, workspace),
             "skillsDir": "" if self.cfg.role else self._skills_root(),
             "mcpConfig": "" if self.cfg.role else self._mcp_root(),
@@ -1439,16 +1457,20 @@ class App(QMainWindow):
         self._hardware_generation += 1
         generation = self._hardware_generation
         robot = self._robot_path()
+        dnfs = self._is_dnfs()
         self.hardware_tree.clear()
         self.hardware_note.setText("读取中…")
-        if not robot or not Path(robot).is_file():
-            self.hardware_note.setText("未选择结构文件")
+        if not robot or (not dnfs and not Path(robot).is_file()):
+            self.hardware_note.setText("未设置 dnfs 机器人" if dnfs else "未选择结构文件")
             return
         workspace = self.cfg.workspace or default_workspace()
         python = resolve_python(workspace, self.cfg.python)
         try:
-            args = cli_args("hardware", robot=robot, module_paths=self._module_paths(),
-                            camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace))
+            args = cli_args("hardware", robot=robot,
+                            module_paths=() if dnfs else self._module_paths(),
+                            camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace),
+                            source=self.cfg.source, dnfs_config=_absolute(self.cfg.dnfs_config, workspace),
+                            dnfs_robot=self.cfg.dnfs_robot)
         except ValueError as exc:
             self.hardware_note.setText(str(exc))
             return

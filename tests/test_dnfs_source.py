@@ -1,0 +1,326 @@
+"""Tests for the dnfs content source (Phase 1: materialise-to-cache).
+
+A tiny in-process fake serves the ``/get_notes`` and ``/get_note_content`` reads
+so :class:`DnfsSource` can be exercised end to end: materialisation layout,
+fingerprint cache hits, offline fallback, path-traversal rejection, and a real
+``Robot`` loading a driver from the materialised cache.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+
+from pymybot.robot import Robot
+from pymybot.source import (
+    DnfsSource,
+    FilesystemSource,
+    SourceError,
+    load_dnfs_config,
+)
+
+STRUCTURE_SQL = "CREATE TABLE LoopbackProbe (name String);\nINSERT INTO LoopbackProbe (name) VALUES ('probe');\n"
+DRIVER_PY = (
+    "class Driver:\n"
+    "    def __init__(self, context):\n"
+    "        self.context = context\n"
+    "    def build(self, data):\n"
+    "        return {'result': 'OK'}\n"
+    "    def call(self, data):\n"
+    "        return {'result': 'OK'}\n"
+)
+I2C_LUA = "-- fake i2c hal\nfunction build(d) return {result='OK'} end\n"
+JUMP_MT = "@Action\nprobe.x;\n1;\n@\n"
+HEAD_MT = "@Action\nprobe.x;\n2;\n@\n"
+
+
+class FakeDnfs:
+    def __init__(self):
+        self.nodes: dict[int, dict] = {}
+        self.next_id = 100
+        self.content_calls = 0
+        self.down = False
+        self._build()
+
+    def _add(self, pid, title, content):
+        node_id = self.next_id
+        self.next_id += 1
+        self.nodes[node_id] = {"id": node_id, "pid": pid, "title": title, "content": content}
+        return node_id
+
+    def _build(self):
+        mybot = self._add(0, "mybot", "# mybot\n")
+        a2 = self._add(mybot, "A2", "# structures\n")
+        self._add(a2, "spider1.sql", STRUCTURE_SQL)
+        basic = self._add(mybot, "basic", "# drivers\n")
+        self._add(basic, "LoopbackProbe.py", DRIVER_PY)
+        self._add(basic, "lib/hal/i2c.lua", I2C_LUA)   # title holds a relative path
+        spider = self._add(mybot, "spider", "# scripts\n")
+        self._add(spider, "jump.mt", JUMP_MT)
+        ptu = self._add(mybot, "PTU_2", "# ptu scripts\n")
+        self._add(ptu, "head-mv.mt", HEAD_MT)
+
+    def _children(self, pid):
+        return sorted((n for n in self.nodes.values() if n["pid"] == pid), key=lambda n: n["id"])
+
+    @staticmethod
+    def _sp_type(content):
+        if isinstance(content, str) and content.lstrip().startswith('{"_sp"'):
+            try:
+                return json.loads(content).get("_sp")
+            except ValueError:
+                return None
+        return None
+
+    def _meta(self, node):
+        return {"id": node["id"], "pid": node["pid"], "title": node["title"],
+                "child_count": len(self._children(node["id"])),
+                "sp_type": self._sp_type(node["content"]),
+                "is_public": 1, "everyone_editable": 0}
+
+    def handle(self, method, path, body):
+        if self.down:
+            return 503, {"error": "service down"}
+        data = json.loads(body) if body else {}
+        if method == "POST" and path == "/get_notes":
+            pid = data.get("pid", 0)
+            items = [self._meta(n) for n in self._children(pid)]
+            if "page" in data or "page_size" in data:
+                size = int(data.get("page_size", 10))
+                page = int(data.get("page", 1))
+                start = (page - 1) * size
+                return 200, {"items": items[start:start + size], "total": len(items), "page": page,
+                             "page_size": size, "total_pages": max(1, (len(items) + size - 1) // size)}
+            return 200, items
+        if method == "POST" and path == "/get_note_content":
+            self.content_calls += 1
+            node = self.nodes.get(data.get("id"))
+            if node is None:
+                return 404, {"error": "not found"}
+            return 200, {"id": node["id"], "content": node["content"]}
+        return 404, {"error": "not found"}
+
+
+@pytest.fixture
+def dnfs_server():
+    api = FakeDnfs()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _dispatch(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length).decode("utf-8") if length else ""
+            status, payload = api.handle(self.command.upper(), urlsplit(self.path).path, body)
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        do_GET = do_POST = lambda self: self._dispatch()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", api
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def write_config(path, base, cache_dir):
+    path.write_text(
+        f"""
+[server]
+base_url = "{base}"
+cache_dir = "{Path(cache_dir).as_posix()}"
+
+[robots.demo]
+root = 100
+structure = "A2/spider1.sql"
+modules = ["basic"]
+scripts = ["spider", {{ group = "PTU_2", subdir = "spider" }}]
+prompts = "mybot/spider_prompts"
+""",
+        encoding="utf-8",
+    )
+
+
+def make_source(dnfs_server, tmp_path, *, refresh=False):
+    base, api = dnfs_server
+    config_path = tmp_path / "dnfs.toml"
+    write_config(config_path, base, tmp_path / "cache")
+    config = load_dnfs_config(config_path)
+    return DnfsSource(config, refresh=refresh), api
+
+
+def test_prepare_materialises_layout(dnfs_server, tmp_path):
+    source, _ = make_source(dnfs_server, tmp_path)
+    layout = source.prepare("demo")
+    assert layout.structure.is_file()
+    assert layout.structure.read_text(encoding="utf-8") == STRUCTURE_SQL
+    modules = layout.module_paths[0]
+    assert (modules / "LoopbackProbe.py").read_text(encoding="utf-8") == DRIVER_PY
+    # a title with '/' becomes a nested module path
+    assert (modules / "lib" / "hal" / "i2c.lua").read_text(encoding="utf-8") == I2C_LUA
+    assert (layout.scripts_dir / "spider" / "jump.mt").read_text(encoding="utf-8") == JUMP_MT
+    assert (layout.scripts_dir / "spider" / "head-mv.mt").read_text(encoding="utf-8") == HEAD_MT
+    assert layout.resolve_input("spider/jump.mt").is_file()
+
+
+def test_cache_hit_skips_redownload(dnfs_server, tmp_path):
+    source, api = make_source(dnfs_server, tmp_path)
+    source.prepare("demo")
+    first = api.content_calls
+    source.prepare("demo")  # fingerprint matches -> no content fetch
+    assert api.content_calls == first
+
+
+def test_refresh_forces_redownload(dnfs_server, tmp_path):
+    source, api = make_source(dnfs_server, tmp_path)
+    source.prepare("demo")
+    before = api.content_calls
+    refreshed, _ = make_source(dnfs_server, tmp_path, refresh=True)
+    refreshed.prepare("demo")
+    assert api.content_calls > before
+
+
+def test_offline_fallback_uses_cache(dnfs_server, tmp_path):
+    source, api = make_source(dnfs_server, tmp_path)
+    source.prepare("demo")
+    api.down = True
+    offline, _ = make_source(dnfs_server, tmp_path)
+    with pytest.warns(RuntimeWarning):
+        layout = offline.prepare("demo")
+    assert layout.structure.is_file()
+
+
+def test_unsafe_module_title_is_rejected(dnfs_server, tmp_path):
+    _, api = dnfs_server
+    basic = next(n for n in api.nodes.values() if n["title"] == "basic")
+    # A "lib/" node is always fetched (shared libs), so traversal is exercised.
+    api._add(basic["id"], "lib/../evil.lua", I2C_LUA)
+    source, _ = make_source(dnfs_server, tmp_path)
+    with pytest.raises(SourceError, match="not a safe path component"):
+        source.prepare("demo")
+
+
+def test_robot_loads_driver_from_materialised_cache(dnfs_server, tmp_path):
+    source, _ = make_source(dnfs_server, tmp_path)
+    layout = source.prepare("demo")
+    sql = layout.structure.read_text(encoding="utf-8")
+    robot = Robot(sql, module_paths=[str(p) for p in layout.module_paths])
+    robot._validate(robot.tables)  # compiles LoopbackProbe.py from the cache
+    assert "LoopbackProbe" in robot.tables
+
+
+def test_filesystem_source_passthrough(tmp_path):
+    structure = tmp_path / "robot.sql"
+    structure.write_text(STRUCTURE_SQL, encoding="utf-8")
+    layout = FilesystemSource(structure, module_paths=[tmp_path]).prepare()
+    assert layout.structure == structure.resolve()
+    assert layout.module_paths == (tmp_path.resolve(),)
+
+
+def test_cli_apply_dnfs_source_rewrites_args(dnfs_server, tmp_path):
+    from pymybot.cli import _apply_dnfs_source
+    base, _ = dnfs_server
+    config_path = tmp_path / "dnfs.toml"
+    write_config(config_path, base, tmp_path / "cache")
+    args = argparse.Namespace(robot="demo", source="dnfs", dnfs_config=str(config_path),
+                              dnfs_robot=None, refresh=False, input=None,
+                              module_path=None, scripts_dir=None)
+    _apply_dnfs_source(args)
+    assert args.robot.endswith("spider1.sql")
+    assert any(Path(p).name == "modules" for p in args.module_path)
+    assert Path(args.scripts_dir).name == "scripts"
+    assert args.dnfs_prompts == "mybot/spider_prompts"  # from dnfs.toml [robots.demo].prompts
+
+
+def test_cli_apply_dnfs_prompts_explicit_wins(dnfs_server, tmp_path):
+    from pymybot.cli import _apply_dnfs_source
+    base, _ = dnfs_server
+    config_path = tmp_path / "dnfs.toml"
+    write_config(config_path, base, tmp_path / "cache")
+    args = argparse.Namespace(robot="demo", source="dnfs", dnfs_config=str(config_path),
+                              dnfs_robot=None, refresh=False, input=None,
+                              module_path=None, scripts_dir=None, dnfs_prompts="explicit/node")
+    _apply_dnfs_source(args)
+    assert args.dnfs_prompts == "explicit/node"  # explicit --dnfs-prompts is not overridden
+
+
+# --- other entry points wiring --------------------------------------------
+
+class _FakeParams:
+    def __init__(self, data):
+        self._data = data
+
+    def text(self, key, default=None, required=False, cap=None):
+        return self._data.get(key, default)
+
+    def flag(self, key, default=False):
+        return self._data.get(key, default)
+
+
+def test_serve_resolve_dnfs_helper(dnfs_server, tmp_path):
+    from pymybot.serve import _resolve_dnfs
+    base, _ = dnfs_server
+    config_path = tmp_path / "dnfs.toml"
+    write_config(config_path, base, tmp_path / "cache")
+    params = _FakeParams({"dnfsConfig": str(config_path), "dnfsRobot": "demo", "refresh": True})
+    structure, mods, scripts, prompts = _resolve_dnfs(params, "demo", None)
+    assert structure.endswith("spider1.sql")
+    assert Path(mods[0]).name == "modules"
+    assert Path(scripts).name == "scripts"
+    assert prompts == "mybot/spider_prompts"
+
+
+def test_gui_cli_args_emits_dnfs_flags():
+    from pymybot.gui.protocol import cli_args
+    args = cli_args("hardware", robot="demo", source="dnfs",
+                    dnfs_config="C:/x/dnfs.toml", dnfs_robot="demo")
+    assert "--source=dnfs" in args
+    assert "--dnfs-config=C:/x/dnfs.toml" in args
+    assert "--dnfs-robot=demo" in args
+    # filesystem mode adds none of the dnfs flags
+    plain = cli_args("hardware", robot="robot.sql", source="filesystem")
+    assert not any(a.startswith("--dnfs") or a == "--source=dnfs" for a in plain)
+
+
+def test_gui_config_source_field_sanitized():
+    from pymybot.gui.config import GuiConfig
+    assert GuiConfig(source="bogus").sanitized().source == "filesystem"
+    good = GuiConfig(source="dnfs", dnfs_robot="spider", dnfs_config="C:/x/dnfs.toml").sanitized()
+    assert good.source == "dnfs" and good.dnfs_robot == "spider"
+
+
+# --- dnfs helper commands --------------------------------------------------
+
+def test_dnfs_command_init_and_list(tmp_path):
+    from pymybot.cli import UsageError, dnfs_command
+    target = tmp_path / "d.toml"
+    out = dnfs_command(argparse.Namespace(dnfs_action="init", path=str(target), force=False))
+    assert Path(out["written"]) == target and target.is_file()
+    with pytest.raises(UsageError):
+        dnfs_command(argparse.Namespace(dnfs_action="init", path=str(target), force=False))
+    listing = dnfs_command(argparse.Namespace(dnfs_action="list", dnfs_config=str(target)))
+    assert [r["name"] for r in listing["robots"]] == ["example"]
+    assert listing["robots"][0]["structure"] == "A2/spider1.sql"
+
+
+def test_dnfs_command_groups_reads_remote(dnfs_server):
+    from pymybot.cli import dnfs_command
+    base, _ = dnfs_server
+    result = dnfs_command(argparse.Namespace(dnfs_action="groups", pid=100, base_url=base, dnfs_config=None))
+    titles = {c["title"] for c in result["children"]}
+    assert {"A2", "basic", "spider", "PTU_2"} <= titles

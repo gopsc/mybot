@@ -136,6 +136,7 @@ def parser():
         "roles": "Create, inspect and clear self-contained Agent roles under ~/.mybot/roles",
         "new": "Create a runnable robot SQL/MT/driver skeleton in the current directory",
         "assets": "List and read bundled robots/modules/scripts asset files",
+        "dnfs": "List or scaffold dnfs.toml robot mappings and inspect the remote tree",
     }
     for name, description in descriptions.items():
         command = commands.add_parser(name, help=description, description=description, allow_abbrev=False)
@@ -187,6 +188,24 @@ def parser():
             reader.add_argument("--kind", choices=kinds, required=True)
             reader.add_argument("--path", required=True, metavar="REL",
                                 help="path relative to the kind's asset root")
+            continue
+        if name == "dnfs":
+            command.add_argument("--no-agent", action="store_true",
+                                 help="accepted for CLI consistency; dnfs helpers never use a model")
+            actions = command.add_subparsers(dest="dnfs_action", required=True)
+            listing = actions.add_parser("list", help="list robots defined in dnfs.toml", allow_abbrev=False)
+            listing.add_argument("--dnfs-config", metavar="FILE",
+                                 help="default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG")
+            scaffold = actions.add_parser("init", help="write an annotated dnfs.toml template",
+                                          allow_abbrev=False)
+            scaffold.add_argument("--path", metavar="FILE", help="target path (default: ~/.mybot/dnfs.toml)")
+            scaffold.add_argument("--force", action="store_true", help="overwrite an existing file")
+            groups = actions.add_parser("groups", help="list remote child nodes under a pid (read-only)",
+                                        allow_abbrev=False)
+            groups.add_argument("--pid", type=bounded_int(0, 2 ** 31 - 1), default=0,
+                                help="parent node id (default: 0, the root)")
+            groups.add_argument("--base-url", metavar="URL", help="dnfs base URL (default: https://qsont.me)")
+            groups.add_argument("--dnfs-config", metavar="FILE", help="read base_url from this dnfs.toml")
             continue
         if name == "discover":
             command.add_argument("--buses", default="all",
@@ -265,6 +284,12 @@ def parser():
                                  help="session alias binding and Alias/Vars structure override; repeatable")
             command.add_argument("--var-env", type=variable_env, action="append", default=[], metavar="NAME=ENVVAR",
                                  help="session alias binding read from an environment variable at run time; repeatable")
+            command.add_argument("--source", choices=("filesystem", "dnfs"), default="filesystem",
+                                 help="load structure/drivers/scripts from the local filesystem or dnfs")
+            command.add_argument("--dnfs-config", metavar="FILE",
+                                 help="dnfs.toml manifest (default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG)")
+            command.add_argument("--dnfs-robot", metavar="NAME", help="robot name in dnfs.toml (default: --robot)")
+            command.add_argument("--refresh", action="store_true", help="force re-download of the dnfs cache")
             continue
         if name == "sessions":
             command.add_argument("--no-agent", action="store_true",
@@ -293,9 +318,18 @@ def parser():
             continue
         if name in {"serve", "doctor"}:
             continue
-        command.add_argument("--robot", required=True, metavar="FILE", help="structure SQL file (at most 8 MiB)")
+        command.add_argument("--robot", required=True, metavar="FILE", help="structure SQL file (at most 8 MiB);"
+                             " with --source dnfs this is the robot name from dnfs.toml")
         command.add_argument("--module-path", action="append", metavar="DIR", help="trusted Lua module root; repeatable")
         command.add_argument("--camera-src-dir", metavar="DIR", help="explicit local camera image root")
+        command.add_argument("--source", choices=("filesystem", "dnfs"), default="filesystem",
+                             help="where to load structure/drivers/scripts from (default: filesystem)")
+        command.add_argument("--dnfs-config", metavar="FILE",
+                             help="dnfs.toml manifest (default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG)")
+        command.add_argument("--dnfs-robot", metavar="NAME",
+                             help="robot name in dnfs.toml (default: the --robot value)")
+        command.add_argument("--refresh", action="store_true",
+                             help="force re-download of the dnfs cache instead of reusing a matching fingerprint")
         if name in {"check", "run", "agent"}:
             command.add_argument("--input", required=name == "run", metavar="MT", help="direct action script (agent entry requires --no-agent)")
         if name in {"query", "apply-sql"}:
@@ -331,6 +365,15 @@ def parser():
             command.add_argument("--camera-var", action="append", default=[], metavar="NAME", help="allow image capture from this declared Camera variable; repeatable")
             command.add_argument("--allow-actions", action="store_true",
                                  help="preapprove agent scripts/reads/capture for this session; does NOT imply --allow-hardware")
+            command.add_argument("--enable-dnfs", action="store_true",
+                                 help="expose dnfs tree-note tools (list/read/add/update/delete); writes always need approval. "
+                                      "Configure [server] in --dnfs-config (default ~/.mybot/dnfs.toml)")
+            command.add_argument("--debug-tool-errors", action="store_true",
+                                 help="include a bounded, sanitized driver error reason on stderr and in the tool receipt; "
+                                      "operator opt-in, may reveal driver text")
+            command.add_argument("--dnfs-prompts", metavar="NODE",
+                                 help="load Agent prompt layers from this dnfs node (id or 'mybot/spider_prompts'); "
+                                      "numbered children compose in order with no hash checks, and edits flush back on clean exit")
             command.add_argument("--workspace-dir", metavar="DIR",
                                  help="enable file tools in this existing directory; file contents may be sent to the model")
             command.add_argument("--enable-shell", action="store_true",
@@ -380,7 +423,7 @@ def parse_args(argv=None):
         raise SystemExit(0)
     commands = {"check", "hardware", "scripts", "query", "run", "sample", "apply-sql",
                  "agent", "gui", "serve", "mcp", "doctor", "sessions", "prompts", "roles", "new",
-                 "discover", "assets"}
+                 "discover", "assets", "dnfs"}
     # --no-gui is a top-level switch: the GUI is the default entry, so drop it
     # before choosing a command, and let a subcommand keep its own semantics.
     no_gui = "--no-gui" in arguments
@@ -402,11 +445,13 @@ def parse_args(argv=None):
     args = parser().parse_args(arguments)
     # --robot/--input default to the bundled asset roots: an absolute path or a
     # path that already exists relative to CWD wins, otherwise a bare or relative
-    # name resolves under the bundled robots/scripts root.
-    if getattr(args, "robot", None):
-        args.robot = resolve_asset_relative(args.robot, "robots")
-    if getattr(args, "input", None):
-        args.input = resolve_asset_relative(args.input, "scripts")
+    # name resolves under the bundled robots/scripts root. With --source dnfs the
+    # values are robot/script *names* in dnfs.toml, so leave them untouched.
+    if getattr(args, "source", "filesystem") != "dnfs":
+        if getattr(args, "robot", None):
+            args.robot = resolve_asset_relative(args.robot, "robots")
+        if getattr(args, "input", None):
+            args.input = resolve_asset_relative(args.input, "scripts")
     if args.command == "mcp":
         if args.allow_hardware and not args.allow_execution:
             raise UsageError("--allow-hardware requires --allow-execution")
@@ -603,11 +648,15 @@ def doctor():
         assets["prompts"].update(valid=True, validation=validation)
     except Exception as exc:
         assets["prompts"].update(valid=False, error={"type": type(exc).__name__, "message": str(exc)})
-    assets_ok = all(item["exists"] and item["files"] for item in assets.values()) and assets["prompts"]["valid"]
-
     python_ok = sys.version_info >= (3, 11)
-    healthy = python_ok and assets_ok and all(
+    # Bundled assets/prompts may be migrated to dnfs and absent from the checkout;
+    # the health verdict tracks interpreter/dependency checks, not demo assets.
+    healthy = python_ok and all(
         item["status"] == "ok" for item in checks if not item["optional"])
+    try:
+        module_path_list = [str(path) for path in module_roots()]
+    except Exception:
+        module_path_list = []
     return {
         "version": __version__,
         "python": sys.version.split()[0],
@@ -615,7 +664,7 @@ def doctor():
         "healthy": healthy,
         "python_supported": python_ok,
         "assets": assets,
-        "module_paths": [str(path) for path in module_roots()],
+        "module_paths": module_path_list,
         "checks": checks,
     }
 
@@ -702,12 +751,102 @@ def role_command(args):
     return clear_role_history(args.name)
 
 
+def _apply_dnfs_source(args):
+    """When --source dnfs is set, materialise the robot and rewrite path args."""
+    from .source import DnfsSource, SourceError, load_dnfs_config
+    robot_name = getattr(args, "dnfs_robot", None) or args.robot
+    try:
+        config = load_dnfs_config(getattr(args, "dnfs_config", None))
+        layout = DnfsSource(config, refresh=getattr(args, "refresh", False)).prepare(robot_name)
+    except SourceError as exc:
+        raise UsageError(str(exc)) from None
+    spec = config.robots.get(robot_name)
+    if spec is not None and spec.prompts and not getattr(args, "dnfs_prompts", None):
+        args.dnfs_prompts = spec.prompts
+    args.robot = str(layout.structure)
+    args.module_path = [str(path) for path in layout.module_paths]
+    if getattr(args, "input", None):
+        try:
+            args.input = str(layout.resolve_input(args.input))
+        except SourceError as exc:
+            raise UsageError(str(exc)) from None
+    if hasattr(args, "scripts_dir"):
+        args.scripts_dir = str(layout.scripts_dir)
+
+
+DNFS_INIT_TEMPLATE = """\
+# dnfs.toml -- operator-owned map from a robot to its dnfs tree nodes.
+# Load a robot's structure/drivers/scripts from qsont.me with --source dnfs.
+# Default path: ~/.mybot/dnfs.toml (override: --dnfs-config or MYBOT_DNFS_CONFIG).
+# Read public nodes needs no credentials; set [server].username + export
+# MYBOT_DNFS_PASSWORD only to read private nodes or to push changes.
+
+[server]
+base_url   = "https://qsont.me"
+target_url = "http://127.0.0.1:8006"
+
+# root      : robot subtree root -- int pid or a title under pid 0 (e.g. "mybot").
+# structure : structure SQL node, located by "/"-separated child titles from root.
+# modules   : driver groups; each child TITLE is a module-relative path
+#             (e.g. "lib/hal/i2c.lua" -> <modules>/lib/hal/i2c.lua).
+# scripts   : action-script groups, written under <scripts>/<subdir>/<title>.
+#             "spider" == { group = "spider", subdir = "spider" }.
+[robots.example]
+root      = 869
+structure = "A2/spider1.sql"
+modules   = ["basic"]
+scripts   = ["spider"]
+"""
+
+
+def dnfs_command(args):
+    from .source import SourceError, default_config_path, load_dnfs_config
+    action = args.dnfs_action
+    if action == "list":
+        path = Path(args.dnfs_config).expanduser() if getattr(args, "dnfs_config", None) else default_config_path()
+        try:
+            config = load_dnfs_config(path)
+        except SourceError as exc:
+            raise UsageError(str(exc)) from None
+        robots = [{"name": robot.name, "root": robot.root, "structure": robot.structure,
+                   "modules": list(robot.modules),
+                   "scripts": [{"group": item.group, "subdir": item.subdir} for item in robot.scripts]}
+                  for robot in config.robots.values()]
+        return {"config": str(path), "base_url": config.base_url,
+                "cache_root": str(config.cache_root), "robots": robots}
+    if action == "init":
+        target = Path(args.path).expanduser() if getattr(args, "path", None) else default_config_path()
+        if target.exists() and not args.force:
+            raise UsageError(f"{target} already exists; use --force to overwrite")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(DNFS_INIT_TEMPLATE, encoding="utf-8")
+        return {"written": str(target)}
+    # groups: read-only remote tree inspection to help author the mapping.
+    from .qsont_notes import DEFAULT_BASE_URL, QsontNotesClient, QsontNotesError
+    base_url = args.base_url
+    if not base_url and getattr(args, "dnfs_config", None):
+        try:
+            base_url = load_dnfs_config(args.dnfs_config).base_url
+        except SourceError as exc:
+            raise UsageError(str(exc)) from None
+    client = QsontNotesClient(base_url or DEFAULT_BASE_URL, timeout=30.0)
+    try:
+        children = [{"id": node["id"], "title": node.get("title"),
+                     "child_count": node.get("child_count"), "sp_type": node.get("sp_type")}
+                    for node in client.iter_children(args.pid)]
+    except QsontNotesError as exc:
+        raise UsageError(f"dnfs groups: {exc}") from None
+    return {"base_url": client.base_url, "pid": args.pid, "children": children}
+
+
 def execute(args, stop):
     if args.command == "new":
         from .scaffold import create_robot
         return create_robot(args.dir, args.name, force=args.force)
     if args.command == "assets":
         return assets_command(args)
+    if args.command == "dnfs":
+        return dnfs_command(args)
     if args.command == "discover":
         from .discover import DiscoveryError, discover, parse_buses
         try:
@@ -762,6 +901,8 @@ def execute(args, stop):
         except ModuleNotFoundError as exc:
             raise RuntimeError(f"MCP dependencies unavailable ({exc}); install pymybot[mcp] "
                                "(source checkout: pip install -e '.[mcp]')") from exc
+        if getattr(args, "source", "filesystem") == "dnfs":
+            _apply_dnfs_source(args)
         bindings = session_bindings(args)
         return run_server(stop, robot_path=args.robot, scripts_dir=args.scripts_dir,
                           module_paths=args.module_path, camera_src_root=args.camera_src_dir,
@@ -770,6 +911,8 @@ def execute(args, stop):
                           camera_vars=args.camera_var, timeout=args.timeout,
                           skills_dir=args.skills_dir)
     bindings = session_bindings(args)
+    if getattr(args, "source", "filesystem") == "dnfs":
+        _apply_dnfs_source(args)
     if args.command == "agent":
         try:
             from .agent import run_cli_agent

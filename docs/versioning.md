@@ -4,8 +4,9 @@
 
 The repository tag `vX.Y.Z` describes the Python package. The version sources
 are `pymybot/__init__.py`, `pyproject.toml` and `CITATION.cff` (currently
-0.5.0+plus). The `+plus` suffix is a PEP 440 local version: fine for tags,
-wheels and internal distribution, but PyPI rejects uploads with a local version.
+0.6.0). Earlier releases used a `+plus` suffix (a PEP 440 local version: fine
+for tags, wheels and internal distribution, but PyPI rejects uploads with a
+local version).
 
 ## Compatibility promises
 
@@ -50,6 +51,7 @@ Active archive tags (resolvable in the repository):
 | `v0.4.0` | Runtime prompt layers (SOUL/USER/STATS), MCP server and client, abort with `safe()` hooks, named Reflex blocks |
 | `v0.5.0` | GUI editor tab, best-effort abort via serve/GUI, `pymybot new` scaffold, Struct JSON values as text |
 | `v0.5.0+plus` | Block-level MT scope, double-quoted cells, `discover`/`assets` commands, DNS-rebinding hardening |
+| `v0.6.0` | dnfs content source: load structures/drivers/scripts and Agent prompts from the tree-notes site; dnfs helper commands; selective prefetch |
 
 Retired tags (removed from the remote, kept only as historical notes):
 

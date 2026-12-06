@@ -1,0 +1,55 @@
+# Example dnfs.toml -- operator-owned map from a robot to its dnfs tree nodes.
+#
+# The pymybot controller can load a robot's structure SQL, drivers and action
+# scripts from the qsont.me tree-notes site ("dnfs") instead of the local
+# filesystem. This mapping is written by the OPERATOR, never by the remote
+# tree, so a hostile node title can never change which code runs as a driver.
+#
+# Default location: ~/.mybot/dnfs.toml
+#   override path with:  --dnfs-config PATH   or env MYBOT_DNFS_CONFIG
+#   override cache root: [server].cache_dir   (default <MYBOT_HOME>/cache/dnfs)
+#
+# Read public nodes need no [server] credentials; the whole [server] table is
+# optional. Login is only needed to read private nodes or to push changes:
+# set [server].username and export MYBOT_DNFS_PASSWORD (never store the secret).
+
+[server]
+base_url   = "https://qsont.me"       # site root (default https://qsont.me)
+target_url = "http://127.0.0.1:8006"  # Target-Url header for writes (unused for read-only loading)
+# username = "owner@example.com"      # optional; password comes from MYBOT_DNFS_PASSWORD
+# cache_dir = "~/.mybot/cache/dnfs"   # optional; default is <MYBOT_HOME>/cache/dnfs
+
+# --- One [robots.<name>] table per robot --------------------------------------
+# root      : the robot subtree root -- an integer pid, or a title resolved as a
+#             child of pid 0 (e.g. "mybot").
+# structure : a structure SQL node, located from root by "/"-separated child
+#             titles (e.g. "A2/spider1.sql").
+# modules   : driver groups. Each child node's TITLE is used as a module-
+#             relative path, so "lib/hal/i2c.lua" becomes <modules>/lib/hal/i2c.lua
+#             and "MPU6050.lua" becomes <modules>/MPU6050.lua.
+# scripts   : action-script groups, written under <scripts>/<subdir>/<title>.
+#             A plain string "spider" means { group = "spider", subdir = "spider" };
+#             use a table to reproduce the original Include layout, e.g.
+#             { group = "PTU_2", subdir = "spider" }.
+# The values below mirror the shipped mybot tree (root pid 869) as a reference.
+
+[robots.spider]
+root      = 869
+structure = "A2/spider1.sql"
+modules   = ["basic"]
+scripts   = ["spider", { group = "PTU_2", subdir = "spider" }]
+# Optional: Agent prompt layers for this robot (equivalent to --dnfs-prompts).
+# The node's numbered children (000/010/097/098/099/100) compose in order.
+prompts   = "mybot/qing/spider_prompts"
+
+[robots.famer]
+root      = 869
+structure = "F1/famer.sql"
+modules   = ["basic"]
+scripts   = ["spider"]
+
+[robots.cam]
+root      = 869
+structure = "Laptap/camwin.sql"
+modules   = ["basic"]
+scripts   = ["spider"]

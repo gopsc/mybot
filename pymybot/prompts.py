@@ -333,7 +333,8 @@ class PromptLibrary:
     def __init__(self, home=None, defaults=None):
         base = os.environ.get("MYBOT_HOME") or str(Path.home() / ".mybot")
         self.home = _path(home if home is not None else Path(base) / "prompts")
-        self.defaults = _path(defaults if defaults is not None else asset_path("prompts"))
+        bundle = defaults if defaults is not None else os.environ.get("PYMB_PROMPTS_BUNDLE")
+        self.defaults = _path(bundle if bundle else asset_path("prompts"))
         self._manifest, self._manifest_bytes, self._contents = self._load_defaults()
         self._by_id = {layer["id"]: layer for layer in self._manifest["layers"]}
 

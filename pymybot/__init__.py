@@ -1,3 +1,3 @@
 """Python robot controller with Lua drivers."""
 
-__version__ = "0.5.0+plus"
+__version__ = "0.6.0"
