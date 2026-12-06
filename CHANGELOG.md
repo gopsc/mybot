@@ -83,6 +83,46 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unused imports/variables, exception chaining and side-effect-only
   expressions.
 
+## [0.6.0] – 2026-12-06
+
+### Added
+
+- dnfs tree-notes client (`pymybot.qsont_notes`): the `ca` auth API and the
+  `dnfs2` notes API, plus a two-way file mirror (`pull_tree`, `plan_push`,
+  `push_tree`). Transport bypasses system proxies and refuses redirects.
+- Pluggable content sources (`pymybot.source`): `--source dnfs` loads a robot's
+  structure SQL, drivers and action scripts from a `dnfs.toml` manifest instead
+  of the filesystem. Only the drivers the structure instantiates (plus shared
+  `lib/` modules, their Lua `require` closure and all Python drivers) are
+  downloaded; an `(id, updated_at)` fingerprint caches the tree and an
+  unreachable site falls back to the last cache.
+- `pymybot dnfs list/init/groups`: inspect or scaffold `dnfs.toml` and read the
+  remote tree.
+- Agent dnfs tools `dnfs_list`/`dnfs_read`/`dnfs_add`/`dnfs_update`/`dnfs_delete`
+  (`--enable-dnfs`); every add/update/delete requires host approval.
+- Agent prompt layers can load from a dnfs node (`--dnfs-prompts`, or the
+  per-robot `prompts` key in `dnfs.toml`): numbered children compose in order
+  with no hash verification; the cloud stays read-only during a run and
+  in-memory edits (prompts and automatic STATS) flush back on a clean exit.
+- `--debug-tool-errors`: opt-in, bounded, sanitized driver-error reason on
+  stderr and in the executed tool's receipt.
+- `serve`/`gui`/`mcp` accept the same dnfs source, prompts and debug options.
+
+### Changed
+
+- The bundled `prompts/` assets were removed from the repository; prompt layers
+  are served from dnfs. A `tests/fixtures/prompts` bundle plus the
+  `PYMB_PROMPTS_BUNDLE` override keep the test suite runnable.
+- Tests that need the migrated `modules/`, `robots/` and `scripts/` assets are
+  skipped when those directories are absent (`tests/known_missing_assets.txt`).
+- Version bumped to `0.6.0` (plain SemVer; earlier releases carried a `+plus`
+  local-version suffix).
+
+### Security
+
+- When prompts load from dnfs, the safety prefix/suffix layers are no longer
+  hash-verified; tamper detection is intentionally disabled by operator choice.
+
 ## [0.5.0+plus] – 2026-11-26
 
 ### Added
