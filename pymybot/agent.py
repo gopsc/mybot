@@ -120,6 +120,7 @@ class AgentConfig:
     auto_stats: bool = True
     enable_dnfs: bool = False
     dnfs_config: str | None = None
+    dnfs_prompts: str | None = None
     debug_tool_errors: bool = False
 
     def __post_init__(self):
@@ -149,6 +150,9 @@ class AgentConfig:
         if self.dnfs_config is not None and (not isinstance(self.dnfs_config, str)
                                              or not self.dnfs_config.strip()):
             raise AgentConfigurationError("dnfs_config must be a non-empty path or None")
+        if self.dnfs_prompts is not None and (not isinstance(self.dnfs_prompts, str)
+                                              or not self.dnfs_prompts.strip()):
+            raise AgentConfigurationError("dnfs_prompts must be a non-empty node path/id or None")
         mode = str(self.intent_mode or "auto").strip().lower()
         if mode not in MODES:
             raise AgentConfigurationError(f"intent_mode must be one of {', '.join(MODES)}")
@@ -546,15 +550,20 @@ class AgentSession:
         self.prompt_version = None
         try:
             read_operator_prompt(self.config.prompt_file)
-            self.prompts = role.prompt_library() if role is not None else PromptLibrary()
+            if self.config.dnfs_prompts:
+                from .prompt_dnfs import DnfsPromptLibrary
+                self.prompts = DnfsPromptLibrary(self.config.dnfs_prompts, config=self.config)
+            else:
+                self.prompts = role.prompt_library() if role is not None else PromptLibrary()
             self.prompts.ensure_home()
             self.prompt_snapshot = self.prompts.compose()
         except (SecurityError, OSError) as exc:
             raise AgentConfigurationError(
                 f"Cannot load prompt library or prompt file: {exc}; no model request was sent") from None
         protect = getattr(executor, "protect_prompts", None)
-        if protect is not None:
-            protect((self.prompts.home, asset_path("prompts")))
+        home = getattr(self.prompts, "home", None)
+        if protect is not None and home is not None:
+            protect((home, asset_path("prompts")))
         self.project_context = build_project_context(self.executor, budget=self.config.context_bytes)
         sandbox_label = (describe_backend(self.config.sandbox_mode)
                          if enable_shell else "")
@@ -1081,6 +1090,17 @@ class AgentSession:
         finally:
             if self.session_log is not None:
                 self.session_log.close()
+            flush = getattr(self.prompts, "flush", None)
+            if flush is not None:
+                try:
+                    results = await asyncio.to_thread(flush)
+                except Exception as exc:
+                    print(f"mybot: prompt write-back failed ({type(exc).__name__})", file=sys.stderr)
+                else:
+                    for item in results:
+                        if not item.get("ok", False):
+                            print(f"mybot: prompt write-back layer {item.get('layer', '?')} "
+                                  f"failed: {item.get('error', '')}", file=sys.stderr)
 
 
 _INVALID_INPUT = object()
@@ -1332,6 +1352,7 @@ async def run_cli_agent(args, stop):
                              auto_stats=not getattr(args, "no_prompt_stats", False),
                              enable_dnfs=getattr(args, "enable_dnfs", False),
                              dnfs_config=getattr(args, "dnfs_config", None),
+                             dnfs_prompts=getattr(args, "dnfs_prompts", None),
                              debug_tool_errors=getattr(args, "debug_tool_errors", False))
         try:
             from .mcp_client import load_servers

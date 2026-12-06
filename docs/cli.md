@@ -212,6 +212,15 @@ unapproved; every add/update/delete calls the host approval prompt, and all
 results are treated as untrusted data. Writes need a logged-in owner
 (`[server].username` + `MYBOT_DNFS_PASSWORD`) and pass server-side moderation.
 
+The Agent's own prompt layers can also live on dnfs. Pass `--dnfs-prompts
+mybot/qing/spider_prompts` (or a node id); the six numbered children
+(`000/010/097/098/099/100`) load in numeric order **with no hash verification** —
+the remote tree is treated as the operator's own content, so the bundled
+safety-layer tamper detection is intentionally disabled. During a run the cloud
+is read-only: in-memory updates (prompt edits and automatic STATS) take effect
+immediately and are written back only on a clean exit, which requires a
+logged-in owner and passes server-side moderation.
+
 ## Examples
 
 ```sh
@@ -322,6 +331,7 @@ Agent mode is documented in the README. The important flags are:
 | `--allow-actions` | Pre-approve action scripts/reads/captures for this session. |
 | `--enable-dnfs` | Expose dnfs tree-note tools `dnfs_list`/`dnfs_read`/`dnfs_add`/`dnfs_update`/`dnfs_delete`. Every add/update/delete requires host approval; connection uses `--dnfs-config` `[server]` (+ `MYBOT_DNFS_PASSWORD` to log in). |
 | `--debug-tool-errors` | Include a bounded, sanitized driver error reason on stderr and in the executed tool's receipt. Operator opt-in; may reveal driver text (secrets/user data). Default off. |
+| `--dnfs-prompts NODE` | Load the six Agent prompt layers from a dnfs node (id or `mybot/qing/spider_prompts`); numbered children compose in order **with no hash verification**. Runtime is read-only to the cloud; in-memory edits (incl. STATS) flush back on clean exit (needs `[server].username` + `MYBOT_DNFS_PASSWORD` and passes moderation). |
 | `--allow-file-writes` | Pre-approve file creation/editing. |
 | `--allow-shell` | Pre-approve shell commands (requires `--enable-shell`). |
 | `--max-requests`, `--max-tool-calls`, `--max-history-bytes`, `--timeout` | Budgets. `--max-history-bytes` bounds retained conversation history (64 KiB–64 MiB, default 4 MiB). |

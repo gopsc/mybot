@@ -371,6 +371,9 @@ def parser():
             command.add_argument("--debug-tool-errors", action="store_true",
                                  help="include a bounded, sanitized driver error reason on stderr and in the tool receipt; "
                                       "operator opt-in, may reveal driver text")
+            command.add_argument("--dnfs-prompts", metavar="NODE",
+                                 help="load Agent prompt layers from this dnfs node (id or 'mybot/spider_prompts'); "
+                                      "numbered children compose in order with no hash checks, and edits flush back on clean exit")
             command.add_argument("--workspace-dir", metavar="DIR",
                                  help="enable file tools in this existing directory; file contents may be sent to the model")
             command.add_argument("--enable-shell", action="store_true",

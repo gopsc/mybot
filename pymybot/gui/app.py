@@ -318,6 +318,7 @@ class App(QMainWindow):
             ("source", "内容源 (filesystem/dnfs)", None),
             ("dnfs_config", "dnfs.toml", None),
             ("dnfs_robot", "dnfs 机器人名", None),
+            ("dnfs_prompts", "dnfs 提示词节点", None),
         )
         for name, label, mode in fields:
             row = QHBoxLayout()
@@ -1126,6 +1127,7 @@ class App(QMainWindow):
             "robot": self._robot_path(), "scriptsDir": self._scripts_root(),
             "source": self.cfg.source, "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
             "dnfsRobot": self.cfg.dnfs_robot, "enableDnfs": self.cfg.enable_dnfs,
+            "dnfsPrompts": self.cfg.dnfs_prompts,
             "cameraSrcDir": _absolute(self.cfg.camera_src_dir, workspace),
             "skillsDir": "" if self.cfg.role else self._skills_root(),
             "mcpConfig": "" if self.cfg.role else self._mcp_root(),

@@ -627,6 +627,7 @@ class Server:
             "enableShell": params.flag("enableShell"), "allowShell": params.flag("allowShell"),
             "allowFileWrites": params.flag("allowFileWrites"),
             "enableDnfs": params.flag("enableDnfs"), "dnfsConfig": params.text("dnfsConfig", cap=4096),
+            "dnfsPrompts": params.text("dnfsPrompts", cap=4096),
             "debugToolErrors": params.flag("debugToolErrors"),
         }
         if is_dnfs:
@@ -715,6 +716,7 @@ class Server:
                              search_endpoint=key.get("searchEndpoint") or "",
                              enable_dnfs=key.get("enableDnfs", False),
                              dnfs_config=key.get("dnfsConfig") or None,
+                             dnfs_prompts=key.get("dnfsPrompts") or None,
                              debug_tool_errors=key.get("debugToolErrors", False))
         from .mcp_client import load_servers
         try:
