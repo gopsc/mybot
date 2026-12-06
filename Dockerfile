@@ -11,11 +11,8 @@ WORKDIR /app
 
 COPY pyproject.toml README.md LICENSE MANIFEST.in build_support.py ./
 COPY pymybot ./pymybot
-COPY modules ./modules
-COPY robots ./robots
-COPY scripts ./scripts
 COPY skills ./skills
-COPY prompts ./prompts
+# robots/scripts/modules/prompts are migrated to dnfs and no longer shipped.
 
 RUN if [ -n "$EXTRAS" ]; then pip install ".[$EXTRAS]"; else pip install .; fi
 

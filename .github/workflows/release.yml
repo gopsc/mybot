@@ -87,9 +87,7 @@ jobs:
         run: |
           dist\mybot\pymybot.exe --version
           dist\mybot\pymybot.exe doctor
-          dist\mybot\pymybot.exe check --robot dist\mybot\robots\relay-test.sql --input dist\mybot\scripts\relay-test.mt
-          dist\mybot\pymybot.exe run --robot dist\mybot\robots\relay-test.sql --input dist\mybot\scripts\relay-test.mt --timeout 10
-          dist\mybot\pymybot.exe prompts list
+          # robots/scripts/prompts were migrated to dnfs; example smoke removed
       - name: Verify camera support in the bundle
         shell: pwsh
         run: |

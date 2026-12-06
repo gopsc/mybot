@@ -12,14 +12,14 @@ def test_asset_plan_covers_all_runtime_roots():
     destinations = {Path(destination).as_posix() for _, destination in datas}
     sources = {Path(source) for source, _ in datas}
 
-    assert "pymybot/assets/prompts" in destinations
-    assert "pymybot/assets/modules" in destinations
-    assert "pymybot/assets/robots" in destinations
-    assert "pymybot/assets/scripts" in destinations
+    # skills and the GUI SVG assets are always packaged.
     assert "pymybot/assets/skills" in destinations
     assert "pymybot/gui/assets" in destinations
     assert all(source.is_file() for source in sources)
-
-    suffixes = {source.suffix for source in sources}
-    assert {".py", ".lua", ".sql", ".mt", ".md", ".json", ".svg"} <= suffixes
     assert not any(source.name.endswith(".pyc") for source in sources)
+
+    # Bundled runtime assets may be migrated to dnfs and absent; when present they
+    # must map to their packaged destination.
+    for name in ("modules", "robots", "scripts", "prompts"):
+        if (ROOT / name).is_dir():
+            assert f"pymybot/assets/{name}" in destinations

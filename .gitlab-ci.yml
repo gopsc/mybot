@@ -68,8 +68,7 @@ smoke:wheel:
     - python -m pip install build
     - python -I tools/ci_smoke.py wheel
 
-# README「快速开始」的两条命令：文档里的承诺由 CI 验证，而不是靠人工记得跑。
-# 这两条命令不激活物理硬件、只走 Timer/Relay 纯软件模块，可在无硬件环境执行。
+# robots/scripts 已迁移到 dnfs：快速开始作业只验证包可安装与无头诊断路径可执行。
 smoke:quickstart:
   stage: test
   image: python:3.13-slim
@@ -78,5 +77,3 @@ smoke:quickstart:
     - python -I tools/ci_smoke.py base
     - python -m pymybot --version
     - python -m pymybot doctor
-    - python -m pymybot check --robot robots/relay-test.sql --input scripts/relay-test.mt
-    - python -m pymybot run --robot robots/relay-test.sql --input scripts/relay-test.mt --timeout 10

@@ -35,10 +35,10 @@ def test_dead_link_is_a_problem(tmp_path):
 
 
 def test_missing_repository_path_is_a_problem(tmp_path):
-    build(tmp_path, body="驱动 `modules/NoSuchDriver.lua` 与占位符 `modules/<表名>.py`\n")
+    build(tmp_path, body="驱动 `pymybot/NoSuchDriver.lua` 与占位符 `modules/<表名>.py`\n")
     problems, _ = sync.audit(tmp_path)
     assert problems == ["skills/pymybot-scripting/references/sql.md:"
-                        " referenced path does not exist: modules/NoSuchDriver.lua"]
+                        " referenced path does not exist: pymybot/NoSuchDriver.lua"]
 
 
 def test_brace_groups_are_expanded(tmp_path):

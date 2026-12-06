@@ -648,11 +648,15 @@ def doctor():
         assets["prompts"].update(valid=True, validation=validation)
     except Exception as exc:
         assets["prompts"].update(valid=False, error={"type": type(exc).__name__, "message": str(exc)})
-    assets_ok = all(item["exists"] and item["files"] for item in assets.values()) and assets["prompts"]["valid"]
-
     python_ok = sys.version_info >= (3, 11)
-    healthy = python_ok and assets_ok and all(
+    # Bundled assets/prompts may be migrated to dnfs and absent from the checkout;
+    # the health verdict tracks interpreter/dependency checks, not demo assets.
+    healthy = python_ok and all(
         item["status"] == "ok" for item in checks if not item["optional"])
+    try:
+        module_path_list = [str(path) for path in module_roots()]
+    except Exception:
+        module_path_list = []
     return {
         "version": __version__,
         "python": sys.version.split()[0],
@@ -660,7 +664,7 @@ def doctor():
         "healthy": healthy,
         "python_supported": python_ok,
         "assets": assets,
-        "module_paths": [str(path) for path in module_roots()],
+        "module_paths": module_path_list,
         "checks": checks,
     }
 

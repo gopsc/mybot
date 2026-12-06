@@ -66,7 +66,9 @@ import shutil
 
 bundle = Path(DISTPATH) / "mybot"
 for name in ("robots", "scripts"):
-    shutil.copytree(ROOT / name, bundle / name, dirs_exist_ok=True)
+    # Bundled examples were migrated to dnfs; copy only when present in the checkout.
+    if (ROOT / name).is_dir():
+        shutil.copytree(ROOT / name, bundle / name, dirs_exist_ok=True)
 for extra in ("README.md", "LICENSE"):
     if (ROOT / extra).is_file():
         shutil.copy2(ROOT / extra, bundle / extra)
