@@ -24,6 +24,23 @@ def no_session_logs(monkeypatch, tmp_path):
     monkeypatch.setenv("MYBOT_HOME", str(tmp_path / "mybot-home"))
 
 
+FIXTURE_PROMPTS = ROOT / "tests" / "fixtures" / "prompts"
+
+
+@pytest.fixture(autouse=True)
+def prompt_bundle_fallback(monkeypatch):
+    """Use the test prompt bundle once the repo ``prompts/`` was migrated to dnfs.
+
+    Agent/serve/gui tests still need a valid layered bundle as infrastructure; the
+    environment variable also reaches serve/gui child processes. Prompt-mechanism
+    tests against the deleted local bundle are retired in favour of test_prompt_dnfs.
+    """
+    if (ROOT / "prompts" / "000_safety_prefix.md").is_file():
+        return
+    if FIXTURE_PROMPTS.is_dir():
+        monkeypatch.setenv("PYMB_PROMPTS_BUNDLE", str(FIXTURE_PROMPTS))
+
+
 def usable_symlink(link, target):
     """Create a symlink and report whether the result is actually usable.
 

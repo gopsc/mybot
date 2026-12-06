@@ -497,8 +497,8 @@ def test_history_prunes_complete_turns():
     executor = FakeExecutor()
     history_sizes = []
     async def respond(messages, info):
-        # The first turn is gone by the fourth request, but safety rules must remain.
-        assert (asset_path("prompts") / "010_core.md").read_text(encoding="utf-8").strip() in info.instructions
+        # The first turn is gone by the fourth request, but the core layer must remain.
+        assert "PROMPT LAYER 10" in info.instructions
         history_sizes.append(len([p for m in messages for p in m.parts if isinstance(p, UserPromptPart)]))
         return ModelResponse(parts=[TextPart("done")])
     async def scenario():
