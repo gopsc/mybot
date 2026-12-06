@@ -146,6 +146,7 @@ class RobotSpec:
     structure: str
     modules: tuple[str, ...]
     scripts: tuple[ScriptSpec, ...]
+    prompts: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,8 +209,11 @@ def _parse_robot(name, entry) -> RobotSpec:
     if not isinstance(raw_scripts, list):
         raise SourceError(f"robot {name!r} 'scripts' must be a list")
     scripts = tuple(ScriptSpec.parse(item) for item in raw_scripts)
+    prompts = entry.get("prompts")
+    if prompts is not None and (not isinstance(prompts, str) or not prompts.strip()):
+        raise SourceError(f"robot {name!r} 'prompts' must be a non-empty dnfs node path")
     return RobotSpec(name=name, root=root, structure=structure,
-                     modules=tuple(raw_modules), scripts=scripts)
+                     modules=tuple(raw_modules), scripts=scripts, prompts=prompts)
 
 
 class FilesystemSource:

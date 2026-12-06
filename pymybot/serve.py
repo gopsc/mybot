@@ -120,14 +120,18 @@ def agent_available():
 
 
 def _resolve_dnfs(params, robot, module_paths):
-    """Materialise a dnfs robot for an RPC request; returns (structure, mods, scripts)."""
+    """Materialise a dnfs robot for an RPC request; returns (structure, mods, scripts, prompts)."""
     from .source import DnfsSource, SourceError, load_dnfs_config
+    robot_name = params.text("dnfsRobot") or robot
     try:
-        layout = DnfsSource(load_dnfs_config(params.text("dnfsConfig") or None),
-                            refresh=params.flag("refresh")).prepare(params.text("dnfsRobot") or robot)
+        config = load_dnfs_config(params.text("dnfsConfig") or None)
+        layout = DnfsSource(config, refresh=params.flag("refresh")).prepare(robot_name)
     except SourceError as exc:
         raise RpcError(INVALID_PARAMS, f"dnfs source: {exc}") from None
-    return str(layout.structure), [str(path) for path in layout.module_paths], str(layout.scripts_dir)
+    spec = config.robots.get(robot_name)
+    prompts = spec.prompts if spec is not None else None
+    return (str(layout.structure), [str(path) for path in layout.module_paths],
+            str(layout.scripts_dir), prompts)
 
 
 class Server:
@@ -332,7 +336,7 @@ class Server:
         bindings = params.bindings("vars")
         scripts_dir = None
         if (params.text("source") or "filesystem") == "dnfs":
-            robot_path, module_paths, scripts_dir = _resolve_dnfs(params, robot_path, module_paths)
+            robot_path, module_paths, scripts_dir, _prompts = _resolve_dnfs(params, robot_path, module_paths)
         self.require_owner("session")
         if self.deactivating is not None:
             raise RpcError(BUSY, "Session is deactivating")
@@ -631,10 +635,12 @@ class Server:
             "debugToolErrors": params.flag("debugToolErrors"),
         }
         if is_dnfs:
-            structure, mods, scripts_dir = _resolve_dnfs(params, key["robot"], key["modulePaths"])
+            structure, mods, scripts_dir, prompts = _resolve_dnfs(params, key["robot"], key["modulePaths"])
             key["robot"] = structure
             key["modulePaths"] = mods
             key["scriptsDir"] = scripts_dir
+            if prompts and not key.get("dnfsPrompts"):
+                key["dnfsPrompts"] = prompts
         self.require_owner("agent")
         if self.agent_lock.locked():
             raise RpcError(BUSY, "Another agent turn is running")

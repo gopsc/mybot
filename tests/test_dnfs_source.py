@@ -150,6 +150,7 @@ root = 100
 structure = "A2/spider1.sql"
 modules = ["basic"]
 scripts = ["spider", {{ group = "PTU_2", subdir = "spider" }}]
+prompts = "mybot/spider_prompts"
 """,
         encoding="utf-8",
     )
@@ -243,6 +244,19 @@ def test_cli_apply_dnfs_source_rewrites_args(dnfs_server, tmp_path):
     assert args.robot.endswith("spider1.sql")
     assert any(Path(p).name == "modules" for p in args.module_path)
     assert Path(args.scripts_dir).name == "scripts"
+    assert args.dnfs_prompts == "mybot/spider_prompts"  # from dnfs.toml [robots.demo].prompts
+
+
+def test_cli_apply_dnfs_prompts_explicit_wins(dnfs_server, tmp_path):
+    from pymybot.cli import _apply_dnfs_source
+    base, _ = dnfs_server
+    config_path = tmp_path / "dnfs.toml"
+    write_config(config_path, base, tmp_path / "cache")
+    args = argparse.Namespace(robot="demo", source="dnfs", dnfs_config=str(config_path),
+                              dnfs_robot=None, refresh=False, input=None,
+                              module_path=None, scripts_dir=None, dnfs_prompts="explicit/node")
+    _apply_dnfs_source(args)
+    assert args.dnfs_prompts == "explicit/node"  # explicit --dnfs-prompts is not overridden
 
 
 # --- other entry points wiring --------------------------------------------
@@ -264,10 +278,11 @@ def test_serve_resolve_dnfs_helper(dnfs_server, tmp_path):
     config_path = tmp_path / "dnfs.toml"
     write_config(config_path, base, tmp_path / "cache")
     params = _FakeParams({"dnfsConfig": str(config_path), "dnfsRobot": "demo", "refresh": True})
-    structure, mods, scripts = _resolve_dnfs(params, "demo", None)
+    structure, mods, scripts, prompts = _resolve_dnfs(params, "demo", None)
     assert structure.endswith("spider1.sql")
     assert Path(mods[0]).name == "modules"
     assert Path(scripts).name == "scripts"
+    assert prompts == "mybot/spider_prompts"
 
 
 def test_gui_cli_args_emits_dnfs_flags():

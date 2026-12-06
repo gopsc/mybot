@@ -38,6 +38,9 @@ root      = 869
 structure = "A2/spider1.sql"
 modules   = ["basic"]
 scripts   = ["spider", { group = "PTU_2", subdir = "spider" }]
+# Optional: Agent prompt layers for this robot (equivalent to --dnfs-prompts).
+# The node's numbered children (000/010/097/098/099/100) compose in order.
+prompts   = "mybot/qing/spider_prompts"
 
 [robots.famer]
 root      = 869

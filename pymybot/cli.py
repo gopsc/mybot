@@ -756,6 +756,9 @@ def _apply_dnfs_source(args):
         layout = DnfsSource(config, refresh=getattr(args, "refresh", False)).prepare(robot_name)
     except SourceError as exc:
         raise UsageError(str(exc)) from None
+    spec = config.robots.get(robot_name)
+    if spec is not None and spec.prompts and not getattr(args, "dnfs_prompts", None):
+        args.dnfs_prompts = spec.prompts
     args.robot = str(layout.structure)
     args.module_path = [str(path) for path in layout.module_paths]
     if getattr(args, "input", None):

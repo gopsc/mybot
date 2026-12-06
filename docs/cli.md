@@ -221,6 +221,11 @@ is read-only: in-memory updates (prompt edits and automatic STATS) take effect
 immediately and are written back only on a clean exit, which requires a
 logged-in owner and passes server-side moderation.
 
+The prompts node can also be set per robot in `dnfs.toml` with
+`prompts = "mybot/qing/spider_prompts"` under `[robots.<name>]`. Then
+`--source dnfs --robot <name>` picks it up automatically; an explicit
+`--dnfs-prompts` (or GUI/serve `dnfsPrompts`) still wins over the config.
+
 ## Examples
 
 ```sh
