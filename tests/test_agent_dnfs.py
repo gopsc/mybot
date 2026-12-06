@@ -10,6 +10,8 @@ import json
 
 import pytest
 
+pytest.importorskip("pydantic_ai")
+
 from pymybot.agent import (
     AgentConfig,
     AgentSession,
