@@ -35,6 +35,27 @@ class _OutputCollector:
         self.items.append(value)
 
 
+class _CallSink:
+    """Collector handed to a Reflex body that also remembers that call's last result.
+
+    The shared collector receives every item in execution order; ``last`` is the
+    final result produced inside this call, so an interleaved branch cannot make
+    another branch's receipt look like ours.
+    """
+
+    def __init__(self, outputs):
+        self._outputs = outputs
+        self.last = None
+
+    def add(self, value):
+        self._outputs.add(value)
+        self.last = value
+
+    @property
+    def items(self):
+        return self._outputs.items
+
+
 class ActionRunner:
     def __init__(self, registry, budget):
         self.registry = registry
@@ -312,7 +333,7 @@ class ActionRunner:
                 if device not in parameters and device not in captures and device not in echoes:
                     continue
                 if action is not None:
-                    result = self._call_reflex(action, parameters.get(device, {}), sink)
+                    result = yield from self._call_reflex_steps(action, parameters.get(device, {}), sink)
                 else:
                     result = self._ensure_result(variable.play(parameters.get(device, {})), device)
                 for var, keys, path in captures.get(device, []):
@@ -412,38 +433,45 @@ class ActionRunner:
     def _parallel_steps(self, matrix: Matrix, outputs: _OutputCollector, depth: int):
         """Advance every child block one row per round, in source order.
 
-        Branches share the variable layer and the output collector, and the
-        round-robin order is fixed, so the receipt stays deterministic. A Reflex
-        call is one step: its body is not interleaved with other branches.
+        Each branch runs in its own registry fork, so two Reflex calls cannot
+        clobber each other's parameters mid-step; a finished branch's writes are
+        merged back in completion order, which keeps the receipt deterministic.
         """
         if matrix.rows:
             raise ScriptError("@Parallel takes child blocks such as @Action, not its own matrix rows")
         if not matrix.children:
             raise ScriptError("@Parallel needs at least one child block")
-        branches = [self._steps([child], outputs, depth + 1, scope=True) for child in matrix.children]
+        base = self.registry
+        branches = [(base.fork(), self._steps([child], outputs, depth + 1, scope=True))
+                    for child in matrix.children]
         try:
             alive = branches
             while alive:
                 self.budget.check()
                 pending = []
-                for branch in alive:
+                for view, branch in alive:
                     self.budget.check()
+                    saved, self.registry = self.registry, view
                     try:
                         next(branch)
                     except StopIteration:
+                        base.absorb(view)
                         continue
-                    pending.append(branch)
+                    finally:
+                        self.registry = saved
+                    pending.append((view, branch))
                     yield
                 alive = pending
         finally:
-            for branch in branches:
+            for _view, branch in branches:
                 branch.close()
 
     def _reflex_action(self, name: str) -> Matrix | None:
         return self._reflex_actions.get(name)
 
-    def _call_reflex(self, action: Matrix, args: dict, outputs: _OutputCollector) -> dict:
+    def _call_reflex_steps(self, action: Matrix, args: dict, outputs):
         self.budget.check()
+        sink = _CallSink(outputs)
         with depth_guard("reflex"):
             bindings = {}
             for key, value in args.items():
@@ -454,13 +482,12 @@ class ActionRunner:
                 if existing is not None and existing.kind not in {"alias", "vars", "struct"}:
                     raise ScriptError(f"Reflex argument '{key}' cannot replace a driver, daemon or flow reference")
                 bindings[key] = Alias(key, value) if isinstance(value, str) else Number(key, value)
-            start = len(outputs.items)
             with self.registry.session():
                 self.declare_scalars(action.children, local=True)
                 for key, variable in bindings.items():
                     self.registry.override(key, variable, shadow_struct=True)
-                self._sequence(action.children, outputs)
-            return outputs.items[-1] if len(outputs.items) > start else {"result": "OK"}
+                yield from self._steps(action.children, sink)
+            return sink.last if sink.last is not None else {"result": "OK"}
 
     def run(self, matrices: list[Matrix]) -> list[dict]:
         """Execute registered matrices; caller owns the enclosing run session."""

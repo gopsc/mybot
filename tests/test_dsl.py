@@ -14,17 +14,28 @@ from pymybot.matrix import Matrix, parse_matrices
 
 
 class FakeRegistry:
-    def __init__(self, *variables):
+    def __init__(self, *variables, _parent=None):
         self.variables = {v.name: v for v in variables}
-        self.flow_refs = set()
+        self.flow_refs = set() if _parent is None else _parent.flow_refs
+        self._parent = _parent
 
     def get(self, name):
-        return self.variables.get(name)
+        value = self.variables.get(name)
+        if value is not None:
+            return value
+        return self._parent.get(name) if self._parent is not None else None
 
     def require(self, name):
-        if name not in self.variables:
+        value = self.get(name)
+        if value is None:
             raise ScriptError(f"Undefined variable '{name}'")
-        return self.variables[name]
+        return value
+
+    def fork(self):
+        return FakeRegistry(_parent=self)
+
+    def absorb(self, fork):
+        self.variables.update(fork.variables)
 
     def resolve(self, name):
         variable = self.require(name)
@@ -2136,3 +2147,30 @@ def test_parallel_rejects_its_own_matrix_rows():
 def test_parallel_needs_a_child_block():
     with pytest.raises(ScriptError, match="at least one child"):
         run("@Parallel\n@\n")
+
+
+def test_parallel_interleaves_reflex_calls():
+    trace = []
+    left, right = Driver("left", trace=trace), Driver("right", trace=trace)
+    script = (block("Reflex(StepLeft)", "left.p", "1", "2")
+              + block("Reflex(StepRight)", "right.p", "3", "4")
+              + body("Parallel",
+                     block("Action", "StepLeft.angle", "0"),
+                     block("Action", "StepRight.angle", "0")))
+    run(script, left, right)
+    assert trace == ["left", "right", "left", "right"]
+
+
+def test_parallel_branches_do_not_share_writes_mid_run():
+    dev = Driver("dev", callback=lambda params: {"result": "OK", "reading": params["p"]})
+    script = (block("Vars", "name value", "x 0")
+              + body("Parallel",
+                     block("Action", "dev.p dev.capture", "1 $x=reading", "$(x) -"),
+                     block("Action", "dev.p", "$(x)")))
+    registry = FakeRegistry(dev)
+    runner = ActionRunner(registry, FakeBudget())
+    matrices = parse_matrices(script)
+    runner.declare_scalars(matrices)
+    runner.run(matrices)
+    assert [call["p"] for call in dev.calls] == [1.0, 0.0, 1.0]
+    assert registry.get("x").numeric() == 1.0

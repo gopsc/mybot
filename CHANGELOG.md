@@ -10,9 +10,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `@Parallel` runs several action branches in lockstep: each round advances
   every unfinished branch by one matrix row, in source order, so two loops can
-  step together instead of one finishing first. It stays single-threaded and
-  deterministic (fixed rotation, shared budget/cancel, reproducible outputs);
-  a Reflex call counts as one row.
+  step together instead of one finishing first. Reflex calls interleave the
+  same way, each branch runs in its own registry fork (writes merge back when
+  the branch finishes), and the whole thing stays single-threaded with a fixed
+  rotation, so receipts remain reproducible.
 - An unparsable `@Include` file now reports the line number, and
   `MYBOT_INCLUDE_DETAIL=1` appends the parser message for the file's author;
   the default keeps the detail opaque so included files cannot echo content.

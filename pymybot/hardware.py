@@ -153,6 +153,19 @@ class Struct(Variable):
         return Struct(self.name, candidate)
 
 
+def _claim_override(get, flow_refs, name, variable, shadow_struct):
+    """Shared override validation for the registry and its branch forks."""
+    safe_ident(name)
+    if name in flow_refs:
+        raise ScriptError(f"Cannot override '{name}': referenced by controller/trigger")
+    existing = get(name)
+    if existing is not None and existing.kind not in {"alias", "vars", "struct"}:
+        raise ScriptError(f"Cannot override hardware variable '{name}' with a session scalar")
+    if (not shadow_struct and existing is not None and existing.kind == "struct"
+            and variable.kind != "struct"):
+        raise ScriptError(f"Cannot replace Struct '{name}' with another variable type")
+
+
 class Registry:
     def __init__(self):
         self._base = {}
@@ -196,16 +209,16 @@ class Registry:
         return self._base.pop(name)
 
     def override(self, name, variable, *, shadow_struct=False):
-        safe_ident(name)
-        if name in self.flow_refs:
-            raise ScriptError(f"Cannot override '{name}': referenced by controller/trigger")
-        existing = self.get(name)
-        if existing is not None and existing.kind not in {"alias", "vars", "struct"}:
-            raise ScriptError(f"Cannot override hardware variable '{name}' with a session scalar")
-        if (not shadow_struct and existing is not None and existing.kind == "struct"
-                and variable.kind != "struct"):
-            raise ScriptError(f"Cannot replace Struct '{name}' with another variable type")
+        _claim_override(self.get, self.flow_refs, name, variable, shadow_struct)
         self._overrides[name] = variable
+
+    def fork(self):
+        """A branch-local view for @Parallel: reads fall back, writes stay local."""
+        return _Fork(self)
+
+    def absorb(self, fork):
+        """Merge a finished branch's writes back into this scope."""
+        self._overrides.update(fork._overrides)
 
     @contextmanager
     def scope(self, names):
@@ -231,6 +244,101 @@ class Registry:
             yield self
         finally:
             self._overrides = previous
+
+    def resolve(self, name):
+        var = self.require(name)
+        if var.kind == "vars":
+            return var.numeric()
+        if var.kind in {"alias", "struct"}:
+            return var.read()
+        raise ScriptError(f"Expression identifier '{name}' is not an @Vars/@Alias/@Struct variable")
+
+    def resolve_number(self, name):
+        var = self.require(name)
+        if var.kind == "struct":
+            return var.read()
+        if var.kind != "vars":
+            raise ScriptError(f"Expression identifier '{name}' must be an @Vars number or @Struct value")
+        return var.numeric()
+
+
+class _Fork:
+    """Branch-local registry view used by @Parallel.
+
+    Reads fall through to the parent and writes stay here until the branch
+    finishes, when the scheduler merges them back with ``absorb``. Two branches
+    therefore never see each other's Reflex parameters or captures mid-run,
+    while drivers, daemons and outer values stay visible.
+    """
+
+    def __init__(self, parent):
+        self._parent = parent
+        self._overrides = {}
+        self.flow_refs = parent.flow_refs
+
+    def get(self, name, default=None):
+        if name in self._overrides:
+            return self._overrides[name]
+        return self._parent.get(name, default)
+
+    def require(self, name):
+        value = self.get(name)
+        if value is None:
+            raise ScriptError(f"Hardware variable '{name}' is not defined")
+        return value
+
+    def __contains__(self, name):
+        return self.get(name) is not None
+
+    def __len__(self):
+        return len(dict(self.items()))
+
+    def __iter__(self):
+        return iter(dict(self.items()))
+
+    def __getitem__(self, name):
+        return self.require(name)
+
+    def items(self):
+        merged = dict(self._parent.items())
+        merged.update(self._overrides)
+        return merged.items()
+
+    def values(self):
+        return dict(self.items()).values()
+
+    def add(self, variable):
+        self._parent.add(variable)
+
+    @contextmanager
+    def scope(self, names):
+        saved = {name: self._overrides.get(name, _MISSING) for name in set(names)}
+        try:
+            yield self
+        finally:
+            for name, value in saved.items():
+                if value is _MISSING:
+                    self._overrides.pop(name, None)
+                else:
+                    self._overrides[name] = value
+
+    @contextmanager
+    def session(self):
+        previous = self._overrides.copy()
+        try:
+            yield self
+        finally:
+            self._overrides = previous
+
+    def override(self, name, variable, *, shadow_struct=False):
+        _claim_override(self.get, self.flow_refs, name, variable, shadow_struct)
+        self._overrides[name] = variable
+
+    def fork(self):
+        return _Fork(self)
+
+    def absorb(self, fork):
+        self._overrides.update(fork._overrides)
 
     def resolve(self, name):
         var = self.require(name)
