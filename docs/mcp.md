@@ -32,7 +32,7 @@ stdout 只承载 MCP JSON-RPC；诊断、Lua 输出和警告全部走 stderr。�
 | --- | --- | --- |
 | `get_status` | 读取加载/激活/故障状态和最近一次回执 | 否 |
 | `list_hardware` | 列出声明的硬件，不激活驱动 | 否 |
-| `list_action_scripts` | 列出可信脚本根内的 `.mt` 相对路径 | 否 |
+| `list_action_scripts` | 列出可信脚本根内的 `.mt` 相对路径，并附带每个脚本首个连续 `#` 注释块（`descriptions`，路径→说明） | 否 |
 | `read_action_script` | 读取一个 `.mt` 原文，不执行 | 否 |
 | `query_sql` | `SHOW TABLES` / `SELECT *`，只读 | 否 |
 | `run_action_script` | 执行已有 `.mt`，需要 `--allow-execution` | 是 |

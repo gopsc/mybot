@@ -67,7 +67,7 @@ def tool_definitions(timeout):
     entries = [
         ("get_status", "Read current state and the last receipt, including while faulted.", {}, []),
         ("list_hardware", "List declared hardware without activating drivers.", {}, []),
-        ("list_action_scripts", "List relative .mt paths inside the trusted scripts directory.", {}, []),
+        ("list_action_scripts", "List relative .mt paths inside the trusted scripts directory, with each script's leading '#' comment block as a description.", {}, []),
         ("read_action_script", "Read one trusted .mt script without executing it.",
          {"script": script}, ["script"]),
         ("query_sql", "Read structure tables using SHOW TABLES or SELECT *; no mutations.",

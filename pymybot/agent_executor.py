@@ -38,6 +38,14 @@ MAX_IMAGES = 16
 _UNKNOWN = "Execution outcome is unknown; do not retry. Executor is faulted; operator inspection is required."
 _NOT_EXECUTED = "Request was not executed. Check operator configuration and tool arguments."
 
+# Leading-comment summaries for action-script listings. One script may carry a
+# multi-line header comment describing what it does; surfacing it lets the agent
+# pick a script without reading every file. All sizes are bounded so a large or
+# numerous script set cannot dominate the listing payload.
+MAX_DESCRIPTION = 512                 # characters of comment text kept per script
+MAX_DESCRIPTION_SCAN = 8 * 1024       # bytes read from each head to find the block
+MAX_DESCRIPTIONS_TOTAL = 16 * 1024    # aggregate UTF-8 bytes of all descriptions
+
 
 def _error_reason(exc):
     """Bounded, whitespace-collapsed exception text for opt-in operator diagnostics."""
@@ -126,6 +134,64 @@ def _read_stable(path, check, cap=MAX_BODY):
     return checked_text(data.decode("utf-8"), cap)
 
 
+def _read_head(path, check, cap):
+    """Read up to ``cap`` bytes with the same swap/change checks as ``_read_stable``.
+
+    A longer file is allowed on purpose: only the prefix is decoded, so a large
+    action script still yields its leading comment block without reading it all.
+    """
+    check()
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode):
+        raise SecurityError("Expected a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        check()
+        if not stat.S_ISREG(opened.st_mode) or _version(before) != _version(opened):
+            raise SecurityError("File changed while opening")
+        data = stream.read(cap)
+        after = os.fstat(stream.fileno())
+    check()
+    current = path.stat()
+    if (_version(before) != _version(after) or _version(before) != _version(current)
+            or before.st_ctime_ns != current.st_ctime_ns
+            or opened.st_ctime_ns != after.st_ctime_ns):
+        raise SecurityError("File changed while reading")
+    # A prefix read may split a multi-byte character; ignoring the trailing
+    # fragment keeps the visible comment text intact.
+    return data.decode("utf-8", "ignore")
+
+
+def _first_comment_block(text, cap=MAX_DESCRIPTION):
+    """Return the first contiguous run of ``#`` comment lines, marker stripped.
+
+    The run is the first stretch of adjacent comment lines anywhere in the file.
+    Leading blank or code lines are skipped; a blank or code line ends the run.
+    Each line loses its leading ``#`` and one optional following space, and the
+    result is capped so one script cannot dominate the listing payload.
+    """
+    block = []
+    started = False
+    for raw in text.lstrip("\ufeff").splitlines():
+        stripped = raw.lstrip()
+        if stripped.startswith("#"):
+            started = True
+            body = stripped[1:]
+            if body.startswith(" "):
+                body = body[1:]
+            block.append(body.rstrip())
+        elif started:
+            break
+    if not block:
+        return ""
+    joined = "\n".join(block).strip("\n")
+    if len(joined) > cap:
+        joined = joined[:cap].rstrip() + "\u2026"
+    return joined
+
+
 class _Scripts:
     def __init__(self, directory):
         self.path = Path(directory).absolute()
@@ -150,9 +216,12 @@ class _Scripts:
     def read(self, path, cap=MAX_BODY):
         return _read_stable(path, lambda: self.check(path), cap)
 
-    def listing(self, check):
+    def listing(self, check, *, with_descriptions=False):
         self.check()
         result = []
+        descriptions = {}
+        description_bytes = 0
+        descriptions_truncated = False
         truncated = False
 
         def walk_error(error):
@@ -183,11 +252,32 @@ class _Scripts:
                 if len(result) == MAX_LIST:
                     truncated = True
                     break
-                result.append(path.relative_to(self.path).as_posix())
+                relative = path.relative_to(self.path).as_posix()
+                result.append(relative)
+                if with_descriptions and not descriptions_truncated:
+                    try:
+                        text = _first_comment_block(
+                            _read_head(path, lambda: self.check(path), MAX_DESCRIPTION_SCAN))
+                    except SecurityError:
+                        text = ""
+                    if text:
+                        size = len(text.encode("utf-8"))
+                        if size > MAX_DESCRIPTIONS_TOTAL - description_bytes:
+                            descriptions_truncated = True
+                        else:
+                            descriptions[relative] = text
+                            description_bytes += size
             if truncated:
                 break
         self.check()
-        return {"scripts": sorted(result), "truncated": truncated}
+        data = {"scripts": sorted(result), "truncated": truncated}
+        if with_descriptions:
+            # Only scripts with a leading comment appear here; keys follow the
+            # same sorted order as ``scripts`` for deterministic output.
+            data["descriptions"] = {key: descriptions[key] for key in sorted(descriptions)}
+            if descriptions_truncated:
+                data["descriptions_truncated"] = True
+        return data
 
     def prepare(self, relative, check, bindings=None):
         path = self.path.joinpath(*_relative(relative).split("/"))
@@ -739,7 +829,7 @@ class RobotExecutor:
             if name == "list_hardware":
                 data = self._hardware()
             elif name == "list_action_scripts":
-                data = self._scripts.listing(lambda: self._check(deadline))
+                data = self._scripts.listing(lambda: self._check(deadline), with_descriptions=True)
             elif name == "read_action_script":
                 path = self._scripts.path.joinpath(*_relative(arguments["script"]).split("/"))
                 self._scripts.check(path)

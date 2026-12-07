@@ -277,7 +277,11 @@ def make_agent(model, *, read_vars=(), camera_vars=(), skills=None, workspace=Fa
         return await ctx.deps.dispatch("list_hardware", {})
 
     async def list_action_scripts(ctx: RunContext[AgentSession]) -> dict:
-        """List existing relative .mt paths in the operator's trusted scripts root."""
+        """List existing relative .mt paths in the operator's trusted scripts root.
+        Each script's first contiguous run of leading '#' comment lines is
+        returned in a parallel `descriptions` map (path -> text) so you can tell
+        what a script does without reading it first. Scripts without such a
+        comment are absent from the map."""
         return await ctx.deps.dispatch("list_action_scripts", {})
 
     async def read_action_script(ctx: RunContext[AgentSession], script: str) -> dict:

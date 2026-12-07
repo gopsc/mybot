@@ -1064,6 +1064,38 @@ def test_script_listing_limit(setup):
     asyncio.run(scenario())
 
 
+def test_script_listing_reports_leading_comment(tmp_path):
+    from pymybot.agent_executor import _Scripts
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "walk.mt").write_text(
+        "# 前进\n# 让四足机器人向前走一步\n@Action\nsensor.test;\n1;\n@\n", encoding="utf-8")
+    (scripts / "plain.mt").write_text("@Action\nsensor.test;\n1;\n@\n", encoding="utf-8")
+    (scripts / "sub").mkdir()
+    (scripts / "sub" / "turn.mt").write_text("# 左转\n@Action\nsensor.test;\n1;\n@\n", encoding="utf-8")
+    lib = _Scripts(scripts)
+    data = lib.listing(lambda: None, with_descriptions=True)
+    assert data["scripts"] == ["plain.mt", "sub/turn.mt", "walk.mt"]
+    # Only scripts with a leading '#' comment appear in the parallel map.
+    assert data["descriptions"] == {"sub/turn.mt": "左转", "walk.mt": "前进\n让四足机器人向前走一步"}
+    # Without the flag no comment is read at all (start()'s static context stays lean).
+    assert lib.listing(lambda: None) == {
+        "scripts": ["plain.mt", "sub/turn.mt", "walk.mt"], "truncated": False}
+
+
+def test_first_comment_block_extraction():
+    from pymybot.agent_executor import _first_comment_block
+    # Contiguous top block: marker and one optional space stripped, newline joined.
+    assert _first_comment_block("# a\n# b\n@Action\n") == "a\nb"
+    # Leading blank/code lines are skipped; a blank line ends the run, so only the
+    # first contiguous comment block is returned.
+    assert _first_comment_block("\n\n@Action\n# 第一块\n# 第二行\n\n# 第二块\n") == "第一块\n第二行"
+    # No comment block -> empty string.
+    assert _first_comment_block("@Action\nsensor.test;\n") == ""
+    # Per-block cap keeps one script from dominating the listing payload.
+    assert len(_first_comment_block("# " + "x" * 1000)) <= 513
+
+
 def test_real_relay_action_and_read(tmp_path):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
