@@ -25,10 +25,18 @@ View3D {
         antialiasingMode: SceneEnvironment.MSAA
     }
 
-    PerspectiveCamera {
-        id: camera
-        position: Qt.vector3d(0, view.cameraDistance * 0.515, view.cameraDistance)
+    // Orbit rig: OrbitCameraController rotates the node given to ``origin``, so
+    // the camera hangs on this pivot and circles the robot. Pointing ``origin``
+    // at the robot node instead spins the robot in place and the floor never
+    // appears to move.
+    Node {
+        id: orbit
+        y: 150
         eulerRotation.x: -24
+        PerspectiveCamera {
+            id: camera
+            position: Qt.vector3d(0, 0, view.cameraDistance)
+        }
     }
     DirectionalLight { eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.6 }
     DirectionalLight {
@@ -68,32 +76,132 @@ View3D {
             }
         }
 
-        // servo gimbal: yaw then pitch
+        // 2-DOF pan/tilt gimbal, built as a real chain:
+        //   body -> pedestal (fixed) -> yaw drum + U-yoke -> pitch axles -> camera
+        // The camera hangs between the yoke arms, so panning swings it on an arc
+        // and tilting nods it about the axles instead of spinning a solid box.
+        Model {
+            source: "#Cylinder"
+            y: 185
+            scale: Qt.vector3d(0.30, 0.10, 0.30)
+            materials: PrincipledMaterial {
+                baseColor: "#0f172a"
+                metalness: 0.6
+                roughness: 0.4
+            }
+        }
         Node {
             id: gimbalYawNode
-            y: 196
+            y: 190
             eulerRotation.y: view.gimbalYaw + view.idleYaw
+
+            Model {
+                source: "#Cylinder"
+                y: 3
+                scale: Qt.vector3d(0.28, 0.06, 0.28)
+                materials: PrincipledMaterial {
+                    baseColor: "#1f2937"
+                    metalness: 0.7
+                    roughness: 0.3
+                }
+            }
+            Model {
+                source: "#Cube"
+                y: 8
+                scale: Qt.vector3d(0.42, 0.05, 0.22)
+                materials: PrincipledMaterial {
+                    baseColor: "#334155"
+                    metalness: 0.6
+                    roughness: 0.35
+                }
+            }
+            Model {
+                source: "#Cube"
+                position: Qt.vector3d(-19, 26, 0)
+                scale: Qt.vector3d(0.05, 0.36, 0.08)
+                materials: PrincipledMaterial {
+                    baseColor: "#334155"
+                    metalness: 0.6
+                    roughness: 0.35
+                }
+            }
+            Model {
+                source: "#Cube"
+                position: Qt.vector3d(19, 26, 0)
+                scale: Qt.vector3d(0.05, 0.36, 0.08)
+                materials: PrincipledMaterial {
+                    baseColor: "#334155"
+                    metalness: 0.6
+                    roughness: 0.35
+                }
+            }
             Node {
                 id: gimbalPitchNode
+                y: 32
                 eulerRotation.x: view.gimbalPitch
+
                 Model {
-                    source: "#Cube"
-                    scale: Qt.vector3d(0.4, 0.28, 0.5)
+                    source: "#Cylinder"
+                    position: Qt.vector3d(-16, 0, 0)
+                    eulerRotation.z: 90
+                    scale: Qt.vector3d(0.05, 0.08, 0.05)
                     materials: PrincipledMaterial {
-                        baseColor: "#1f2937"
-                        metalness: 0.7
-                        roughness: 0.3
+                        baseColor: "#94a3b8"
+                        metalness: 0.8
+                        roughness: 0.25
                     }
                 }
                 Model {
                     source: "#Cylinder"
-                    position: Qt.vector3d(0, 0, -34)
+                    position: Qt.vector3d(16, 0, 0)
+                    eulerRotation.z: 90
+                    scale: Qt.vector3d(0.05, 0.08, 0.05)
+                    materials: PrincipledMaterial {
+                        baseColor: "#94a3b8"
+                        metalness: 0.8
+                        roughness: 0.25
+                    }
+                }
+                Model {
+                    source: "#Cube"
+                    scale: Qt.vector3d(0.28, 0.24, 0.30)
+                    materials: PrincipledMaterial {
+                        baseColor: "#1e293b"
+                        metalness: 0.5
+                        roughness: 0.45
+                    }
+                }
+                Model {
+                    source: "#Cylinder"
+                    position: Qt.vector3d(0, 0, -22)
                     eulerRotation.x: 90
-                    scale: Qt.vector3d(0.12, 0.1, 0.12)
+                    scale: Qt.vector3d(0.22, 0.14, 0.22)
                     materials: PrincipledMaterial {
                         baseColor: "#0ea5e9"
                         metalness: 0.4
                         roughness: 0.2
+                    }
+                }
+                Model {
+                    source: "#Cylinder"
+                    position: Qt.vector3d(0, 0, -29.5)
+                    eulerRotation.x: 90
+                    scale: Qt.vector3d(0.14, 0.02, 0.14)
+                    materials: PrincipledMaterial {
+                        baseColor: "#e0f2fe"
+                        metalness: 0.1
+                        roughness: 0.05
+                    }
+                }
+                // power LED on the back plate: the mount also reads from behind
+                Model {
+                    source: "#Sphere"
+                    position: Qt.vector3d(0, 6, 15.5)
+                    scale: Qt.vector3d(0.045, 0.045, 0.045)
+                    materials: PrincipledMaterial {
+                        baseColor: "#fbbf24"
+                        emissiveFactor: Qt.vector3d(0.9, 0.6, 0.15)
+                        roughness: 0.4
                     }
                 }
             }
@@ -156,6 +264,7 @@ View3D {
         materials: PrincipledMaterial {
             baseColor: "#1f2937"
             roughness: 0.95
+            cullMode: Material.NoCulling
         }
     }
     Node {
@@ -165,8 +274,8 @@ View3D {
             delegate: Model {
                 source: "#Cube"
                 position: Qt.vector3d(0, 0, (index - 10) * 200)
-                scale: Qt.vector3d(40, 0.02, 0.02)
-                materials: PrincipledMaterial { baseColor: "#334155"; roughness: 1.0 }
+                scale: Qt.vector3d(40, 0.06, 0.06)
+                materials: PrincipledMaterial { baseColor: "#475569"; roughness: 1.0 }
             }
         }
         Repeater3D {
@@ -174,16 +283,48 @@ View3D {
             delegate: Model {
                 source: "#Cube"
                 position: Qt.vector3d((index - 10) * 200, 0, 0)
-                scale: Qt.vector3d(0.02, 0.02, 40)
-                materials: PrincipledMaterial { baseColor: "#334155"; roughness: 1.0 }
+                scale: Qt.vector3d(0.06, 0.06, 40)
+                materials: PrincipledMaterial { baseColor: "#475569"; roughness: 1.0 }
             }
         }
+    }
+
+    // asymmetric floor markers: orbiting visibly moves the ground
+    Model {
+        source: "#Cylinder"
+        y: 1
+        scale: Qt.vector3d(2.4, 0.02, 2.4)
+        materials: PrincipledMaterial { baseColor: "#2b3a4d"; roughness: 0.9 }
+    }
+    Model {
+        source: "#Cylinder"
+        position: Qt.vector3d(600, 1, 600)
+        scale: Qt.vector3d(0.5, 0.02, 0.5)
+        materials: PrincipledMaterial { baseColor: "#f59e0b"; roughness: 0.8 }
+    }
+    Model {
+        source: "#Cylinder"
+        position: Qt.vector3d(-600, 1, 600)
+        scale: Qt.vector3d(0.5, 0.02, 0.5)
+        materials: PrincipledMaterial { baseColor: "#38bdf8"; roughness: 0.8 }
+    }
+    Model {
+        source: "#Cylinder"
+        position: Qt.vector3d(600, 1, -600)
+        scale: Qt.vector3d(0.5, 0.02, 0.5)
+        materials: PrincipledMaterial { baseColor: "#4ade80"; roughness: 0.8 }
+    }
+    Model {
+        source: "#Cylinder"
+        position: Qt.vector3d(-600, 1, -600)
+        scale: Qt.vector3d(0.5, 0.02, 0.5)
+        materials: PrincipledMaterial { baseColor: "#f87171"; roughness: 0.8 }
     }
 
     OrbitCameraController {
         anchors.fill: parent
         camera: camera
-        origin: robot
+        origin: orbit
     }
 
     NumberAnimation on idleYaw {
