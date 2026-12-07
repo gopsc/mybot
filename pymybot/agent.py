@@ -23,15 +23,15 @@ from pydantic_ai import Agent, BinaryContent, RunContext, Tool, ToolReturn
 from pydantic_ai.capabilities import Caching
 from pydantic_ai.capabilities.hooks import Hooks
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
-from pydantic_ai.messages import (FunctionToolCallEvent, FunctionToolResultEvent,
-                                  ModelMessagesTypeAdapter, PartDeltaEvent, PartStartEvent,
-                                  TextPart, TextPartDelta)
+from pydantic_ai.messages import (CompactionPart, FunctionToolCallEvent, FunctionToolResultEvent,
+                                  ModelMessagesTypeAdapter, ModelRequest, PartDeltaEvent,
+                                  PartStartEvent, TextPart, TextPartDelta)
 from pydantic_ai.usage import UsageLimits
 
 from .agent_context import build_project_context
 from .agent_executor import RobotExecutor
 from .agent_intent import MODES, classify_intent
-from .agent_memory import estimate_request_tokens
+from .agent_memory import estimate_request_tokens, estimate_tokens
 from .agent_prompt import DEFAULT_CONTEXT_BYTES, read_operator_prompt
 from .agent_skills import SkillsLibrary, default_skills_root
 from .errors import AgentInterrupted
@@ -105,6 +105,10 @@ class AgentConfig:
     history_bytes: int = MAX_HISTORY
     max_context_tokens: int | None = None
     context_reserve_tokens: int = 2048
+    context_summarize: bool = False
+    summary_target_tokens: int = 1024
+    summary_keep_recent_turns: int = 2
+    summary_max_per_turn: int = 1
     allow_actions: bool = False
     allow_shell: bool = False
     allow_file_writes: bool = False
@@ -126,11 +130,16 @@ class AgentConfig:
     def __post_init__(self):
         if type(self.auto_stats) is not bool:
             raise AgentConfigurationError("auto_stats must be a boolean")
+        if type(self.context_summarize) is not bool:
+            raise AgentConfigurationError("context_summarize must be a boolean")
         if not math.isfinite(self.timeout) or not 0 < self.timeout <= 3600:
             raise AgentConfigurationError("Agent timeout must be in (0, 3600] seconds")
         for name, low, high in (("request_limit", 1, 100), ("tool_calls_limit", 1, 1000),
                                 ("history_turns", 1, 20), ("history_bytes", 64 * 1024, 64 * 1024 * 1024),
-                                ("context_bytes", 0, 64 * 1024)):
+                                ("context_bytes", 0, 64 * 1024),
+                                ("summary_target_tokens", 128, 4096),
+                                ("summary_keep_recent_turns", 0, 10),
+                                ("summary_max_per_turn", 1, 5)):
             value = getattr(self, name)
             if type(value) is not int or not low <= value <= high:
                 raise AgentConfigurationError(f"{name} must be in {low}..{high}")
@@ -144,6 +153,8 @@ class AgentConfig:
             if limit <= MAX_OUTPUT_TOKENS + reserve:
                 raise AgentConfigurationError(
                     "max_context_tokens must exceed the 4096 output tokens plus context_reserve_tokens")
+        if self.context_summarize and self.max_context_tokens is None:
+            raise AgentConfigurationError("context_summarize requires max_context_tokens")
         if self.prompt_file is not None and (not isinstance(self.prompt_file, str)
                                              or not self.prompt_file.strip()):
             raise AgentConfigurationError("prompt_file must be a non-empty path or None")
@@ -443,7 +454,7 @@ def make_agent(model, *, read_vars=(), camera_vars=(), skills=None, workspace=Fa
 
     async def before_model_request(ctx, request_context):
         ctx.deps._check()
-        return ctx.deps._fit_context(ctx, request_context)
+        return await ctx.deps._fit_context(ctx, request_context)
 
     agent = Agent(model, deps_type=AgentSession, retries=0,
                   tools=[Tool(fn, sequential=True, max_retries=0) for fn in functions],
@@ -541,6 +552,7 @@ class AgentSession:
                  on_event=None, skills=None, workspace=False, enable_shell=False, session_log=None,
                  mcp_servers=(), role=None):
         self.executor = executor
+        self.model = model
         self.role = role
         self.config = config or AgentConfig()
         self.confirm = confirm
@@ -587,8 +599,11 @@ class AgentSession:
         self._asking = False
         self._last_call = None
         self._repeat_count = 0
+        self._summary_agent = None
+        self._summary_turn = None
+        self._summary_requests = 0
 
-    def _fit_context(self, ctx, request_context):
+    async def _fit_context(self, ctx, request_context):
         """Fit every outbound request, including requests inside the current tool loop."""
         limit = self.config.max_context_tokens
         if limit is None:
@@ -598,6 +613,7 @@ class AgentSession:
         input_limit = limit - output_tokens - self.config.context_reserve_tokens
         if input_limit <= 0:
             raise AgentConfigurationError("max_context_tokens leaves no input budget after output and reserve tokens")
+        request_context = await self._maybe_summarize(ctx, request_context, input_limit)
         before = estimated = estimate_request_tokens(request_context)
         dropped = 0
         while self.turns and estimated > input_limit:
@@ -620,6 +636,111 @@ class AgentSession:
                 f"within max_context_tokens={limit} after output/reserve budgets; reduce the current turn, "
                 "tool results or attachments, or increase the context limit")
         return request_context
+
+    def _summary_agent_instance(self):
+        if self._summary_agent is None:
+            self._summary_agent = Agent(self.model, name="mybot-context-summary")
+        return self._summary_agent
+
+    @staticmethod
+    def _render_transcript(turns):
+        """Render completed turns into bounded plain text for the summary request."""
+        limit = 48 * 1024
+        lines, size, truncated = [], 0, False
+        for turn in turns:
+            for message in turn:
+                for part in getattr(message, "parts", ()):
+                    kind = getattr(part, "part_kind", "")
+                    if kind in ("user-prompt", "system-prompt"):
+                        line = f"[{kind}] {getattr(part, 'content', '')}"
+                    elif kind == "text":
+                        line = f"[assistant] {getattr(part, 'content', '')}"
+                    elif kind == "tool-call":
+                        line = f"[tool-call] {getattr(part, 'tool_name', '?')} {getattr(part, 'args', '')}"
+                    elif kind == "tool-return":
+                        line = (f"[tool-return:{getattr(part, 'tool_name', '?')}] "
+                                f"{getattr(part, 'content', '')!r}")
+                    elif kind == "compaction":
+                        line = f"[summary] {getattr(part, 'content', '') or ''}"
+                    else:
+                        continue
+                    if len(line) > 4000:
+                        line = line[:4000] + "\u2026"
+                    if size + len(line) + 1 > limit:
+                        truncated = True
+                        break
+                    lines.append(line)
+                    size += len(line) + 1
+                if truncated:
+                    break
+            if truncated:
+                break
+        text = "\n".join(lines)
+        if truncated:
+            text += "\n[transcript truncated to fit the summary budget]"
+        return text
+
+    async def _summarize(self, transcript):
+        prompt = (
+            "Summarize the earlier part of a hardware-control assistant conversation so it "
+            "can be dropped from context without losing what matters. Preserve the user's "
+            "goals and constraints, decisions, robot/hardware state, every executed action "
+            "with its receipt state (completed/not_executed/unknown), unresolved errors, and "
+            "operator instructions. Be concise and omit redundancy. Return only the summary.\n\n"
+            "--- TRANSCRIPT ---\n" + transcript)
+        remaining = (self.deadline - time.monotonic()) if self.deadline else self.config.timeout
+        if remaining <= 0:
+            raise AgentBudgetExceeded("No time left to summarize context")
+        result = await asyncio.wait_for(
+            self._summary_agent_instance().run(
+                prompt, model_settings={"max_tokens": self.config.summary_target_tokens}),
+            timeout=max(0.01, remaining))
+        text = checked_text(result.output, MAX_TEXT).strip()
+        if not text:
+            raise AgentError("Summary model returned empty text")
+        return text
+
+    async def _maybe_summarize(self, ctx, request_context, input_limit):
+        """Summarize the oldest completed turns before pruning drops them outright.
+
+        Runs at most once per turn and only when the budget is already exceeded.
+        Any failure falls back to the existing turn-based prune, so compression
+        never turns a recoverable overflow into a hard error.
+        """
+        config = self.config
+        if not config.context_summarize or self._summary_turn == self._turn:
+            return request_context
+        keep = config.summary_keep_recent_turns
+        if len(self.turns) <= keep or self._summary_requests >= config.summary_max_per_turn:
+            return request_context
+        if estimate_request_tokens(request_context) <= input_limit:
+            return request_context
+        summarize_turns = self.turns[:len(self.turns) - keep]
+        drop_count = sum(len(turn) for turn in summarize_turns)
+        if drop_count == 0 or drop_count > len(request_context.messages):
+            return request_context
+        transcript = self._render_transcript(summarize_turns)
+        if not transcript.strip():
+            return request_context
+        self._summary_turn = self._turn
+        self._summary_requests += 1
+        try:
+            summary = await self._summarize(transcript)
+        except Exception as exc:  # Timeouts/limit/model errors: fall back to prune.
+            self._log("context_summarize_error", error=type(exc).__name__)
+            return request_context
+        summary_msg = ModelRequest(parts=[CompactionPart(
+            content=summary,
+            metadata={"kind": "context_summary", "summarized_turns": len(summarize_turns),
+                      "summary_tokens": estimate_tokens(summary.encode("utf-8")), "turn": self._turn})])
+        self.turns = [[summary_msg], *self.turns[len(summarize_turns):]]
+        # Keep the live request and later tool-loop requests aligned with retained history.
+        ctx.messages[:] = [summary_msg, *ctx.messages[drop_count:]]
+        messages = [summary_msg, *request_context.messages[drop_count:]]
+        self._log("context_summarize", summarized_turns=len(summarize_turns),
+                  dropped_messages=drop_count,
+                  summary_tokens=estimate_tokens(summary.encode("utf-8")))
+        return replace(request_context, messages=messages)
 
     def _prune_history(self):
         # Prune complete turns only: never orphan a tool call from its receipt.
@@ -1012,6 +1133,8 @@ class AgentSession:
         self._turn += 1
         self._last_call = None
         self._repeat_count = 0
+        self._summary_turn = None
+        self._summary_requests = 0
         self._log("user", text=prompt)
         self.intent = classify_intent(prompt, self.config.intent_mode)
         self._log("intent", **self.intent.as_dict())
@@ -1342,6 +1465,9 @@ async def run_cli_agent(args, stop):
                              history_bytes=args.max_history_bytes,
                              max_context_tokens=getattr(args, "max_context_tokens", None),
                              context_reserve_tokens=getattr(args, "context_reserve_tokens", 2048),
+                             context_summarize=getattr(args, "summarize_context", False),
+                             summary_target_tokens=getattr(args, "summary_target_tokens", 1024),
+                             summary_keep_recent_turns=getattr(args, "summary_keep_recent_turns", 2),
                              allow_actions=args.allow_actions, allow_shell=args.allow_shell,
                              allow_file_writes=args.allow_file_writes,
                              mcp_config=mcp_config,

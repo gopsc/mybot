@@ -394,6 +394,13 @@ def parser():
                                  help="model context window including input, output and reserve; disabled by default")
             command.add_argument("--context-reserve-tokens", type=bounded_int(0, 64 * 1024), default=2048,
                                  help="safety reserve inside --max-context-tokens (default: 2048)")
+            command.add_argument("--summarize-context", action="store_true",
+                                 help="summarize the oldest turns before pruning when over --max-context-tokens;"
+                                      " provider-agnostic, falls back to plain pruning on failure")
+            command.add_argument("--summary-target-tokens", type=bounded_int(128, 4096), default=1024,
+                                 help="max tokens for the generated summary (default: 1024)")
+            command.add_argument("--summary-keep-recent-turns", type=bounded_int(0, 10), default=2,
+                                 help="recent complete turns kept verbatim when summarizing (default: 2)")
             command.add_argument("--prompt-file", metavar="FILE",
                                  help="additional operator prompt/profile (UTF-8, max 8 KiB); does not replace runtime USER")
             command.add_argument("--context-bytes", type=bounded_int(0, 64 * 1024), default=4 * 1024,

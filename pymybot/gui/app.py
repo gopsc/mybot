@@ -701,10 +701,32 @@ class App(QMainWindow):
         self._restart_server()
 
     def pick_robot(self):
+        if self._is_dnfs():
+            self._pick_dnfs_robot()
+            return
         chosen, _ = QFileDialog.getOpenFileName(
             self, "选择机器人结构", self.cfg.workspace or default_workspace(), "SQL (*.sql)")
         if chosen and not self._stopping:
             self.cfg.robot = chosen
+            self.refresh_context()
+
+    def _pick_dnfs_robot(self):
+        workspace = self.cfg.workspace or default_workspace()
+        config_path = _absolute(self.cfg.dnfs_config, workspace)
+        try:
+            from ..source import load_dnfs_config
+            names = sorted(load_dnfs_config(config_path).robots)
+        except Exception as exc:
+            self._message("dnfs.toml 不可用", str(exc))
+            return
+        if not names:
+            self._message("没有机器人", "dnfs.toml 里没有 [robots.*]。")
+            return
+        current = (self.cfg.dnfs_robot or "").strip()
+        start = names.index(current) if current in names else 0
+        chosen, accepted = QInputDialog.getItem(self, "选择 dnfs 机器人", "机器人名", names, start, False)
+        if accepted and chosen and not self._stopping:
+            self._set_dnfs_robot(chosen)
             self.refresh_context()
 
     def _load_role_list(self):
@@ -776,6 +798,9 @@ class App(QMainWindow):
             self._resource_roots = None
 
     def _load_robot_list(self):
+        if self._is_dnfs():
+            self._load_dnfs_robot_list()
+            return
         root = Path(self.cfg.workspace or default_workspace()).absolute()
         self._set_workspace_label(str(root))
         found = []
@@ -797,8 +822,43 @@ class App(QMainWindow):
         self.robot_box.setCurrentIndex(index if index >= 0 else (0 if unique else -1))
         self.cfg.robot = self.robot_box.currentData() or ""
 
+    def _set_dnfs_robot(self, name):
+        self.cfg.dnfs_robot = name or ""
+        entry = getattr(self, "context_entries", {}).get("dnfs_robot")
+        if entry is not None and entry.text().strip() != self.cfg.dnfs_robot:
+            entry.setText(self.cfg.dnfs_robot)
+
+    def _load_dnfs_robot_list(self):
+        workspace = self.cfg.workspace or default_workspace()
+        self._set_workspace_label(str(Path(workspace).absolute()))
+        config_path = _absolute(self.cfg.dnfs_config, workspace)
+        names, error = [], None
+        if config_path:
+            try:
+                from ..source import load_dnfs_config
+                names = sorted(load_dnfs_config(config_path).robots)
+            except Exception as exc:  # missing/invalid dnfs.toml stays visible, never silent
+                error = str(exc)
+        current = (self.cfg.dnfs_robot or "").strip()
+        shown = list(names)
+        if current and current not in shown:
+            shown.insert(0, current)
+        self.robot_box.blockSignals(True)
+        self.robot_box.clear()
+        for name in shown:
+            self.robot_box.addItem(f"{name} (dnfs)", name)
+        index = self.robot_box.findData(current)
+        self.robot_box.setCurrentIndex(index if index >= 0 else (0 if shown else -1))
+        self._set_dnfs_robot(self.robot_box.currentData() or "")
+        self.robot_box.blockSignals(False)
+        if error:
+            self.hardware_note.setText(f"dnfs.toml 读取失败：{error}")
+
     def on_robot_changed(self):
-        self.cfg.robot = self.robot_box.currentData() or ""
+        if self._is_dnfs():
+            self._set_dnfs_robot(self.robot_box.currentData() or "")
+        else:
+            self.cfg.robot = self.robot_box.currentData() or ""
         self.sync_editor()
         self._hardware_timer.start(140)
 
@@ -1059,7 +1119,11 @@ class App(QMainWindow):
             return
         self._sync_config()
         robot = self._robot_path()
-        if not robot or not Path(robot).is_file():
+        if self._is_dnfs():
+            if not robot:
+                self._message("需要 dnfs 机器人", "先在工具栏选择 dnfs 机器人名。")
+                return
+        elif not robot or not Path(robot).is_file():
             self._message("需要结构文件", "先选择机器人结构（.sql）文件。")
             return
         scripts = self._scripts_root()
@@ -1068,6 +1132,32 @@ class App(QMainWindow):
             return
         if self._send(task) and self.task_box.toPlainText().strip() == task:
             self.task_box.clear()
+
+    def _prompt_library(self):
+        """Pick the same prompt source the agent will use: dnfs when configured,
+        otherwise the local library. The dnfs node comes from ``dnfs_prompts`` or,
+        like serve, from the selected robot's ``prompts`` entry in dnfs.toml."""
+        node = (self.cfg.dnfs_prompts or "").strip()
+        workspace = self.cfg.workspace or default_workspace()
+        config_path = _absolute(self.cfg.dnfs_config, workspace)
+        if not node and self._is_dnfs():
+            try:
+                from ..source import load_dnfs_config
+                config = load_dnfs_config(config_path) if config_path else None
+                robot = (self.cfg.dnfs_robot or self.cfg.robot or "").strip()
+                spec = config.robots.get(robot) if config is not None else None
+                if spec is not None and spec.prompts:
+                    node = spec.prompts
+            except Exception:
+                node = None
+        if node:
+            from types import SimpleNamespace
+            from ..prompt_dnfs import DnfsPromptLibrary
+            return DnfsPromptLibrary(
+                node, config=SimpleNamespace(dnfs_config=config_path or None,
+                                             timeout=self.cfg.timeout)), node
+        from ..prompts import PromptLibrary
+        return PromptLibrary(home=role_path(self.cfg.role) / "prompts" if self.cfg.role else None), None
 
     def _send(self, task):
         client, generation = self.serve, self.generation
@@ -1093,8 +1183,7 @@ class App(QMainWindow):
         try:
             # Revalidate just before dispatch, including when an earlier turn was
             # valid. Backend validation remains authoritative for any later race.
-            from ..prompts import PromptLibrary
-            library = PromptLibrary(home=role_path(self.cfg.role) / "prompts" if self.cfg.role else None)
+            library, _node = self._prompt_library()
             library.ensure_home()
             library.compose()
         except Exception as exc:
@@ -1144,6 +1233,9 @@ class App(QMainWindow):
             "maxHistoryBytes": self.cfg.max_history_bytes,
             "maxContextTokens": self.cfg.max_context_tokens,
             "contextReserveTokens": self.cfg.context_reserve_tokens,
+            "summarizeContext": self.cfg.context_summarize,
+            "summaryTargetTokens": self.cfg.summary_target_tokens,
+            "summaryKeepRecentTurns": self.cfg.summary_keep_recent_turns,
             "promptFile": _absolute(self.cfg.prompt_file, workspace),
             "autoStats": self.cfg.auto_stats,
             "contextBytes": self.cfg.context_bytes,
@@ -1427,8 +1519,7 @@ class App(QMainWindow):
                 diff = data.get("diff")
                 if not isinstance(diff, str):
                     from difflib import unified_diff
-                    from ..prompts import PromptLibrary
-                    library = PromptLibrary(home=role_path(self.cfg.role) / "prompts" if self.cfg.role else None)
+                    library, _node = self._prompt_library()
                     library.ensure_home()
                     before = library.read(data["layer"])
                     diff = "".join(unified_diff(
@@ -1723,6 +1814,14 @@ class SettingsDialog(QDialog):
         self.context_reserve_tokens.setEnabled(self.max_context_enabled.isChecked())
         self.max_context_enabled.toggled.connect(self.max_context_tokens.setEnabled)
         self.max_context_enabled.toggled.connect(self.context_reserve_tokens.setEnabled)
+        self.summarize_context = QCheckBox("超预算时摘要压缩上下文（provider-agnostic）")
+        self.summarize_context.setChecked(bool(cfg.context_summarize))
+        self.summary_target_tokens = _spin(cfg.summary_target_tokens, 4096)
+        self.summary_target_tokens.setMinimum(128)
+        self.summary_keep_recent_turns = _spin(cfg.summary_keep_recent_turns, 10)
+        self.summary_keep_recent_turns.setMinimum(0)
+        self.max_context_enabled.toggled.connect(self._update_summary_enabled)
+        self.summarize_context.toggled.connect(self._update_summary_enabled)
         for label, widget in (("超时（秒）", self.timeout), ("请求预算", self.requests),
                               ("工具预算", self.tools), ("历史轮数", self.history_turns),
                               ("历史上限（KiB）", self.history_bytes),
@@ -1730,6 +1829,9 @@ class SettingsDialog(QDialog):
                               ("上下文预留（tokens）", self.context_reserve_tokens)):
             model_form.addRow(label, widget)
         model_form.addRow("", self.max_context_enabled)
+        model_form.addRow(self.summarize_context)
+        model_form.addRow("摘要目标（tokens）", self.summary_target_tokens)
+        model_form.addRow("摘要保留近期轮数", self.summary_keep_recent_turns)
         self.context_enabled = QCheckBox("注入工程上下文（工作区/结构/脚本清单）")
         self.context_enabled.setChecked(bool(cfg.context_bytes))
         self.context_kib = _spin(max(1, cfg.context_bytes // 1024), 64)
@@ -1797,7 +1899,10 @@ class SettingsDialog(QDialog):
             self, auto_stats=cfg.auto_stats,
             home=role_path(cfg.role) / "prompts" if cfg.role else None,
             operator_path=lambda: _absolute(self.entries["prompt_file"].text(),
-                                            self.entries["workspace"].text() or self._workspace))
+                                            self.entries["workspace"].text() or self._workspace),
+            dnfs_node=self._prompt_node,
+            dnfs_config=lambda: self.entries["dnfs_config"].text(),
+            timeout=cfg.timeout)
         tabs.addTab(self.prompts, "提示词")
         tabs.currentChanged.connect(
             lambda _index: self.prompts.ensure_loaded() if tabs.currentWidget() is self.prompts else None)
@@ -1811,6 +1916,24 @@ class SettingsDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
         self._permissions_changed()
+        self._update_summary_enabled()
+
+    def _prompt_node(self):
+        """dnfs prompt node for the settings panel: explicit field, else the
+        selected robot's ``prompts`` entry in the entered dnfs.toml."""
+        node = self.entries["dnfs_prompts"].text().strip()
+        if node:
+            return node
+        config_path = self.entries["dnfs_config"].text().strip()
+        robot = self.entries["dnfs_robot"].text().strip()
+        if not config_path or not robot:
+            return ""
+        try:
+            from ..source import load_dnfs_config
+            spec = load_dnfs_config(_absolute(config_path, self._workspace)).robots.get(robot)
+            return spec.prompts if spec is not None and spec.prompts else ""
+        except Exception:
+            return ""
 
     def _field(self, form, cfg, name, label, *, kind="text", browse=False, browse_file=False,
                caption="选择 MCP 配置", file_filter="JSON (*.json)"):
@@ -1847,6 +1970,15 @@ class SettingsDialog(QDialog):
         chosen, _ = QFileDialog.getOpenFileName(self, caption, self._workspace, file_filter)
         if chosen:
             widget.setText(chosen)
+
+    def _update_summary_enabled(self):
+        enabled = self.max_context_enabled.isChecked()
+        self.summarize_context.setEnabled(enabled)
+        if not enabled:
+            self.summarize_context.setChecked(False)
+        active = enabled and self.summarize_context.isChecked()
+        self.summary_target_tokens.setEnabled(active)
+        self.summary_keep_recent_turns.setEnabled(active)
 
     def _permissions_changed(self):
         files = self.file_tools.isChecked()
@@ -1898,6 +2030,10 @@ class SettingsDialog(QDialog):
                       max_context_tokens=(self.max_context_tokens.value()
                                           if self.max_context_enabled.isChecked() else None),
                       context_reserve_tokens=self.context_reserve_tokens.value(),
+                      context_summarize=(self.summarize_context.isChecked()
+                                         if self.max_context_enabled.isChecked() else False),
+                      summary_target_tokens=self.summary_target_tokens.value(),
+                      summary_keep_recent_turns=self.summary_keep_recent_turns.value(),
                       context_bytes=(max(1, self.context_kib.value()) * 1024
                                      if self.context_enabled.isChecked() else 0),
                       intent_mode=self.intent_box.currentData(),

@@ -926,6 +926,12 @@ class RobotExecutor:
             if executed and self._debug_tool_errors:
                 detail = f"{type(exc).__name__}: {reason}" if reason else type(exc).__name__
                 result["error"]["message"] = f"{_UNKNOWN} Last error: {detail}"
+            elif (executed and not self._allow_hardware
+                  and "requires explicit --allow-hardware" in reason):
+                # The hardware gate refuses before any device access. Name that
+                # fixed framework reason so the operator sees the real cause,
+                # while still latching the conservative unknown outcome.
+                result["error"]["message"] = f"{_UNKNOWN} Reason: {reason}"
             elif not executed and isinstance(exc, (ScriptError, SecurityError, ValueError, PermissionError)):
                 reason = " ".join(str(exc).split())[:300]
                 if reason:

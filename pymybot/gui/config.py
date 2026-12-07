@@ -91,6 +91,9 @@ class GuiConfig:
     max_history_bytes: int = 4 * 1024 * 1024
     max_context_tokens: int | None = None
     context_reserve_tokens: int = 2048
+    context_summarize: bool = False
+    summary_target_tokens: int = 1024
+    summary_keep_recent_turns: int = 2
     prompt_file: str = ""
     auto_stats: bool = True
     context_bytes: int = 4 * 1024
@@ -144,6 +147,12 @@ class GuiConfig:
                                 and 1024 <= self.max_context_tokens <= 2 * 1024 * 1024 else None),
             context_reserve_tokens=(self.context_reserve_tokens if type(self.context_reserve_tokens) is int
                                     and 0 <= self.context_reserve_tokens <= 64 * 1024 else 2048),
+            context_summarize=(self.context_summarize if isinstance(self.context_summarize, bool) else False),
+            summary_target_tokens=(self.summary_target_tokens if type(self.summary_target_tokens) is int
+                                   and 128 <= self.summary_target_tokens <= 4096 else 1024),
+            summary_keep_recent_turns=(self.summary_keep_recent_turns
+                                       if type(self.summary_keep_recent_turns) is int
+                                       and 0 <= self.summary_keep_recent_turns <= 10 else 2),
             prompt_file=_text(self.prompt_file),
             auto_stats=self.auto_stats if isinstance(self.auto_stats, bool) else True,
             context_bytes=(self.context_bytes if isinstance(self.context_bytes, int)

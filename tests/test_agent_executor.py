@@ -1159,6 +1159,23 @@ def test_physical_boundary_never_silently_simulates(tmp_path, monkeypatch, allow
     assert calls == (["/dev/i2c-test"] if allow else [])
 
 
+def test_hardware_permission_denial_names_the_reason(setup):
+    from pymybot.errors import DriverError
+    def deny(_):
+        raise DriverError("Physical hardware access requires explicit --allow-hardware confirmation")
+    setup.options.active = deny
+    async def scenario():
+        ex = setup.factory(allow_hardware=False, module_paths=[setup.scripts])
+        try:
+            result = await ex.call("run_action_script", {"script": "action.mt"})
+            unknown(result, "DriverError")
+            # Fixed framework text, no driver/file secrets: the operator can act.
+            assert "requires explicit --allow-hardware" in result["error"]["message"]
+        finally:
+            await ex.close()
+    asyncio.run(scenario())
+
+
 def test_remaining_budget_rechecked_after_last_path_check(setup, monkeypatch):
     clock = [time.monotonic()]
     monkeypatch.setattr(executor_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))

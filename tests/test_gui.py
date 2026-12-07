@@ -102,7 +102,8 @@ def test_config_keeps_tool_preferences_but_drops_grants(tmp_path):
                     enable_file_tools=True, enable_shell=True,
                     allow_file_writes=True, allow_shell=True, allow_mcp_tools=True,
                     history_turns=9, max_history_bytes=8 * 1024 * 1024,
-                    max_context_tokens=32768, context_reserve_tokens=1024)
+                    max_context_tokens=32768, context_reserve_tokens=1024,
+                    context_summarize=True, summary_target_tokens=2048, summary_keep_recent_turns=3)
     cfg.store(path)
     stored = json.loads(path.read_text(encoding="utf-8"))
     assert stored["enable_file_tools"] is True and stored["enable_shell"] is True
@@ -111,6 +112,8 @@ def test_config_keeps_tool_preferences_but_drops_grants(tmp_path):
     loaded = GuiConfig.load(path)
     assert loaded.history_turns == 9 and loaded.max_history_bytes == 8 * 1024 * 1024
     assert loaded.max_context_tokens == 32768 and loaded.context_reserve_tokens == 1024
+    assert loaded.context_summarize is True
+    assert loaded.summary_target_tokens == 2048 and loaded.summary_keep_recent_turns == 3
     assert loaded.enable_file_tools and loaded.enable_shell
     assert not loaded.allow_file_writes and not loaded.allow_shell and not loaded.allow_mcp_tools
 
@@ -1221,6 +1224,9 @@ def test_settings_cover_backend_budgets_and_permissions(ui):
         dialog.max_context_enabled.setChecked(True)
         dialog.max_context_tokens.setValue(32768)
         dialog.context_reserve_tokens.setValue(1024)
+        dialog.summarize_context.setChecked(True)
+        dialog.summary_target_tokens.setValue(2048)
+        dialog.summary_keep_recent_turns.setValue(3)
         dialog._save()
         assert dialog.values["enable_file_tools"] is True
         assert dialog.values["enable_shell"] is True
@@ -1229,6 +1235,9 @@ def test_settings_cover_backend_budgets_and_permissions(ui):
         assert dialog.values["max_history_bytes"] == 4096 * 1024
         assert dialog.values["max_context_tokens"] == 32768
         assert dialog.values["context_reserve_tokens"] == 1024
+        assert dialog.values["context_summarize"] is True
+        assert dialog.values["summary_target_tokens"] == 2048
+        assert dialog.values["summary_keep_recent_turns"] == 3
     finally:
         dialog.close()
 
@@ -1247,6 +1256,9 @@ def test_send_forwards_workspace_shell_file_and_mcp_controls(ui):
     app.history_box.setValue(9)
     app.cfg.max_context_tokens = 32768
     app.cfg.context_reserve_tokens = 1024
+    app.cfg.context_summarize = True
+    app.cfg.summary_target_tokens = 2048
+    app.cfg.summary_keep_recent_turns = 3
     assert app._send("列出硬件")
     method, params = client.requests[-1]
     assert method == "agent.ask"
@@ -1258,6 +1270,23 @@ def test_send_forwards_workspace_shell_file_and_mcp_controls(ui):
     assert params["maxHistoryBytes"] == app.cfg.max_history_bytes
     assert params["maxContextTokens"] == 32768
     assert params["contextReserveTokens"] == 1024
+    assert params["summarizeContext"] is True
+    assert params["summaryTargetTokens"] == 2048
+    assert params["summaryKeepRecentTurns"] == 3
+
+
+def test_dnfs_structure_selector_lists_config_robots(ui, tmp_path):
+    gui, app = ui
+    cfg_path = tmp_path / "dnfs.toml"
+    cfg_path.write_text('[robots.camera]\nroot = 1\nstructure = "cam.sql"\n', encoding="utf-8")
+    app.cfg.source = "dnfs"
+    app.cfg.dnfs_config = str(cfg_path)
+    app.cfg.dnfs_robot = "camera"
+    app._load_robot_list()
+    assert app.robot_box.count() == 1
+    assert app.robot_box.itemData(0) == "camera"
+    assert app.cfg.dnfs_robot == "camera"
+    assert app._robot_path() == "camera"
 
 
 def test_retry_resends_the_last_task(ui):

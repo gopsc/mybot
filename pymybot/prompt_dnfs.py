@@ -143,6 +143,19 @@ class DnfsPromptLibrary:
         return [{"id": layer["id"], "file": layer["file"], "max_bytes": layer["max_bytes"],
                  "editable": layer["editable"]} for layer in self._layers.values()]
 
+    def list_layers(self):
+        """PromptPanel-compatible rows for the in-memory dnfs layers."""
+        rows = []
+        for identity in self._order:
+            entry = self._layers[identity]
+            rows.append({
+                "id": identity, "file": entry["file"], "bytes": len(entry["data"]),
+                "modified": identity in self._changed, "mtime": None,
+                "sha256": _hash(entry["data"]), "missing": False,
+                "max_bytes": entry["max_bytes"], "editable": entry["editable"],
+            })
+        return rows
+
     # -- read / compose ---------------------------------------------------
     def read(self, layer):
         if type(layer) is not str or layer not in self._layers:

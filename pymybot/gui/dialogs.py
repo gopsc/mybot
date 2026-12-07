@@ -135,12 +135,17 @@ class PromptPanel(QWidget):
     A failed safety check must leave the repair controls available.
     """
 
-    def __init__(self, parent=None, *, auto_stats=True, home=None, operator_path=None):
+    def __init__(self, parent=None, *, auto_stats=True, home=None, operator_path=None,
+                 dnfs_node=None, dnfs_config=None, timeout=30.0):
         super().__init__(parent)
         self.library = None
         self.loaded = False
         self.home = home
         self.operator_path = operator_path
+        self.dnfs_node = dnfs_node
+        self.dnfs_config = dnfs_config
+        self.timeout = timeout
+        self._dnfs_label = None
         self.layer = None
         self.loaded_hash = None
         self._row = -1
@@ -218,8 +223,23 @@ class PromptPanel(QWidget):
 
     def _get_library(self):
         if self.library is None:
-            from ..prompts import PromptLibrary
-            self.library = PromptLibrary(home=self.home)
+            node = self.dnfs_node() if callable(self.dnfs_node) else self.dnfs_node
+            node = (node or "").strip() if isinstance(node, str) else ""
+            if node:
+                from types import SimpleNamespace
+                from ..prompt_dnfs import DnfsPromptLibrary
+                config_path = self.dnfs_config() if callable(self.dnfs_config) else self.dnfs_config
+                config_path = (config_path or "").strip() if isinstance(config_path, str) else ""
+                self.library = DnfsPromptLibrary(
+                    node, config=SimpleNamespace(dnfs_config=config_path or None,
+                                                 timeout=self.timeout))
+                self._dnfs_label = node
+            else:
+                from ..prompts import PromptLibrary
+                self.library = PromptLibrary(home=self.home)
+                self._dnfs_label = None
+            for button in (self.fill_button, self.restore_button, self.folder_button):
+                button.setEnabled(self._dnfs_label is None)
         return self.library
 
     def ensure_loaded(self):
@@ -260,7 +280,8 @@ class PromptPanel(QWidget):
         except Exception as exc:
             self._error("列出层", exc)
             return
-        self.root_label.setText(str(self.library.home))
+        self.root_label.setText(f"dnfs 提示词节点：{self._dnfs_label}"
+                                if self._dnfs_label else str(self.library.home))
         self.table.blockSignals(True)
         self.table.setRowCount(len(self._rows))
         for row, layer in enumerate(self._rows):
@@ -329,7 +350,17 @@ class PromptPanel(QWidget):
             return False
         self.editor.document().setModified(False)
         self._refresh()
-        self.status.setText(f"已保存层 {self.layer}；下一轮生效")
+        if self._dnfs_label:
+            results = self.library.flush()
+            bad = [item for item in results if not item.get("ok")]
+            if bad:
+                self.status.setText(f"层 {self.layer} 已在内存更新；回写 dnfs 失败：{bad[0].get('error')}")
+            elif results:
+                self.status.setText(f"已保存层 {self.layer} 并回写 dnfs")
+            else:
+                self.status.setText(f"已保存层 {self.layer}（无变化需回写）")
+        else:
+            self.status.setText(f"已保存层 {self.layer}；下一轮生效")
         self._show_backup(result)
         return True
 
