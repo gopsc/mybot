@@ -902,7 +902,8 @@ class RobotExecutor:
                 # data. With debug_tool_errors the operator opts into a bounded,
                 # whitespace-collapsed reason on stderr and in the receipt.
                 suffix = f": {reason}" if (self._debug_tool_errors and reason) else ""
-                print(f"pymybot: {name} failed after dispatch: {type(exc).__name__}{suffix}", file=sys.stderr)
+                hint = "" if self._debug_tool_errors else "; rerun with --debug-tool-errors for the driver message"
+                print(f"pymybot: {name} failed after dispatch: {type(exc).__name__}{suffix}{hint}", file=sys.stderr)
                 self._interrupted = self._stop.is_set()
                 self._faulted = True
                 self.cancel()
