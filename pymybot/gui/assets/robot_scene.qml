@@ -16,6 +16,8 @@ View3D {
     property real bodyRoll: 0
     property real bodyPitch: 0
     property real bodyLift: 0
+    property real bodyX: 0
+    property real bodyZ: 0
     property real cameraDistance: 1100
     anchors.fill: parent
     environment: SceneEnvironment {
@@ -27,14 +29,20 @@ View3D {
     // Orbit rig: OrbitCameraController rotates the node given to ``origin``, so
     // the camera hangs on this pivot and circles the robot. Pointing ``origin``
     // at the robot node instead spins the robot in place and the floor never
-    // appears to move.
+    // appears to move. ``follow`` keeps the pivot on the walking robot so the
+    // ground slides past instead of the robot leaving the frame.
     Node {
-        id: orbit
-        y: 150
-        eulerRotation.x: -24
-        PerspectiveCamera {
-            id: camera
-            position: Qt.vector3d(0, 0, view.cameraDistance)
+        id: follow
+        x: view.bodyX
+        z: view.bodyZ
+        Node {
+            id: orbit
+            y: 150
+            eulerRotation.x: -24
+            PerspectiveCamera {
+                id: camera
+                position: Qt.vector3d(0, 0, view.cameraDistance)
+            }
         }
     }
     DirectionalLight { eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.6 }
@@ -47,6 +55,8 @@ View3D {
 
     Node {
         id: robot
+        x: view.bodyX
+        z: view.bodyZ
         y: view.bodyLift
         eulerRotation.x: view.bodyPitch
         eulerRotation.z: view.bodyRoll
@@ -252,8 +262,8 @@ View3D {
                     // horizontal arc instead of spinning a vertical line.
                     Model {
                         source: "#Cube"
-                        position: Qt.vector3d(15, -6, 0)
-                        scale: Qt.vector3d(0.32, 0.08, 0.09)
+                        position: Qt.vector3d(27.5, -6, 0)
+                        scale: Qt.vector3d(0.57, 0.08, 0.09)
                         materials: PrincipledMaterial {
                             baseColor: "#475569"
                             metalness: 0.7
@@ -261,7 +271,7 @@ View3D {
                         }
                     }
                     Node {
-                        position: Qt.vector3d(30, -10, 0)
+                        position: Qt.vector3d(55, -10, 0)
                         eulerRotation.z: 10 + (60 - view.legThigh[index])
 
                         Model {

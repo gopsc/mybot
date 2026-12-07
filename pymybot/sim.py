@@ -27,6 +27,19 @@ SPIDER_CHANNELS = {
 # Standing pose for the demo rig: 4 legs x (hip, thigh, claw) + gimbal.
 SPIDER_NEUTRAL = [90.0, 60.0, 25.0] * 4 + [90.0, 90.0]
 
+# Quadruped geometry in metres, matching demo modules and robot_scene.qml.
+# Order matches SPIDER_CHANNELS: right-back, left-back, left-front, right-front.
+LEG_GEOMETRY = (
+    (-50.7, 0.072, 0.088),     # rb: outward yaw (deg), hip x, hip z
+    (-129.3, -0.072, 0.088),   # lb
+    (129.3, -0.072, -0.088),   # lf
+    (50.7, 0.072, -0.088),     # rf
+)
+HIP_ARM = 0.055      # hip yaw axis -> thigh pivot
+LIMB = 0.068         # thigh pivot -> claw tip
+SPLAY = 10.0         # degrees the neutral limb leans outward
+STANCE_TOLERANCE = 0.005   # a foot this close to the ground is planted
+
 
 def _byte(value):
     return int(value) & 0xFF
@@ -91,6 +104,7 @@ class SimWorld:
         return dt
 
     def _advance(self, span):
+        before = [self._foot(leg) for leg in range(4)]
         limit = self.max_rate * span
         for index, current in enumerate(self.joints):
             target = self.targets[index] if index < len(self.targets) else current
@@ -124,6 +138,46 @@ class SimWorld:
         self.vz *= decay
         self.yaw += self.yaw_rate * span
         self.yaw_rate *= max(0.0, 1.0 - 4.0 * span)
+
+        # Ground friction: a planted foot sticks to the floor, so whatever the
+        # leg sweeps out under it pushes the body the other way. Without this
+        # the feet slide freely and leg motion never moves the robot.
+        planted = self._planted()
+        if planted:
+            dx = dz = 0.0
+            for leg in planted:
+                after = self._foot(leg)
+                dx += after[0] - before[leg][0]
+                dz += after[1] - before[leg][1]
+            dx /= len(planted)
+            dz /= len(planted)
+            # A commanded jump must not teleport the body: cap per substep.
+            cap = 0.01
+            dx = max(-cap, min(cap, dx))
+            dz = max(-cap, min(cap, dz))
+            cos_y, sin_y = math.cos(self.yaw), math.sin(self.yaw)
+            self.x -= dx * cos_y - dz * sin_y
+            self.z -= dx * sin_y + dz * cos_y
+
+    def _foot(self, leg):
+        """Horizontal foot position in the body frame (metres, +z backwards)."""
+        base, hip_x, hip_z = LEG_GEOMETRY[leg]
+        hip = self.joints[leg * 3] if leg * 3 < len(self.joints) else 90.0
+        thigh = self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints) else 60.0
+        angle = math.radians(base + (hip - 90.0))
+        reach = HIP_ARM + LIMB * math.sin(math.radians(SPLAY + (60.0 - thigh)))
+        return (hip_x + reach * math.cos(angle), hip_z - reach * math.sin(angle))
+
+    def _planted(self):
+        """Legs whose foot reaches the ground under the current stance.
+
+        Compares against the average support height rather than the body's
+        instantaneous height, so the settle bounce cannot make a short leg look
+        planted.
+        """
+        stance = self._support_height()
+        return [leg for leg in range(4)
+                if self._leg_support(leg) >= stance - STANCE_TOLERANCE]
 
     def set_joint(self, index, degrees):
         index = int(index)

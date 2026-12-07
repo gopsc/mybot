@@ -1083,7 +1083,8 @@ class App(QMainWindow):
             return
         pose = state.get("pose")
         if isinstance(pose, dict):
-            self.scene3d.set_pose(pose.get("roll", 0.0), pose.get("pitch", 0.0), pose.get("y"))
+            self.scene3d.set_pose(pose.get("roll", 0.0), pose.get("pitch", 0.0), pose.get("y"),
+                                  pose.get("x"), pose.get("z"))
         args = spider_joint_args(state.get("joints"))
         if args is not None:
             self.scene3d.set_spider(*args)

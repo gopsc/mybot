@@ -19,6 +19,30 @@ def test_neutral_legs_hold_standing_height():
     assert abs(world.roll) < 0.01 and abs(world.pitch) < 0.01
 
 
+def test_planted_feet_push_the_body():
+    """Ground friction: a planted foot locks, so the leg sweep moves the body."""
+    world = _world()
+    _settle(world, 0.5)
+    start = (world.x, world.z)
+    for _ in range(120):
+        world.set_joint(0, 120.0)          # sweep one hip by 30 degrees
+        world.step(1.0 / 120.0)
+    assert abs(world.x - start[0]) + abs(world.z - start[1]) > 0.003
+
+
+def test_lifted_leg_does_not_push_the_body():
+    """A folded claw puts that foot off the ground; its sweep must not push."""
+    targets = list(SPIDER_NEUTRAL)
+    targets[2] = 5.0                       # right-back claw folded
+    world = _world(targets)
+    _settle(world, 0.5)
+    start = (world.x, world.z)
+    for _ in range(120):
+        world.set_joint(0, 140.0)
+        world.step(1.0 / 120.0)
+    assert world.x == start[0] and world.z == start[1]
+
+
 def test_folded_legs_lower_the_body():
     world = _world([0.0] * 14)
     _settle(world, 3.0)

@@ -58,11 +58,13 @@ python -m pymybot run --robot demos/sim_spider/spider_sim.sql \
 
 - 重力拉低机身，四条腿的伸展量决定支撑高度；
 - 左右/前后支撑差产生阻尼横滚、俯仰；
+- **脚着地即锁地（静摩擦）**：腿在脚下扫出的位移反向推动机身；离地的腿不参与；
 - 水平速度按摩擦衰减；
-- `snapshot()` 带 `pose.roll/pitch`、`velocity`、`contact`。
+- `snapshot()` 带 `pose.x/z`、`pose.roll/pitch`、`velocity`、`contact`。
 
-`scripts/walk.mt` 用 `phase` 让对角腿交替摆动，能同时看到腿的错相和机身起伏；
-GUI 把 `pose.roll/pitch/y` 接到三维根节点，动作时画面会跟着倾斜/升降。
+`scripts/walk.mt` 用 `phase` 让对角腿交替摆动，配合脚-地摩擦，机身在动作中会真的平移
+（实测 5 行脚本约 2–3 cm）；GUI 把 `pose.x/z/roll/pitch/y` 全部接到三维场景，相机跟随机身，
+所以看到的是地面从脚下划过。
 
 ## 在 GUI 里看
 
