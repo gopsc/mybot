@@ -154,7 +154,7 @@ class HALManager:
     }
 
     def __init__(self, camera_src_root: Path | None = None, *,
-                 cancel_check: Callable[[], None] | None = None):
+                 cancel_check: Callable[[], None] | None = None, sim=None):
         self.camera_src_root = (Path(camera_src_root).resolve(strict=True)
                                 if camera_src_root is not None else None)
         if self.camera_src_root is not None and not self.camera_src_root.is_dir():
@@ -171,6 +171,15 @@ class HALManager:
         self._errors = threading.local()
         self._calls = threading.local()
         self._owners: dict[int, object] = {}
+        self._sim_rig = sim
+
+    @property
+    def sim(self):
+        """Shared simulation rig backing ``sim://`` buses (lazily initialised)."""
+        if self._sim_rig is None:
+            from .sim import default_rig
+            self._sim_rig = default_rig()
+        return self._sim_rig
 
     def call(self, operation: str, *args, cancel_check=None,
              owner=None, loopback_addresses=None) -> dict | list[int] | int | str | None:
@@ -343,6 +352,8 @@ class HALManager:
         if not isinstance(path, str):
             raise ValueError("device path must be text")
         cs = 0
+        sim = (kind in {"i2c", "spi"}
+               and (path.startswith("sim://") or re.fullmatch(r"sim-\w[\w_./-]*", path) is not None))
         if kind == "uart":
             baud = self._integer(baud, 1)
             if baud not in self.BAUDS:
@@ -353,6 +364,8 @@ class HALManager:
             elif path != "loop://" and not virtual and not re.fullmatch(r"/dev/(?:tty[A-Za-z0-9._-]+|cu\.[A-Za-z0-9._-]+|serial[0-9]+)", path):
                 raise ValueError("UART requires COMn, a serial device, loop://, or a virt-* path")
             backend, endpoint = ("virtual", path) if virtual else ("serial", path)
+        elif sim:
+            backend, endpoint = "sim", path
         elif virtual or re.fullmatch(r"virt-\w[\w_./-]*", path):
             backend, endpoint = "virtual", path
         elif path.startswith("ftdi://"):
@@ -380,8 +393,8 @@ class HALManager:
                 return self._register(r, cs=cs, mode=0, bits=8, speed=1000000)
             device = None
             try:
-                if backend == "virtual":
-                    pass  # Models and streams are attached by each runtime owner.
+                if backend in {"virtual", "sim"}:
+                    pass  # Virtual models attach per owner; sim devices live in the shared rig.
                 elif backend == "serial":
                     serial = importlib.import_module("serial")
                     device = serial.serial_for_url(path, baudrate=baud, timeout=0,
@@ -444,6 +457,13 @@ class HALManager:
                     out = self._bytes(reply, n, n)
                 else:
                     out = b""
+            elif r.backend == "sim":
+                device = self.sim.device("i2c", address)
+                if device is None:
+                    raise IOError("sim I2C device is not attached")
+                if write and device.i2c_write(address, list(write)) is False:
+                    raise IOError("sim I2C write NACK")
+                out = self._bytes(device.i2c_read(address, n), n, n) if n else b""
             elif r.backend == "ftdi":
                 port = r.device.get_port(address)
                 if write and n:
@@ -500,6 +520,14 @@ class HALManager:
                 reply = [0] * len(data) if transfer is None else transfer(list(data))
                 if not isinstance(reply, (list, tuple)):
                     raise IOError("virtual SPI transfer failed")
+                normalized = list(reply[:len(data)]) + [0] * max(0, len(data) - len(reply))
+                out = self._bytes(normalized, len(data), len(data))
+            elif r.backend == "sim":
+                device = self.sim.device("spi", r.key[2])
+                if device is None:
+                    raise IOError("sim SPI device is not attached")
+                transfer = getattr(device, "spi_xfer", None)
+                reply = [0] * len(data) if transfer is None else transfer(list(data))
                 normalized = list(reply[:len(data)]) + [0] * max(0, len(data) - len(reply))
                 out = self._bytes(normalized, len(data), len(data))
             elif r.backend == "ftdi":
