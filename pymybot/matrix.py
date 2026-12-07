@@ -90,6 +90,11 @@ def is_control(name: str) -> bool:
     return name in {"if", "while"} or name.startswith(("if(", "while("))
 
 
+def is_parallel(name: str) -> bool:
+    """A cooperative parallel block: its child blocks advance one row per round."""
+    return name.strip() in {"Parallel", "parallel"}
+
+
 @dataclass
 class Matrix:
     name: str
@@ -226,6 +231,7 @@ def parse_matrices(text: str) -> list[Matrix]:
             if stack:
                 parent = stack[-1]
                 if not (parent.matrix.name == "Action" or is_control(parent.matrix.name)
+                        or is_parallel(parent.matrix.name)
                         or reflex_name(parent.matrix.name) is not None):
                     raise ScriptError(f"Line {line}: leaf @{parent.matrix.name} "
                                       f"cannot contain nested @{name[:160]}")

@@ -50,6 +50,9 @@ references 内的相对路径均以仓库根 `mybot/` 为基准。
 12. Alias/Vars/Struct 可声明在顶层与任意 Action/控制块/Reflex body 内（块级作用域，退出即恢复，内层可遮蔽外层）；Reflex 根声明充当局部默认值，实参按数值/文本类型覆盖。
     默认值、参数及所有内部捕获（含全局 Struct 写入）逐次调用隔离，退出即恢复；用外层 `f.capture` 显式取得最后一次内部器件结果。
     参数保护、precision、递归预算等完整规则见 `references/action-mt.md` 第 7 节，勿沿用旧捕获传播语义。
+13. `@Parallel` 是协作式并行块，不是线程：body 里的子块按**行**轮转推进（一步 = 矩阵一行，Reflex 调用算一步），
+    轮转顺序固定所以回执可复现，预算/取消与顺序执行共用；短分支自动退出，不能直接带自己的矩阵行。
+    完整语义见 `references/action-mt.md` 第 4 节末。
 
 ## 验证闭环（在 `mybot/` 下执行）
 

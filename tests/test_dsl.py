@@ -2089,3 +2089,50 @@ def test_expression_dependency_expansion_checks_budget():
     with pytest.raises(BudgetExceeded):
         runner._value(Expression("n15"))
     assert ActionRunner(Registry(), FakeBudget())._value(Expression("n3")) == 8.0
+
+
+def test_parallel_interleaves_branches_row_by_row():
+    trace = []
+    left, right = Driver("left", trace=trace), Driver("right", trace=trace)
+    script = body("Parallel",
+                  block("Action", "left.p", "1", "3"),
+                  block("Action", "right.p", "2", "4"))
+    run(script, left, right)
+    assert trace == ["left", "right", "left", "right"]
+
+
+def test_parallel_drops_a_finished_branch():
+    trace = []
+    left, right = Driver("left", trace=trace), Driver("right", trace=trace)
+    script = body("Parallel",
+                  block("Action", "left.p", "1"),
+                  block("Action", "right.p", "2", "3", "4"))
+    run(script, left, right)
+    assert trace == ["left", "right", "right", "right"]
+
+
+def test_parallel_advances_loops_in_both_branches():
+    dev = Driver("dev", callback=lambda params: {"result": "OK", "reading": params["cap"]})
+    script = (block("Vars", "name value", "i 0", "j 0")
+              + body("Parallel",
+                     body("while(i<2)", block("Action", "dev.cap dev.grab", "$(i+1) $i=reading")),
+                     body("while(j<2)", block("Action", "dev.cap dev.grab", "$(j+1) $j=reading"))))
+    registry = FakeRegistry(dev)
+    runner = ActionRunner(registry, FakeBudget())
+    matrices = parse_matrices(script)
+    runner.declare_scalars(matrices)
+    runner.run(matrices)
+    assert [call["cap"] for call in dev.calls] == [1.0, 1.0, 2.0, 2.0]
+    assert registry.get("i").numeric() == 2.0
+    assert registry.get("j").numeric() == 2.0
+
+
+def test_parallel_rejects_its_own_matrix_rows():
+    dev = Driver()
+    with pytest.raises(ScriptError, match="child blocks"):
+        run("@Parallel\ndev.p;\n1;\n@\n", dev)
+
+
+def test_parallel_needs_a_child_block():
+    with pytest.raises(ScriptError, match="at least one child"):
+        run("@Parallel\n@\n")

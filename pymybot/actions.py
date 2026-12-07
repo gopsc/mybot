@@ -7,7 +7,7 @@ import re
 from .errors import ScriptError
 from .expr import Expression, Reference, evaluation_guard, expr_body, parse_number, render
 from .hardware import Alias, Number, Struct, depth_guard
-from .matrix import MAX_BLOCK_DEPTH, Matrix, is_control, reflex_name, split_action_column, struct_name
+from .matrix import MAX_BLOCK_DEPTH, Matrix, is_control, is_parallel, reflex_name, split_action_column, struct_name
 from .security import MAX_BODY, dumps
 
 _SAFE_IDENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
@@ -219,9 +219,18 @@ class ActionRunner:
 
     def dispatch(self, matrix: Matrix, outputs=None) -> list[dict]:
         """Dispatch a plain action matrix, also used by hot SQL and Reflex."""
+        steps = self._dispatch_steps(matrix, outputs)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as stop:
+                return stop.value
+
+    def _dispatch_steps(self, matrix: Matrix, outputs=None):
+        """Dispatch one row per step so @Parallel can interleave branches."""
         self.budget.check()
         sink = outputs if outputs is not None else _OutputCollector()
-        if matrix.children or is_control(matrix.name):
+        if matrix.children or is_control(matrix.name) or is_parallel(matrix.name):
             raise ScriptError("dispatch expects a plain action matrix, not a control block")
         columns: list[tuple[str, str]] = []
         seen: set[tuple[str, str]] = set()
@@ -313,6 +322,7 @@ class ActionRunner:
                 if device in echoes:
                     print(dumps(result), flush=True)
                 self.budget.check()
+            yield
         return sink.items
 
     @staticmethod
@@ -335,6 +345,20 @@ class ActionRunner:
 
     def _sequence(self, matrices: list[Matrix], outputs: _OutputCollector, depth: int = 0,
                   *, scope: bool = False) -> bool:
+        steps = self._steps(matrices, outputs, depth, scope=scope)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as stop:
+                return bool(stop.value)
+
+    def _steps(self, matrices: list[Matrix], outputs: _OutputCollector, depth: int = 0,
+               *, scope: bool = False):
+        """Run blocks, yielding after every dispatched row.
+
+        The generator form is what lets @Parallel advance several branches one
+        row at a time; draining it is exactly the old sequential behaviour.
+        """
         if self._execution_depth > MAX_BLOCK_DEPTH:
             raise ScriptError("Execution block nesting exceeds depth limit")
         self._execution_depth += 1
@@ -346,12 +370,12 @@ class ActionRunner:
             if prepared:
                 with self.registry.scope(name for name, _ in prepared):
                     self._apply_scalars(prepared, local=True)
-                    return self._sequence_body(matrices, outputs, depth)
-            return self._sequence_body(matrices, outputs, depth)
+                    return (yield from self._body_steps(matrices, outputs, depth))
+            return (yield from self._body_steps(matrices, outputs, depth))
         finally:
             self._execution_depth -= 1
 
-    def _sequence_body(self, matrices: list[Matrix], outputs: _OutputCollector, depth: int) -> bool:
+    def _body_steps(self, matrices: list[Matrix], outputs: _OutputCollector, depth: int):
         actionable = False
         for matrix in matrices:
             self.budget.check()
@@ -359,21 +383,24 @@ class ActionRunner:
             if name == "Action":
                 actionable = True
                 if matrix.children:
-                    self._sequence(matrix.children, outputs, depth + 1, scope=True)
+                    yield from self._steps(matrix.children, outputs, depth + 1, scope=True)
                 else:
-                    self.dispatch(matrix, outputs)
+                    yield from self._dispatch_steps(matrix, outputs)
             elif is_control(name):
                 actionable = True
                 condition = self._condition(matrix)
                 if name.startswith("if("):
                     if self._test_condition(condition):
-                        self._sequence(matrix.children, outputs, depth + 1, scope=True)
+                        yield from self._steps(matrix.children, outputs, depth + 1, scope=True)
                 else:
                     while True:
                         self.budget.check()
                         if not self._test_condition(condition):
                             break
-                        self._sequence(matrix.children, outputs, depth + 1, scope=True)
+                        yield from self._steps(matrix.children, outputs, depth + 1, scope=True)
+            elif is_parallel(name):
+                actionable = True
+                yield from self._parallel_steps(matrix, outputs, depth)
             elif name in {"Alias", "Vars"} or struct_name(name) is not None or reflex_name(name) is not None:
                 # Declarations are hoisted into this body's scope above; Reflex
                 # definitions are collected by run() before execution starts.
@@ -381,6 +408,36 @@ class ActionRunner:
             else:
                 raise ScriptError(f"Unsupported action block @{name[:160]}; Include/Merge must be expanded first")
         return actionable
+
+    def _parallel_steps(self, matrix: Matrix, outputs: _OutputCollector, depth: int):
+        """Advance every child block one row per round, in source order.
+
+        Branches share the variable layer and the output collector, and the
+        round-robin order is fixed, so the receipt stays deterministic. A Reflex
+        call is one step: its body is not interleaved with other branches.
+        """
+        if matrix.rows:
+            raise ScriptError("@Parallel takes child blocks such as @Action, not its own matrix rows")
+        if not matrix.children:
+            raise ScriptError("@Parallel needs at least one child block")
+        branches = [self._steps([child], outputs, depth + 1, scope=True) for child in matrix.children]
+        try:
+            alive = branches
+            while alive:
+                self.budget.check()
+                pending = []
+                for branch in alive:
+                    self.budget.check()
+                    try:
+                        next(branch)
+                    except StopIteration:
+                        continue
+                    pending.append(branch)
+                    yield
+                alive = pending
+        finally:
+            for branch in branches:
+                branch.close()
 
     def _reflex_action(self, name: str) -> Matrix | None:
         return self._reflex_actions.get(name)

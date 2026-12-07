@@ -17,7 +17,7 @@ relay0.test   timer-0.delay;      # 表头：变量.参数；空白分隔，';' 
 
 - 块写成 `@块名`，块名遇空白结束；推荐独占一行，单独一行 `@` 闭块。
   命名块写 `@Reflex(name)` / `@Struct(name)`，名称必须紧贴括号，不能加空白。
-- Action、Reflex 和控制块的 body 可混排纯矩阵与嵌套 Action/if/while，按书写顺序执行；
+- Action、Reflex、`@Parallel` 和控制块的 body 可混排纯矩阵与嵌套 Action/if/while/Parallel，按书写顺序执行；
   每个纯矩阵段有自己的表头。Reflex 定义仅限顶层；Alias/Vars/Struct 可在顶层和任意
   Action/控制块/Reflex body 中声明，块级作用域见第 6 节。
 - **单元格以空白（空格/Tab/换行）分隔**，`;` 提交一行；一行可以跨多行书写，
@@ -163,6 +163,65 @@ $(count+1) $count=slept;
 
 第二轮内层 `if(count<2)` 为假，但同层 Action 仍执行，将 `count` 更新为 3 后退出循环。
 Reflex 内部变量不会泄漏；这里通过调用处的 `step.capture` 显式更新外层循环变量。
+
+### @Parallel 协作式并行块
+
+`@Parallel` 的 body 放若干**子块**（`@Action`、`@if`、`@while` 或嵌套 `@Parallel`），执行器
+按**行**轮转推进：每轮按书写顺序让每个还没结束的分支各跑一步，全部结束后才继续后面的块。
+它不是线程，也没有抢占——任何时刻仍然只有一个分支在跑。
+
+```mt
+@Parallel
+@Action
+relay0.test; 1;
+relay0.test; 3;
+@
+@Action
+relay1.test; 2;
+relay1.test; 4;
+@
+@
+```
+
+执行顺序是 `relay0(1) → relay1(2) → relay0(3) → relay1(4)`；不加 `@Parallel` 时是
+`relay0(1) → relay0(3) → relay1(2) → relay1(4)`。
+
+- **一步 = 矩阵的一行**：该行所有设备调用完成、捕获写回之后才算一步。分支里的 `@while`
+  每轮只推进一行，所以两条循环会真正交替前进，而不是一条跑完再跑另一条：
+  ```mt
+  @Vars
+  name value;
+  i 0;
+  j 0;
+  @
+
+  @Parallel
+  @Action
+  @while(i<20)
+  leg_a.A;
+  $(40+i);
+  dummy.echo dummy.grab;
+  $(i+1) $i=echo;
+  @
+  @
+  @Action
+  @while(j<20)
+  leg_b.A;
+  $(90-j);
+  dummy.echo dummy.grab;
+  $(j+1) $j=echo;
+  @
+  @
+  @
+  ```
+  （`dummy` 只是"会回显参数的软件驱动"，见结构脚本里的 `CREATE TABLE dummy (name String);`。）
+- **顺序确定**：轮转顺序固定为书写顺序，`outputs` 回执也可复现；分支共享同一变量层，
+  捕获写回对下一轮可见。跨分支读同名变量时，看到的是"上一轮结束时"的值。
+- **Reflex 调用算一步**，其内部不与其他分支交错。要让循环交错，把循环写在分支里、
+  Reflex 只做单步动作（第 7 节）。
+- 短的分支结束后自动退出轮转；`@Parallel` 不能直接带自己的矩阵行（会报错）。
+- 预算、取消、超时和输出限额与顺序执行共用，不会因为并行而重置；任何一个分支抛错都会
+  终止整个 run。嵌套深度与 Action/控制块共用同一个上限（32）。
 
 ## 5. 捕获 `$变量=字段.路径`
 
