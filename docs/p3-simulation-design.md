@@ -82,7 +82,8 @@ flowchart LR
 
 -   **P3.1（核心）**：`SimWorld` + `sim` backend + I2C 只读传感器适配器 + 门禁放行；纯 pytest 无 Qt。
 -   **P3.2（执行器）**：舵机寄存器写入 → 关节目标 + `step`；一条 virt/sim 蜘蛛结构跑通 MT 动作。
--   **P3.3（GUI）**：`sim.subscribe` → `set_joints/set_gimbal`；动作时画面平滑联动。
+-   **P3.3（GUI）**：`sim.subscribe` → `set_joints/set_gimbal`；动作时画面平滑联动。（已实现：
+    serve 按位姿变化节流推送 `sim.state`，GUI 订阅并映射 14 关节到 4 腿 + 云台。）
 -   **P3.4（可选）**：Camera 适配器（sim 渲染取帧）；物理引擎替换运动学。
 
 ## 6\. 验收

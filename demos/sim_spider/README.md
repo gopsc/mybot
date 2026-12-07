@@ -1,0 +1,42 @@
+# 四足蜘蛛仿真演示（sim://）
+
+一条**不碰硬件**的端到端链路：
+
+```
+wave.mt  →  Servo.py（PCA9685 真帧）  →  HAL sim backend
+         →  PCA9685Sim 解码成关节目标  →  SimWorld.step
+         →  serve sim.state  →  GUI set_spider
+```
+
+## 文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `spider_sim.sql` | `sim://spider` 总线 + 舵机表 + Timer 表 |
+| `modules/I2C.py` | 打开仿真总线，把 HAL 句柄交给舵机行 |
+| `modules/Servo.py` | 角度 → PCA9685 寄存器帧（14 通道） |
+| `modules/Timer.py` | `t0.ms` 停顿，用作动作节拍 |
+| `scripts/wave.mt` | 6 个姿态的摆腿/云台动作 |
+
+## 在 GUI 里看
+
+1. 左侧把来源切到 `filesystem`；
+2. 结构脚本选 `demos/sim_spider/spider_sim.sql`；
+3. 模块目录填 `demos/sim_spider/modules`；
+4. 脚本目录填 `demos/sim_spider/scripts`；
+5. 在右侧对 agent 说“运行 wave”。
+
+GUI 的 serve 会用自己的 `default_spider_rig()`（0x40 处的 `PCA9685Sim`），
+动作写入后 `sim.state` 推送，三维场景的 4 条腿与云台随角度平滑移动。
+
+## 命令行验证
+
+```sh
+BOT4CJ_MODULE_PATH=demos/sim_spider/modules \
+python -m pymybot --no-gui --no-agent \
+  --robot demos/sim_spider/spider_sim.sql \
+  --input demos/sim_spider/scripts/wave.mt
+```
+
+命令行这条路径使用 HAL 的默认 rig（0x40 是姿态传感器，不是 PCA9685），
+所以只验证 MT/驱动语法；要看关节运动请走 GUI 或 `tests/test_sim_demo.py`。

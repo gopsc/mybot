@@ -443,7 +443,7 @@ class RobotExecutor:
     def __init__(self, robot_path, *, module_paths=None, camera_src_root=None,
                  scripts_dir, allow_hardware=False, read_vars=(), camera_vars=(),
                  stop_event=None, robot_factory=Robot, skills=None, workspace_dir=None, enable_shell=False,
-                 vars=None, sandbox="off", debug_tool_errors=False):
+                 vars=None, sim=None, sandbox="off", debug_tool_errors=False):
         if enable_shell and workspace_dir is None:
             raise ValueError("Shell tools require a workspace directory")
         if sandbox not in SANDBOX_MODES:
@@ -462,6 +462,7 @@ class RobotExecutor:
         self._module_paths = module_paths
         self._camera_src_root = camera_src_root
         self._allow_hardware = allow_hardware is True
+        self._sim = sim
         self._read_vars = frozenset(read_vars)
         self._camera_vars = frozenset(camera_vars)
         self._stop = stop_event if stop_event is not None else threading.Event()
@@ -611,7 +612,7 @@ class RobotExecutor:
             self._robot = self._factory(sql, module_paths=self._module_paths,
                                         camera_src_root=self._camera_src_root,
                                         stop_event=self._stop, allow_hardware=self._allow_hardware,
-                                        vars=self._vars)
+                                        vars=self._vars, sim=self._sim)
         # Construction may already have consumed the whole budget; do not
         # enumerate metadata or validate a robot once the turn has expired.
         self._check(deadline)

@@ -143,6 +143,9 @@ class Server:
         self._write_lock = threading.Lock()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="serve-robot")
         self.robot = None
+        self.sim = None
+        self._sim_lock = threading.Lock()
+        self._sim_task = None
         self.session = None
         self.robot_op = None
         # Ownership includes initialization and cleanup, not just published objects.
@@ -168,6 +171,14 @@ class Server:
 
     def notify(self, method, params):
         self.send({"method": method, "params": params})
+
+    def sim_rig(self):
+        """One sim world shared by the robot, the agent and GUI subscribers."""
+        with self._sim_lock:
+            if self.sim is None:
+                from .sim import default_spider_rig
+                self.sim = default_spider_rig()
+            return self.sim
 
     async def ask_client(self, method, params):
         self.client_seq += 1
@@ -334,7 +345,7 @@ class Server:
         camera = params.text("cameraSrcDir")
         allow_hardware = params.flag("allowHardware")
         bindings = params.bindings("vars")
-        scripts_dir = None
+        scripts_dir = params.text("scriptsDir")
         if (params.text("source") or "filesystem") == "dnfs":
             robot_path, module_paths, scripts_dir, _prompts = _resolve_dnfs(params, robot_path, module_paths)
         self.require_owner("session")
@@ -350,7 +361,7 @@ class Server:
         def activate():
             path = Path(robot_path).absolute()
             robot = Robot(read_file(path), module_paths=module_paths, camera_src_root=camera,
-                          allow_hardware=allow_hardware, vars=bindings)
+                          allow_hardware=allow_hardware, vars=bindings, sim=self.sim_rig())
             robot.structure_path = str(path)
             holder["robot"] = robot
             if cancel.is_set():
@@ -565,6 +576,41 @@ class Server:
             for var, old in previous:
                 var.budget = old
 
+    # -- sim ---------------------------------------------------------------
+    async def m_sim_subscribe(self, ident, params, cancel):
+        """Start (or keep) a throttled ``sim.state`` stream for GUI clients."""
+        interval = params.integer("intervalMs", 16, 1000, default=66)
+        if self._sim_task is None or self._sim_task.done():
+            self._sim_task = asyncio.ensure_future(self._sim_stream(interval / 1000.0))
+        return {"ok": True, "intervalMs": interval}
+
+    async def m_sim_unsubscribe(self, ident, params, cancel):
+        task, self._sim_task = self._sim_task, None
+        if task is not None:
+            task.cancel()
+        return {"ok": True}
+
+    async def _sim_stream(self, dt):
+        rig = self.sim_rig()
+        last = None
+        try:
+            while True:
+                rig.world.step(dt)
+                state = rig.snapshot()
+                # ``t`` advances every tick; only push when the pose changes so
+                # an idle robot does not flood the GUI at the frame rate.
+                key = (tuple(state["joints"]), tuple(state["pose"].values()),
+                       state["gimbal"]["yaw"], state["gimbal"]["pitch"])
+                if key != last:
+                    last = key
+                    try:
+                        self.notify("sim.state", state)
+                    except Exception:
+                        break
+                await asyncio.sleep(dt)
+        except asyncio.CancelledError:
+            pass
+
     # -- roles -------------------------------------------------------------
     async def m_roles_list(self, ident, params, cancel):
         from .roles import list_roles, roles_root
@@ -746,6 +792,7 @@ class Server:
                                      camera_src_root=key["cameraSrcDir"], scripts_dir=key["scriptsDir"],
                                      allow_hardware=key["allowHardware"], read_vars=key["readVars"],
                                      camera_vars=key["cameraVars"], vars=key["vars"], skills=skills,
+                                     sim=self.sim_rig(),
                                      workspace_dir=workspace, enable_shell=key["enableShell"],
                                      sandbox=config.sandbox_mode, debug_tool_errors=config.debug_tool_errors)
 

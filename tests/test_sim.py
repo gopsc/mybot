@@ -7,7 +7,7 @@ from pymybot.errors import DriverError
 from pymybot.hal import HALManager
 from pymybot.runtime import DriverRuntime
 from pymybot.sim import (PCA9685Sim, PoseSensor, ServoBank, SimRig,
-                         SPIDER_CHANNELS, default_spider_rig)
+                         SPIDER_CHANNELS, default_spider_rig, spider_joint_args)
 
 
 def test_sim_i2c_sensor_reflects_world_pose():
@@ -80,3 +80,52 @@ def test_pca9685_decodes_leg_and_gimbal_channels():
 def test_spider_channel_map_is_complete():
     assert sorted(SPIDER_CHANNELS) == sorted([11, 12, 13, 8, 9, 10, 6, 5, 4, 14, 15, 7, 3, 2])
     assert sorted(SPIDER_CHANNELS.values()) == list(range(14))
+
+
+def test_spider_joint_args_maps_four_legs_and_gimbal():
+    args = spider_joint_args(list(range(14)))
+    hip, thigh, knee, yaw, pitch = args
+    assert hip == [0, 3, 6, 9]
+    assert thigh == [1, 4, 7, 10]
+    assert knee == [2, 5, 8, 11]
+    assert (yaw, pitch) == (12, 13)
+    assert spider_joint_args([0.0] * 13) is None
+
+
+def test_sim_subscribe_streams_world_snapshots():
+    import asyncio
+    import json
+
+    from pymybot import serve
+
+    class Out:
+        def __init__(self):
+            self.lines = asyncio.Queue()
+
+        def write(self, text):
+            self.lines.put_nowait(text)
+
+        def flush(self):
+            pass
+
+    async def scenario():
+        out = Out()
+        server = serve.Server(out, threading.Event())
+        started = await server.m_sim_subscribe(1, serve.Params({"intervalMs": 16}), threading.Event())
+        assert started["ok"] is True
+        first = json.loads(await asyncio.wait_for(out.lines.get(), 2))
+        server.sim_rig().world.set_joint(0, 90)
+        second = json.loads(await asyncio.wait_for(out.lines.get(), 2))
+        task = server._sim_task
+        await server.m_sim_unsubscribe(2, serve.Params({}), threading.Event())
+        try:
+            await asyncio.wait_for(task, 1)
+        except asyncio.CancelledError:
+            pass
+        assert task.done()
+        return first, second
+
+    first, second = asyncio.run(scenario())
+    assert first["method"] == "sim.state"
+    assert second["params"]["t"] > first["params"]["t"]
+    assert len(second["params"]["joints"]) == 14

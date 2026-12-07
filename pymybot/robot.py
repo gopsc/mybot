@@ -60,7 +60,7 @@ def module_roots(paths=None):
 
 class Robot:
     def __init__(self, sql_text, *, module_paths=None, camera_src_root=None, stop_event=None, allow_hardware=False,
-                 vars=None):
+                 vars=None, sim=None):
         from .hal import HALManager
         self.tables = load_structure(check_script(sql_text))
         self.bindings = check_bindings(vars)
@@ -69,7 +69,8 @@ class Robot:
         self.stop_event = stop_event if stop_event is not None else threading.Event()
         self.camera_src_root = camera_src_root
         self.allow_hardware = allow_hardware
-        self.hal = HALManager(camera_src_root=camera_src_root)
+        self.sim = sim
+        self.hal = HALManager(camera_src_root=camera_src_root, sim=sim)
         self.state = "Loaded"
         self.structure_path = ""
         self.deactivate_grace_ms = 30000

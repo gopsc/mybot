@@ -33,6 +33,7 @@ from .dialogs import (AboutDialog, CommandDialog, DoctorDialog, McpConfigDialog,
                       PromptPanel, ResourcePanel, SessionsDialog)
 from .editor import ScriptEditorPanel
 from .scene3d import RobotScene3D
+from ..sim import spider_joint_args
 from .protocol import CANCELLED, CliCall, RpcError, ServeClient, cli_args, resolve_python
 from .splash import SplashScreen
 from .theme import PALETTE, apply_theme as _apply_theme
@@ -982,6 +983,7 @@ class App(QMainWindow):
             return
         self.serve = client
         self.agent_available = bool(info.get("agent"))
+        self._subscribe_sim(client)
         self.mcp_available = bool(info.get("mcp"))
         self.serve_state = f"就绪（协议 {info.get('protocol')}）"
         self._log(f"[gui] serve 就绪：{json.dumps(info, ensure_ascii=False)}\n")
@@ -1067,6 +1069,21 @@ class App(QMainWindow):
             self._on_agent_event(params)
         elif method == "sample":
             self._log(f"[sample] {_brief(params)}\n")
+        elif method == "sim.state":
+            self._apply_sim_state(params)
+
+    def _subscribe_sim(self, client):
+        try:
+            client.start_request("sim.subscribe", {"intervalMs": 66})
+        except RpcError as exc:
+            self._log(f"[gui] sim 订阅失败：{exc}\n")
+
+    def _apply_sim_state(self, state):
+        if not isinstance(state, dict):
+            return
+        args = spider_joint_args(state.get("joints"))
+        if args is not None:
+            self.scene3d.set_spider(*args)
 
     def _on_request(self, generation, ident, method, params):
         client = self.serve

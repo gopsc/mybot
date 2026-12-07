@@ -6,6 +6,7 @@ the adapters here, so drivers stay unchanged; sensor registers are derived from
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 
 MAX_JOINTS = 16
@@ -41,35 +42,40 @@ class SimWorld:
     yaw: float = 0.0
     t: float = 0.0
     max_rate: float = 180.0  # degrees per second
+    # One owner thread writes targets while the serve loop steps and snapshots.
+    _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def step(self, dt=None):
         """Advance joints toward their targets, bounded by ``max_rate``."""
         dt = self.dt if dt is None else max(0.0, float(dt))
         limit = self.max_rate * dt
-        for index, current in enumerate(self.joints):
-            target = self.targets[index] if index < len(self.targets) else current
-            delta = target - current
-            self.joints[index] = current + max(-limit, min(limit, delta))
-        self.t += dt
+        with self._lock:
+            for index, current in enumerate(self.joints):
+                target = self.targets[index] if index < len(self.targets) else current
+                delta = target - current
+                self.joints[index] = current + max(-limit, min(limit, delta))
+            self.t += dt
         return dt
 
     def set_joint(self, index, degrees):
         index = int(index)
         if index < 0:
             raise IndexError("joint index must be >= 0")
-        while len(self.targets) <= index:
-            self.targets.append(0.0)
-        while len(self.joints) <= index:
-            self.joints.append(0.0)
-        self.targets[index] = float(degrees)
+        with self._lock:
+            while len(self.targets) <= index:
+                self.targets.append(0.0)
+            while len(self.joints) <= index:
+                self.joints.append(0.0)
+            self.targets[index] = float(degrees)
 
     def snapshot(self):
-        return {
-            "t": round(self.t, 4),
-            "pose": {"x": self.x, "y": self.y, "z": self.z, "yaw": self.yaw},
-            "joints": [round(value, 3) for value in self.joints],
-            "gimbal": {"yaw": self.gimbal_yaw, "pitch": self.gimbal_pitch},
-        }
+        with self._lock:
+            return {
+                "t": round(self.t, 4),
+                "pose": {"x": self.x, "y": self.y, "z": self.z, "yaw": self.yaw},
+                "joints": [round(value, 3) for value in self.joints],
+                "gimbal": {"yaw": self.gimbal_yaw, "pitch": self.gimbal_pitch},
+            }
 
 
 class PoseSensor:
@@ -208,3 +214,22 @@ def default_spider_rig():
     rig = SimRig(world)
     rig.attach("i2c", 0x40, PCA9685Sim(world))
     return rig
+
+
+def spider_joint_args(joints):
+    """Map 14 flat joint/servo values to ``set_spider`` arguments.
+
+    Layout matches :data:`SPIDER_CHANNELS`: right-back, left-back, left-front,
+    right-front, each ``(hip, thigh, knee)``, then gimbal ``(yaw, pitch)``.
+    Returns ``None`` when fewer than 14 values are available.
+    """
+    values = [float(value) for value in (joints or ())]
+    if len(values) < 14:
+        return None
+    return (
+        [values[0], values[3], values[6], values[9]],
+        [values[1], values[4], values[7], values[10]],
+        [values[2], values[5], values[8], values[11]],
+        values[12],
+        values[13],
+    )
