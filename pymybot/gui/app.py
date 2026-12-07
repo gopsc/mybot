@@ -2131,6 +2131,8 @@ def run_gui(args):
     if owns_application:
         application = QApplication([sys.argv[0]])
     window = App(config, path)
+    if getattr(args, "send_task", False) and (config.task or "").strip():
+        window.pending_task = config.task.strip()
     loop = application if owns_application else QEventLoop()
     window.closed.connect(loop.quit)
     application.aboutToQuit.connect(window.shutdown)
