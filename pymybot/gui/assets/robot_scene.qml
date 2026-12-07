@@ -263,8 +263,8 @@ View3D {
 
                         Model {
                             source: "#Cube"
-                            position: Qt.vector3d(27.5, -6, 0)
-                            scale: Qt.vector3d(0.57, 0.08, 0.09)
+                            position: Qt.vector3d(40, -6, 0)
+                            scale: Qt.vector3d(0.80, 0.08, 0.09)
                             materials: PrincipledMaterial {
                                 baseColor: "#475569"
                                 metalness: 0.7
@@ -272,7 +272,7 @@ View3D {
                             }
                         }
                         Node {
-                            position: Qt.vector3d(55, -10, 0)
+                            position: Qt.vector3d(80, -10, 0)
                             eulerRotation.z: 10 + (60 - view.legThigh[index])
 
                             Model {

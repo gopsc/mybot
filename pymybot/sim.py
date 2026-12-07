@@ -35,7 +35,7 @@ LEG_GEOMETRY = (
     (129.3, -0.072, -0.088),   # lf
     (50.7, 0.072, -0.088),     # rf
 )
-HIP_ARM = 0.055      # hip axis -> thigh pivot (outboard)
+HIP_ARM = 0.080      # hip axis -> thigh pivot (outboard)
 LIMB = 0.068         # thigh pivot -> claw tip
 SPLAY = 10.0         # degrees the neutral limb leans outward
 BODY_DROP = 0.10     # hip axis -> claw tip when the leg hangs straight
