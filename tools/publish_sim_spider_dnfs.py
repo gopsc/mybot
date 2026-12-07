@@ -43,6 +43,7 @@ TREE = (
     ("modules/Camera.py", "code"),
     ("scripts", "group"),
     ("scripts/wave.mt", "code"),
+    ("scripts/head.mt", "code"),
     ("scripts/snap.mt", "code"),
     ("scripts/walk.mt", "code"),
     ("README.md", "note"),
