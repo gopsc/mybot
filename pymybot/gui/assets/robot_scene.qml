@@ -16,6 +16,7 @@ View3D {
     property real bodyRoll: 0
     property real bodyPitch: 0
     property real bodyLift: 0
+    property real bodyYaw: 0
     property real bodyX: 0
     property real bodyZ: 0
     property real cameraDistance: 1100
@@ -58,6 +59,7 @@ View3D {
         x: view.bodyX
         z: view.bodyZ
         y: view.bodyLift
+        eulerRotation.y: view.bodyYaw
         eulerRotation.x: view.bodyPitch
         eulerRotation.z: view.bodyRoll
 

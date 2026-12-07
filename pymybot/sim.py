@@ -46,6 +46,27 @@ def _byte(value):
     return int(value) & 0xFF
 
 
+def _solve_twist(count, sx, sz, sr2, sdx, sdz, sdxz):
+    """Least-squares body twist (bx, bz, dyaw) that keeps planted feet fixed.
+
+    Each planted foot contributes two equations, ``bx - yaw*pz + dx = 0`` and
+    ``bz + yaw*px + dz = 0``; three non-collinear feet determine the twist. A
+    near-singular set (one foot, or collinear feet) falls back to a pure
+    translation, which is what the old model did.
+    """
+    a, b, c = count, 0.0, -sz
+    d, e, f = 0.0, count, sx
+    g, h, i = -sz, sx, sr2
+    r1, r2, r3 = -sdx, -sdz, sdxz
+    det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    if not math.isfinite(det) or abs(det) < 1e-12:
+        return (-sdx / count, -sdz / count, 0.0)
+    bx = (r1 * (e * i - f * h) - b * (r2 * i - f * r3) + c * (r2 * h - e * r3)) / det
+    bz = (a * (r2 * i - f * r3) - r1 * (d * i - f * g) + c * (d * r3 - r2 * g)) / det
+    dyaw = (a * (e * r3 - r2 * h) - b * (d * r3 - r2 * g) + r1 * (d * h - e * g)) / det
+    return (bx, bz, dyaw)
+
+
 @dataclass
 class SimWorld:
     """A small deterministic world: pose, joint targets and a gimbal."""
@@ -144,25 +165,33 @@ class SimWorld:
         self.yaw += self.yaw_rate * span
         self.yaw_rate *= max(0.0, 1.0 - 4.0 * span)
 
-        # Ground friction: a planted foot sticks to the floor, so whatever the
-        # leg sweeps out under it pushes the body the other way. Without this
-        # the feet slide freely and leg motion never moves the robot.
+        # Ground friction: a planted foot sticks to the floor, so the motion a
+        # leg sweeps out under it moves the body the other way. Solving the
+        # rigid-body twist (not just a translation) lets an asymmetric gait turn.
         planted = self._planted()
         if planted:
-            dx = dz = 0.0
+            count = float(len(planted))
+            sx = sz = sr2 = sdx = sdz = sdxz = 0.0
             for leg in planted:
+                px, pz = before[leg]
                 after = self._foot(leg)
-                dx += after[0] - before[leg][0]
-                dz += after[1] - before[leg][1]
-            dx /= len(planted)
-            dz /= len(planted)
-            # A commanded jump must not teleport the body: cap per substep.
+                dx = after[0] - px
+                dz = after[1] - pz
+                sx += px
+                sz += pz
+                sr2 += px * px + pz * pz
+                sdx += dx
+                sdz += dz
+                sdxz += dx * pz - dz * px
+            bx, bz, dyaw = _solve_twist(count, sx, sz, sr2, sdx, sdz, sdxz)
             cap = 0.01
-            dx = max(-cap, min(cap, dx))
-            dz = max(-cap, min(cap, dz))
+            bx = max(-cap, min(cap, bx))
+            bz = max(-cap, min(cap, bz))
+            dyaw = max(-0.08, min(0.08, dyaw))
             cos_y, sin_y = math.cos(self.yaw), math.sin(self.yaw)
-            self.x -= dx * cos_y - dz * sin_y
-            self.z -= dx * sin_y + dz * cos_y
+            self.x += bx * cos_y - bz * sin_y
+            self.z += bx * sin_y + bz * cos_y
+            self.yaw += dyaw
 
     def _foot(self, leg):
         """Horizontal foot position in the body frame (metres, +z backwards)."""

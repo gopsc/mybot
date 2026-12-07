@@ -110,8 +110,8 @@ class RobotScene3D(QWidget):
             ok = self._set("gimbalPitch", float(pitch) - 90.0) and ok
         return ok
 
-    def set_pose(self, roll=0.0, pitch=0.0, height=None, x=None, z=None):
-        """Tilt/lift/travel the body from the physics pose (radians, metres)."""
+    def set_pose(self, roll=0.0, pitch=0.0, height=None, x=None, z=None, yaw=None):
+        """Tilt/lift/travel/heading of the body from the physics pose (radians, metres)."""
         ok = self._set("bodyRoll", math.degrees(float(roll)))
         ok = self._set("bodyPitch", math.degrees(float(pitch))) and ok
         if height is not None:
@@ -120,4 +120,8 @@ class RobotScene3D(QWidget):
             ok = self._set("bodyX", float(x) * 1000.0) and ok
         if z is not None:
             ok = self._set("bodyZ", float(z) * 1000.0) and ok
+        if yaw is not None:
+            # Qt turns +Y clockwise seen from above; the world's +yaw is the
+            # other way round, so the heading is mirrored here.
+            ok = self._set("bodyYaw", -math.degrees(float(yaw))) and ok
         return ok

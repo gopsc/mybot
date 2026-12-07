@@ -18,11 +18,24 @@ wave.mt  →  Servo.py（PCA9685 真帧）  →  HAL sim backend
 | `modules/Timer.py` | `t0.ms` 停顿，用作动作节拍 |
 | `scripts/wave.mt` | 6 个姿态的摆腿/云台动作 |
 | `scripts/head.mt` | 只动云台：注入 H/V（±45 差值，可为负） |
+| `scripts/walk.mt` | 交替爬行步态前进（一圈约 10 cm，收尾站好） |
+| `scripts/turn.mt` | 交替步态原地转向（一圈约 23°，`spin` 选方向） |
 
 ## 腿
 
 每条腿 3 个舵机：`hip`（髋，水平摆）、`thigh`（大腿，抬落）、`claw`（脚端**爪夹**，开合 0..90）。
 第三个关节不是膝，它驱动脚上的爪夹；动作脚本列名是 `spider.claw`（旧列名 `spider.knee` 仍兼容）。
+
+## 转向
+
+`scripts/turn.mt` 与 `walk.mt` 用同一套交替步态，只是左右两侧反向扫腿：左侧的腿像前进那样
+后蹬、右侧的腿反过来，脚-地摩擦的刚体解算就会把机身转过一个角度。`spider.spin` 选方向：
+`1` 左转、`-1` 右转。一圈 12 行约 23°，横向漂移约 2 cm，末尾同样会落回中立站姿。
+
+```sh
+python -m pymybot run --robot demos/sim_spider/spider_sim.sql \
+  --module-path demos/sim_spider/modules --input demos/sim_spider/scripts/turn.mt
+```
 
 ## 云台
 

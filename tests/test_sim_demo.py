@@ -52,18 +52,18 @@ def _run_phase(phase):
 
 
 def test_crawl_swings_one_leg_at_a_time():
-    # phase 0: rb (leg 0) starts its swing at the back; the other three are planted
+    # phase 0: rf (leg 3) is in the air; the other three are planted
     rig = _run_phase(0)
-    assert rig.world.targets[1] < 55                      # rb thigh folded
-    assert rig.world.targets[0] < 70                      # rb hip at the back
-    assert all(abs(rig.world.targets[i * 3 + 1] - 60) <= 1 for i in (1, 2, 3))
+    assert rig.world.targets[10] < 55                     # rf thigh folded
+    assert rig.world.targets[9] < 70                      # rf hip at the back
+    assert all(abs(rig.world.targets[i * 3 + 1] - 60) <= 1 for i in (0, 1, 2))
 
 
 def test_crawl_hands_the_swing_to_the_next_leg():
-    # phase 90: lb (leg 1) takes over the swing and rb is planted again
+    # phase 90: lb (leg 1) takes over the swing and rf is planted again
     rig = _run_phase(90)
     assert rig.world.targets[4] < 55
-    assert abs(rig.world.targets[1] - 60) <= 1
+    assert abs(rig.world.targets[10] - 60) <= 1
 
 
 @pytest.mark.parametrize("bindings,yaw,pitch", [

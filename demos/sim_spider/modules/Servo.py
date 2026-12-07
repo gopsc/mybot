@@ -13,10 +13,13 @@ LEGS = (("rb", 0), ("lb", 1), ("lf", 2), ("rf", 3))
 # exactly one leg swings forward in the air while the other three stay planted
 # and push the body backward one notch. Every hip shares the same horizontal
 # axis, so no mirrored mounting sign is needed.
-LEG_OFFSET = 90.0   # each leg trails the previous one by a quarter cycle
+LEG_OFFSET = (180.0, 90.0, 270.0, 0.0)   # rb, lb, lf, rf: swing order rf->lb->rb->lf
 STRIDE = 30.0       # hip degrees each way
 LIFT = 30.0         # thigh degrees folded while a leg swings
 SWING = 90.0        # phase degrees a leg spends in the air (25% duty)
+# Turning reuses the crawl but sweeps the two sides in opposite directions.
+# SIDE is +1 for the left pair (lb, lf) and -1 for the right pair (rb, rf).
+SIDE = (-1.0, 1.0, 1.0, -1.0)
 
 
 def _off_value(angle):
@@ -51,11 +54,12 @@ class Driver:
         yaw = float(data.get("yaw", 0))
         pitch = float(data.get("pitch", -5))
         phase = data.get("phase")
+        spin = float(data.get("spin", 0) or 0)
         for index, (_name, joint) in enumerate(LEGS):
             forward = 0.0
             lift = 0.0
             if phase is not None:
-                local = (float(phase) - LEG_OFFSET * index) % 360.0
+                local = (float(phase) - LEG_OFFSET[index]) % 360.0
                 if local < SWING:
                     # swing: lifted, moving from the back to the front
                     forward = -1.0 + 2.0 * local / SWING
@@ -63,6 +67,8 @@ class Driver:
                 else:
                     # stance: planted, sweeping backward one notch per cycle
                     forward = 1.0 - 2.0 * (local - SWING) / (360.0 - SWING)
+                if spin:
+                    forward *= spin * SIDE[index]
             self._write(fd, CHANNEL[joint * 3], hip + STRIDE * forward)
             self._write(fd, CHANNEL[joint * 3 + 1], thigh - LIFT * lift)
             self._write(fd, CHANNEL[joint * 3 + 2], claw)
