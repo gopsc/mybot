@@ -6,6 +6,8 @@ the adapters here, so drivers stay unchanged; sensor registers are derived from
 """
 from __future__ import annotations
 
+import io
+import math
 import threading
 from dataclasses import dataclass, field
 
@@ -233,3 +235,77 @@ def spider_joint_args(joints):
         values[12],
         values[13],
     )
+
+
+def render_camera(world, width=640, height=480, *, device="sim://camera"):
+    """Render one deterministic PNG frame from the shared world.
+
+    A stylised top-down view: the pose moves/rotates the body, the 12 leg
+    angles bend each leg, and the gimbal line follows the yaw/pitch servos.
+    No Qt, no hardware, no randomness.
+    """
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError as exc:  # pragma: no cover - Pillow is a base dependency
+        raise RuntimeError("sim camera needs Pillow") from exc
+    try:
+        w = max(64, min(4096, int(width)))
+        h = max(64, min(4096, int(height)))
+    except (TypeError, ValueError):
+        raise ValueError("camera width/height must be integers") from None
+    state = world.snapshot()
+    pose = state.get("pose") or {}
+    joints = state.get("joints") or []
+
+    def joint(index, fallback):
+        return float(joints[index]) if index < len(joints) else fallback
+
+    image = Image.new("RGB", (w, h), (9, 13, 19))
+    draw = ImageDraw.Draw(image)
+    step = max(24, w // 16)
+    for gx in range(0, w, step):
+        draw.line([(gx, 0), (gx, h)], fill=(18, 25, 34))
+    for gy in range(0, h, step):
+        draw.line([(0, gy), (w, gy)], fill=(18, 25, 34))
+
+    scale = min(w, h) * 0.40
+    cx = w / 2 + float(pose.get("x", 0.0)) * scale * 2.0
+    cy = h * 0.60 - float(pose.get("y", 0.0)) * scale * 2.0
+    yaw = math.radians(float(pose.get("yaw", 0.0)))
+    thick = max(3, w // 180)
+    thin = max(2, w // 240)
+
+    for leg in range(4):
+        base = math.radians(45 + 90 * leg) + yaw
+        hip = joint(leg * 3, 90.0)
+        thigh = joint(leg * 3 + 1, 60.0)
+        knee = joint(leg * 3 + 2, 25.0)
+        a1 = base + math.radians((hip - 90.0) * 0.75)
+        kx = cx + math.cos(a1) * scale * 0.18
+        ky = cy - math.sin(a1) * scale * 0.18
+        a2 = a1 + math.radians((thigh - 90.0) * 0.9)
+        fx = kx + math.cos(a2) * scale * 0.50
+        fy = ky - math.sin(a2) * scale * 0.50
+        a3 = a2 + math.radians((knee - 90.0) * 1.0)
+        tx = fx + math.cos(a3) * scale * 0.55
+        ty = fy - math.sin(a3) * scale * 0.55
+        draw.line([(kx, ky), (fx, fy)], fill=(96, 176, 214), width=thick)
+        draw.line([(fx, fy), (tx, ty)], fill=(110, 200, 236), width=thin)
+        draw.ellipse([tx - thick, ty - thick, tx + thick, ty + thick], fill=(190, 240, 255))
+
+    body = scale * 0.26
+    draw.ellipse([cx - body, cy - body * 0.7, cx + body, cy + body * 0.7],
+                 fill=(30, 42, 56), outline=(120, 220, 255), width=max(2, w // 200))
+
+    gimbal_yaw = joint(12, 0.0)
+    gimbal_pitch = joint(13, 0.0)
+    aim = math.radians(90.0 - gimbal_yaw) + yaw
+    reach = scale * (0.55 - 0.35 * min(abs(gimbal_pitch), 90.0) / 90.0)
+    lx = cx + math.cos(aim) * reach
+    ly = cy - math.sin(aim) * reach
+    draw.line([(cx, cy), (lx, ly)], fill=(255, 190, 90), width=thin)
+    draw.ellipse([lx - thick, ly - thick, lx + thick, ly + thick], fill=(255, 225, 160))
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()

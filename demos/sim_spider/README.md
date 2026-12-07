@@ -18,6 +18,15 @@ wave.mt  →  Servo.py（PCA9685 真帧）  →  HAL sim backend
 | `modules/Timer.py` | `t0.ms` 停顿，用作动作节拍 |
 | `scripts/wave.mt` | 6 个姿态的摆腿/云台动作 |
 
+## 仿真相机
+
+`Camera` 表里的 `spider-cam` 指向 `sim://spider`。HAL 的 sim 相机后端
+直接从同一个 `SimWorld` 用 Pillow 渲染一帧 PNG（位姿、12 个腿关节、云台都参与），
+不需要 Qt、真实摄像头或 `--allow-hardware`。
+
+- agent：把 `spider-cam` 加进 GUI 的「相机变量」允许列表，然后调用 `capture_image`；
+- 动作脚本：`scripts/snap.mt` 会把一帧 PNG 的 `b64` 返回在动作结果里。
+
 ## 在 GUI 里看
 
 1. 左侧把来源切到 `filesystem`；

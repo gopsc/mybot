@@ -348,6 +348,14 @@ class HALManager:
         if resource.closed:
             raise ValueError("hardware handle is closed")
 
+    def sim_handle(self, handle):
+        """True when ``handle`` is sim-backed, so no physical access is involved."""
+        if not isinstance(handle, int) or isinstance(handle, bool):
+            return False
+        with self._lock:
+            resource = self._handles.get(handle)
+            return bool(resource is not None and not resource.closed and resource.backend == "sim")
+
     def _bus_open(self, kind, path, baud=None, virtual=False):
         if not isinstance(path, str):
             raise ValueError("device path must be text")
@@ -953,8 +961,14 @@ class HALManager:
         return cls._integer(device, 0, 255)
 
     def _camera_open(self, device=0, width=640, height=480):
-        device = self._camera_device(device)
         width, height = self._size(width, height)
+        sim = isinstance(device, str) and (
+            device.startswith("sim://") or re.fullmatch(r"sim-\w[\w_./-]*", device) is not None)
+        if sim:
+            with self._lock:
+                return self._register(_Resource("camera", None, "sim", None,
+                                                 device=device, width=width, height=height))
+        device = self._camera_device(device)
         with self._lock:
             # Do not import av or probe devices during robot activation.
             return self._register(_Resource("camera", None, "av", None,
@@ -1154,6 +1168,15 @@ class HALManager:
             self._live(r)
             if options.get("src"):
                 return self._file_capture(options["src"])
+            if r.backend == "sim":
+                from .sim import render_camera
+                width, height = self._size(options.get("width", r.state["width"]),
+                                           options.get("height", r.state["height"]))
+                data = render_camera(self.sim.world, width, height,
+                                     device=r.state.get("device") or "sim://camera")
+                fmt, size = self._image_header(data)
+                return self._image_result(data, fmt, size, "sim",
+                                          note=f"Simulated camera: {r.state.get('device')}")
             if os.environ.get("MYBOT_SIM_CAPTURE_SOCK"):
                 raise ValueError("simulator capture sockets are not supported by this backend; use explicit src")
             if ("width" in options) != ("height" in options):

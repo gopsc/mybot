@@ -40,8 +40,10 @@ TREE = (
     ("modules/I2C.py", "code"),
     ("modules/Servo.py", "code"),
     ("modules/Timer.py", "code"),
+    ("modules/Camera.py", "code"),
     ("scripts", "group"),
     ("scripts/wave.mt", "code"),
+    ("scripts/snap.mt", "code"),
     ("README.md", "note"),
 )
 

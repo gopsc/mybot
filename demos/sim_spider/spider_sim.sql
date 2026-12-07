@@ -25,3 +25,13 @@ CREATE TABLE Timer (
 	name String
 );
 INSERT INTO Timer (name) VALUES ('t0');
+
+/* 仿真相机：从同一个 SimWorld 渲染 PNG，capture_image 可直接读取 */
+CREATE TABLE Camera (
+	name   String,
+	path   String,
+	width  Number,
+	height Number
+);
+INSERT INTO Camera (name, path, width, height)
+  VALUES ('spider-cam', 'sim://spider', 640, 480);

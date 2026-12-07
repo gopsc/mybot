@@ -160,7 +160,8 @@ class DriverRuntime:
                 physical |= operation == "uart_open" and (not values or values[0] != "loop://" and not virtual_bus)
                 if operation == "camera_capture":
                     options = values[1] if len(values) > 1 and isinstance(values[1], dict) else {}
-                    physical |= not bool(options.get("src"))
+                    physical |= (not bool(options.get("src"))
+                                 and not self.hal.sim_handle(values[0] if values else None))
                 if physical:
                     raise DriverError("Physical hardware access requires explicit --allow-hardware confirmation")
                 if operation == "http_open":

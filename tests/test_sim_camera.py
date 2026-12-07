@@ -1,0 +1,59 @@
+"""P3.4a: sim camera renders from the shared world, no hardware, no Qt."""
+import base64
+import threading
+from pathlib import Path
+
+from pymybot.hal import HALManager
+from pymybot.robot import Robot
+from pymybot.runtime import DriverRuntime
+from pymybot.sim import default_spider_rig
+
+DEMO = Path(__file__).resolve().parents[1] / "demos" / "sim_spider"
+
+
+def test_hal_sim_camera_renders_png():
+    hal = HALManager(sim=default_spider_rig())
+    handle = hal.call("camera_open", "sim://spider", 320, 240)
+    assert isinstance(handle, int) and handle >= 0
+    result = hal.call("camera_capture", handle, {})
+    assert result["result"] == "OK"
+    assert result["format"] == "png" and result["mime"] == "image/png"
+    assert (result["width"], result["height"]) == (320, 240)
+    data = base64.b64decode(result["b64"])
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    assert result["b64"] == result["base64"]
+
+
+def test_sim_camera_frame_follows_joints():
+    rig = default_spider_rig()
+    hal = HALManager(sim=rig)
+    handle = hal.call("camera_open", "sim://spider", 200, 160)
+    first = hal.call("camera_capture", handle, {})["b64"]
+    rig.world.set_joint(0, 140)
+    rig.world.set_joint(2, 70)
+    rig.world.step(1.0)
+    second = hal.call("camera_capture", handle, {})["b64"]
+    assert first != second
+
+
+def test_runtime_allows_sim_camera_without_hardware(tmp_path):
+    hal = HALManager(sim=default_spider_rig())
+    runtime = DriverRuntime([tmp_path], hal, threading.Event(), allow_hardware=False)
+    handle = runtime._hal_values("camera_open", "sim://spider", 160, 120)
+    assert isinstance(handle, int) and handle >= 0
+    result = runtime._hal_values("camera_capture", handle, {})
+    assert result["result"] == "OK" and result["format"] == "png"
+
+
+def test_demo_camera_driver_reads_a_frame():
+    rig = default_spider_rig()
+    robot = Robot((DEMO / "spider_sim.sql").read_text(encoding="utf-8"),
+                  module_paths=[DEMO / "modules"], sim=rig)
+    robot.active()
+    try:
+        result = robot.registry.require("spider-cam").read()
+    finally:
+        robot.deactivate()
+    assert result["result"] == "OK"
+    assert result["format"] == "png"
+    assert base64.b64decode(result["b64"]).startswith(b"\x89PNG")
