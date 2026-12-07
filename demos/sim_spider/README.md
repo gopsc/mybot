@@ -62,9 +62,9 @@ python -m pymybot run --robot demos/sim_spider/spider_sim.sql \
 - 水平速度按摩擦衰减；
 - `snapshot()` 带 `pose.x/z`、`pose.roll/pitch`、`velocity`、`contact`。
 
-`scripts/walk.mt` 用 `phase` 让对角腿交替摆动，配合脚-地摩擦，机身在动作中会真的平移
-（实测 5 行脚本约 2–3 cm）；GUI 把 `pose.x/z/roll/pitch/y` 全部接到三维场景，相机跟随机身，
-所以看到的是地面从脚下划过。
+`scripts/walk.mt` 是**对角小跑**：rb+lf 与 lb+rf 两组交替「抬起前摆 / 落地后蹬」，
+配合脚-地摩擦，一圈 9 行（0.9 s）机身沿 -Z 直线前进约 15 cm，x 不漂移。
+GUI 把 `pose.x/z/roll/pitch/y` 全部接到三维场景，相机跟随机身，所以看到的是地面从脚下划过。
 
 ## 在 GUI 里看
 

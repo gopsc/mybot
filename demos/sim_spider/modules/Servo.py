@@ -11,6 +11,13 @@ from pymybot.sim import SPIDER_CHANNELS
 CHANNEL = {joint: channel for channel, joint in SPIDER_CHANNELS.items()}
 LEGS = (("rb", 0), ("lb", 1), ("lf", 2), ("rf", 3))
 
+# Diagonal trot. TROT is the body-frame direction per leg (rb+lf swing together,
+# lb+rf antiphase). Every hip shares the same horizontal axis, so the servo
+# angle moves all four feet the same way: no mirrored mounting sign is needed.
+TROT = (1.0, -1.0, 1.0, -1.0)
+SWEEP = 30.0   # hip degrees each way
+LIFT = 28.0    # thigh degrees folded while the leg swings forward
+
 
 def _off_value(angle):
     angle = max(0.0, min(180.0, float(angle)))
@@ -44,14 +51,19 @@ class Driver:
         yaw = float(data.get("yaw", 0))
         pitch = float(data.get("pitch", -5))
         phase = data.get("phase")
-        offsets = [0.0, 0.0, 0.0, 0.0]
+        cos_p = sin_p = 0.0
         if phase is not None:
-            offsets = [math.sin(math.radians(float(phase) + index * 90.0)) for index in range(4)]
+            angle = math.radians(float(phase))
+            cos_p = math.cos(angle)
+            sin_p = math.sin(angle)
         for index, (_name, joint) in enumerate(LEGS):
-            offset = offsets[index]
-            self._write(fd, CHANNEL[joint * 3], hip + 30.0 * offset)
-            self._write(fd, CHANNEL[joint * 3 + 1], thigh)
-            self._write(fd, CHANNEL[joint * 3 + 2], claw - 12.0 * offset)
+            forward = cos_p * TROT[index]          # +1 front, -1 back
+            # A leg swings forward while it is lifted; it plants for the other
+            # half of the cycle and sweeps backward, pushing the body forward.
+            lift = max(0.0, -sin_p * TROT[index])
+            self._write(fd, CHANNEL[joint * 3], hip + SWEEP * forward)
+            self._write(fd, CHANNEL[joint * 3 + 1], thigh - LIFT * lift)
+            self._write(fd, CHANNEL[joint * 3 + 2], claw)
         self._write(fd, CHANNEL[12], yaw)
         self._write(fd, CHANNEL[13], pitch)
         return {"result": "OK"}

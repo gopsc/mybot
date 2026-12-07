@@ -216,10 +216,10 @@ View3D {
             }
         }
 
-        // four legs: the hip servo is bolted under the body with its output
-        // shaft pointing down, so the commanded hip angle is the leg's
-        // horizontal rotation. The leg hangs from the horn as one rigid limb
-        // and ends in a claw (the third servo opens/closes it).
+        // four legs: the hip servo's shaft is horizontal, so the commanded hip
+        // angle swings the leg fore/aft about the chassis X axis. The arm is
+        // fixed outboard; the leg is one rigid limb ending in a claw (the third
+        // servo opens/closes it).
         Repeater3D {
             model: 4
             delegate: Node {
@@ -230,13 +230,12 @@ View3D {
                     { x: -72, z: -88, yaw: 129.3 }
                 ]
                 position: Qt.vector3d(conf[index].x, 120, conf[index].z)
-                eulerRotation.y: conf[index].yaw
 
-                // hip servo body, fixed to the chassis
+                // hip servo body, fixed to the chassis, shaft along X
                 Model {
                     source: "#Cube"
-                    y: -8
-                    scale: Qt.vector3d(0.26, 0.16, 0.20)
+                    y: -10
+                    scale: Qt.vector3d(0.30, 0.18, 0.20)
                     materials: PrincipledMaterial {
                         baseColor: "#1f2937"
                         metalness: 0.6
@@ -244,81 +243,82 @@ View3D {
                     }
                 }
                 Node {
-                    y: -16
-                    eulerRotation.y: view.legHip[index] - 90
+                    y: -12
+                    eulerRotation.x: view.legHip[index] - 90
 
                     Model {
                         source: "#Cylinder"
-                        y: -4
-                        scale: Qt.vector3d(0.10, 0.08, 0.10)
+                        eulerRotation.z: 90
+                        scale: Qt.vector3d(0.09, 0.10, 0.09)
                         materials: PrincipledMaterial {
                             baseColor: "#94a3b8"
                             metalness: 0.8
                             roughness: 0.25
                         }
                     }
-                    // hip arm: the leg hangs outside the yaw axis, so the
-                    // commanded hip angle actually sweeps the foot through a
-                    // horizontal arc instead of spinning a vertical line.
-                    Model {
-                        source: "#Cube"
-                        position: Qt.vector3d(27.5, -6, 0)
-                        scale: Qt.vector3d(0.57, 0.08, 0.09)
-                        materials: PrincipledMaterial {
-                            baseColor: "#475569"
-                            metalness: 0.7
-                            roughness: 0.35
-                        }
-                    }
                     Node {
-                        position: Qt.vector3d(55, -10, 0)
-                        eulerRotation.z: 10 + (60 - view.legThigh[index])
+                        eulerRotation.y: conf[index].yaw
 
                         Model {
-                            source: "#Cylinder"
-                            y: -34
-                            scale: Qt.vector3d(0.10, 0.68, 0.10)
+                            source: "#Cube"
+                            position: Qt.vector3d(27.5, -6, 0)
+                            scale: Qt.vector3d(0.57, 0.08, 0.09)
                             materials: PrincipledMaterial {
-                                baseColor: "#9aa7b4"
+                                baseColor: "#475569"
                                 metalness: 0.7
-                                roughness: 0.4
+                                roughness: 0.35
                             }
                         }
                         Node {
-                            y: -68
+                            position: Qt.vector3d(55, -10, 0)
+                            eulerRotation.z: 10 + (60 - view.legThigh[index])
+
                             Model {
                                 source: "#Cylinder"
-                                y: -4
-                                scale: Qt.vector3d(0.16, 0.10, 0.16)
+                                y: -36
+                                scale: Qt.vector3d(0.10, 0.72, 0.10)
                                 materials: PrincipledMaterial {
-                                    baseColor: "#334155"
-                                    metalness: 0.6
+                                    baseColor: "#9aa7b4"
+                                    metalness: 0.7
                                     roughness: 0.4
                                 }
                             }
                             Node {
-                                eulerRotation.z: view.legClaw[index] * 0.5
+                                y: -72
                                 Model {
-                                    source: "#Cube"
-                                    position: Qt.vector3d(0, -13, 0)
-                                    scale: Qt.vector3d(0.07, 0.26, 0.10)
+                                    source: "#Cylinder"
+                                    y: -4
+                                    scale: Qt.vector3d(0.16, 0.10, 0.16)
                                     materials: PrincipledMaterial {
-                                        baseColor: "#94a3b8"
-                                        metalness: 0.8
-                                        roughness: 0.3
+                                        baseColor: "#334155"
+                                        metalness: 0.6
+                                        roughness: 0.4
                                     }
                                 }
-                            }
-                            Node {
-                                eulerRotation.z: -view.legClaw[index] * 0.5
-                                Model {
-                                    source: "#Cube"
-                                    position: Qt.vector3d(0, -13, 0)
-                                    scale: Qt.vector3d(0.07, 0.26, 0.10)
-                                    materials: PrincipledMaterial {
-                                        baseColor: "#94a3b8"
-                                        metalness: 0.8
-                                        roughness: 0.3
+                                Node {
+                                    eulerRotation.z: view.legClaw[index] * 0.5
+                                    Model {
+                                        source: "#Cube"
+                                        position: Qt.vector3d(0, -13, 0)
+                                        scale: Qt.vector3d(0.07, 0.26, 0.10)
+                                        materials: PrincipledMaterial {
+                                            baseColor: "#94a3b8"
+                                            metalness: 0.8
+                                            roughness: 0.3
+                                        }
+                                    }
+                                }
+                                Node {
+                                    eulerRotation.z: -view.legClaw[index] * 0.5
+                                    Model {
+                                        source: "#Cube"
+                                        position: Qt.vector3d(0, -13, 0)
+                                        scale: Qt.vector3d(0.07, 0.26, 0.10)
+                                        materials: PrincipledMaterial {
+                                            baseColor: "#94a3b8"
+                                            metalness: 0.8
+                                            roughness: 0.3
+                                        }
                                     }
                                 }
                             }

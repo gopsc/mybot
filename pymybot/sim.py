@@ -35,10 +35,11 @@ LEG_GEOMETRY = (
     (129.3, -0.072, -0.088),   # lf
     (50.7, 0.072, -0.088),     # rf
 )
-HIP_ARM = 0.055      # hip yaw axis -> thigh pivot
+HIP_ARM = 0.055      # hip axis -> thigh pivot (outboard)
 LIMB = 0.068         # thigh pivot -> claw tip
 SPLAY = 10.0         # degrees the neutral limb leans outward
-STANCE_TOLERANCE = 0.005   # a foot this close to the ground is planted
+BODY_DROP = 0.10     # hip axis -> claw tip when the leg hangs straight
+STANCE_TOLERANCE = 0.003   # a foot this close to the stance height is planted
 
 
 def _byte(value):
@@ -74,12 +75,16 @@ class SimWorld:
 
     def _leg_support(self, leg):
         """Height the body can rest at when this leg's joints are at target."""
+        hip = self.joints[leg * 3] if leg * 3 < len(self.joints) else 90.0
         thigh = self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints) else 60.0
-        claw = self.joints[leg * 3 + 2] if leg * 3 + 2 < len(self.joints) else 25.0
-        # Interim model: the claw angle does not really change leg length, but
-        # the demo gait still leans on the third servo to shift weight, so it
-        # stays in the support formula until the walk model is reworked.
-        height = 0.12 + 0.0009 * (thigh - 60.0) + 0.0010 * (claw - 25.0)
+        # The hip swings the leg fore/aft about a horizontal axis, and the thigh
+        # leans the limb outward; both shorten the vertical reach. The claw does
+        # not change it.
+        theta = math.radians(hip - 90.0)
+        phi = math.radians(SPLAY + (60.0 - thigh))
+        neutral = math.radians(SPLAY)
+        height = (0.12 - BODY_DROP * (1.0 - math.cos(theta))
+                  - LIMB * (math.cos(neutral) - math.cos(phi)))
         return max(0.03, min(0.30, height))
 
     def _support_height(self):
@@ -164,9 +169,14 @@ class SimWorld:
         base, hip_x, hip_z = LEG_GEOMETRY[leg]
         hip = self.joints[leg * 3] if leg * 3 < len(self.joints) else 90.0
         thigh = self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints) else 60.0
-        angle = math.radians(base + (hip - 90.0))
-        reach = HIP_ARM + LIMB * math.sin(math.radians(SPLAY + (60.0 - thigh)))
-        return (hip_x + reach * math.cos(angle), hip_z - reach * math.sin(angle))
+        beta = math.radians(base)
+        theta = math.radians(hip - 90.0)
+        phi = math.radians(SPLAY + (60.0 - thigh))
+        reach = HIP_ARM + LIMB * math.sin(phi)
+        # The hip swings the whole leg about the chassis X axis, so the foot's x
+        # never changes: it travels purely fore/aft.
+        return (hip_x + reach * math.cos(beta),
+                hip_z - reach * math.sin(beta) - BODY_DROP * math.sin(theta))
 
     def _planted(self):
         """Legs whose foot reaches the ground under the current stance.

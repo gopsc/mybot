@@ -31,9 +31,9 @@ def test_planted_feet_push_the_body():
 
 
 def test_lifted_leg_does_not_push_the_body():
-    """A folded claw puts that foot off the ground; its sweep must not push."""
+    """A folded thigh puts that foot off the ground; its sweep must not push."""
     targets = list(SPIDER_NEUTRAL)
-    targets[2] = 5.0                       # right-back claw folded
+    targets[1] = 30.0                      # right-back thigh folded
     world = _world(targets)
     _settle(world, 0.5)
     start = (world.x, world.z)
@@ -52,8 +52,7 @@ def test_folded_legs_lower_the_body():
 
 def test_asymmetric_legs_create_roll():
     targets = list(SPIDER_NEUTRAL)
-    targets[2] = 35.0   # right-back third servo straighter -> higher support
-    targets[8] = 15.0   # left-front third servo folded -> lower support
+    targets[1] = 20.0   # right-back thigh folded -> that side rides lower
     world = _world(targets)
     _settle(world, 2.0)
     assert abs(world.roll) > 0.01

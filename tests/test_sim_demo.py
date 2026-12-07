@@ -35,7 +35,7 @@ def test_demo_wave_drives_shared_sim_world():
     assert abs(yaw - 90) <= 1 and abs(pitch - 90) <= 1
 
 
-def test_phase_gait_offsets_opposite_legs():
+def _run_phase(phase):
     rig = default_spider_rig()
     robot = Robot((DEMO / "spider_sim.sql").read_text(encoding="utf-8"),
                   module_paths=[DEMO / "modules"], sim=rig)
@@ -43,13 +43,27 @@ def test_phase_gait_offsets_opposite_legs():
     try:
         action = ("@Action\n"
                   "spider.hip spider.thigh spider.claw spider.yaw spider.pitch spider.phase;\n"
-                  "90 60 25 0 0 90;\n"
+                  f"90 60 25 0 0 {phase};\n"
                   "@\n")
         robot.run(action, base_dir=str(DEMO / "scripts"), timeout=10)
     finally:
         robot.deactivate()
-    # phase 90: leg 0 swings +20, leg 2 swings -20
-    assert rig.world.targets[0] - rig.world.targets[6] > 20
+    return rig
+
+
+def test_trot_swings_the_diagonal_pairs_together():
+    # phase 0: rb and lf (one diagonal pair) are forward, lb and rf are back
+    rig = _run_phase(0)
+    assert abs(rig.world.targets[0] - rig.world.targets[6]) <= 1
+    assert rig.world.targets[0] - rig.world.targets[3] > 20
+
+
+def test_trot_lifts_the_forward_swinging_pair():
+    # phase 90: lb (leg 1) and rf (leg 3) swing forward and fold their thigh
+    rig = _run_phase(90)
+    assert rig.world.targets[4] < 55 and rig.world.targets[10] < 55
+    assert abs(rig.world.targets[1] - 60) <= 1
+    assert abs(rig.world.targets[7] - 60) <= 1
 
 
 @pytest.mark.parametrize("bindings,yaw,pitch", [
