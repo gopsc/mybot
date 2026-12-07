@@ -1438,6 +1438,7 @@ async def _conversation(session, args, stop, renderer=None):
         last = result["output"]
         if not streamed:
             print(last, file=sys.stderr)
+        print(file=sys.stderr)      # blank line between the answer and the next prompt
         count += 1
         session.events[:] = session.events[-1000:]
     if stop.is_set():

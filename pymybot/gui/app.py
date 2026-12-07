@@ -1308,6 +1308,8 @@ class App(QMainWindow):
             label = INTENT_LABELS.get(intent["name"], intent["name"])
             self._notice(f"意图：{label} · 置信度 {float(intent.get('confidence') or 0):.0%}",
                          seconds=4)
+        # One blank line between the answer and the turn summary.
+        self._chat_line("", "system")
         self._chat_line(
             "[完成 · 请求 {requests} · 工具 {tool_calls} · tokens {input_tokens}/{output_tokens}]".format(
                 requests=usage.get("requests", "?"), tool_calls=usage.get("tool_calls", "?"),
