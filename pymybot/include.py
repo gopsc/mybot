@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import stat
 from pathlib import Path, PureWindowsPath
@@ -17,7 +18,21 @@ MAX_PATH_CHARS = 4096
 MAX_PHASE = 100_000
 MAX_MERGED_ROWS = 20_000
 MAX_MERGED_CELLS = 200_000
+# Included scripts may hold data the caller should not see echoed back through an
+# error message, so the parse detail is opt-in for the file's own author.
+DETAIL_ENV = "MYBOT_INCLUDE_DETAIL"
+_LINE = re.compile(r"(?i)\bline[ ]?(\d+)\b")
 _LOG = logging.getLogger(__name__)
+
+
+def _parse_detail_enabled() -> bool:
+    return os.environ.get(DETAIL_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _line_hint(exc: BaseException) -> str:
+    """Position of a parse failure, which leaks no file content."""
+    match = _LINE.search(str(exc))
+    return f" (line {match.group(1)})" if match else ""
 
 
 def _scalar_merge(a: Matrix, b: Matrix) -> Matrix:
@@ -226,9 +241,15 @@ class _Expander:
         self.total_bytes += len(data)
         try:
             return parse_matrices(data.decode("utf-8"))
-        except (UnicodeError, ScriptError):
-            # Content of local files must not be disclosed through parse errors.
-            raise ScriptError(f"Cannot parse included script {str(path)[-180:]!r}") from None
+        except (UnicodeError, ScriptError) as exc:
+            # Content of local files must not be disclosed through parse errors;
+            # the position and the opt-in switch are safe, the message is not.
+            where = _line_hint(exc)
+            if _parse_detail_enabled():
+                raise ScriptError(f"Cannot parse included script {str(path)[-180:]!r}{where}: {exc}") from None
+            raise ScriptError(
+                f"Cannot parse included script {str(path)[-180:]!r}{where}; "
+                f"open that file or set {DETAIL_ENV}=1 for the parser message") from None
 
     def splice(self, seq: list[Matrix], base: Path, depth: int = 0,
                active: frozenset[Path] = frozenset()) -> list[tuple[Matrix, Path]]:

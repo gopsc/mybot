@@ -1289,6 +1289,22 @@ def test_include_parse_failure_does_not_disclose_content(tmp_path):
     with pytest.raises(ScriptError) as error:
         expand(block("Include", "path", "bad.mt"), tmp_path)
     assert secret not in str(error.value)
+    assert "MYBOT_INCLUDE_DETAIL" in str(error.value)
+
+
+def test_include_parse_failure_reports_the_line(tmp_path):
+    (tmp_path / "bad.mt").write_text("@Action\na.b;\n1 2;\n@\n", encoding="utf-8")
+    with pytest.raises(ScriptError) as error:
+        expand(block("Include", "path", "bad.mt"), tmp_path)
+    assert "(line 3)" in str(error.value)
+
+
+def test_include_parse_detail_can_be_opted_in(tmp_path, monkeypatch):
+    monkeypatch.setenv("MYBOT_INCLUDE_DETAIL", "1")
+    (tmp_path / "bad.mt").write_text("@Action\na.b;\n1 2;\n@\n", encoding="utf-8")
+    with pytest.raises(ScriptError) as error:
+        expand(block("Include", "path", "bad.mt"), tmp_path)
+    assert "expected 1" in str(error.value)
 
 
 @pytest.mark.parametrize("text", [
