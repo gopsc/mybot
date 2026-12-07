@@ -101,9 +101,9 @@ class RobotScene3D(QWidget):
         ok = self._set("legThigh", self._four(thigh)) and ok
         ok = self._set("legKnee", self._four(knee)) and ok
         if yaw is not None:
-            ok = self._set("gimbalYaw", float(yaw)) and ok
+            ok = self._set("gimbalYaw", float(yaw) - 90.0) and ok
         if pitch is not None:
-            ok = self._set("gimbalPitch", float(pitch)) and ok
+            ok = self._set("gimbalPitch", float(pitch) - 90.0) and ok
         return ok
 
     def set_pose(self, roll=0.0, pitch=0.0, height=None):

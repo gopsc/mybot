@@ -28,8 +28,8 @@ def test_folded_legs_lower_the_body():
 
 def test_asymmetric_legs_create_roll():
     targets = list(SPIDER_NEUTRAL)
-    targets[0] = 110.0   # right-back leg extends further
-    targets[6] = 70.0    # left-front leg folds
+    targets[2] = 35.0   # right-back knee straighter -> higher support
+    targets[8] = 15.0   # left-front knee folded -> lower support
     world = _world(targets)
     _settle(world, 2.0)
     assert abs(world.roll) > 0.01

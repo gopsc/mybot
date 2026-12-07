@@ -34,4 +34,4 @@ CREATE TABLE Camera (
 	height Number
 );
 INSERT INTO Camera (name, path, width, height)
-  VALUES ('spider-cam', 'sim://spider', 640, 480);
+  VALUES ('spider_cam', 'sim://spider', 640, 480);

@@ -25,7 +25,7 @@ SPIDER_CHANNELS = {
 }
 
 # Standing pose for the demo rig: 4 legs x (hip, thigh, knee) + gimbal.
-SPIDER_NEUTRAL = [90.0, 60.0, 25.0] * 4 + [0.0, 0.0]
+SPIDER_NEUTRAL = [90.0, 60.0, 25.0] * 4 + [90.0, 90.0]
 
 
 def _byte(value):
@@ -61,10 +61,9 @@ class SimWorld:
 
     def _leg_support(self, leg):
         """Height the body can rest at when this leg's joints are at target."""
-        hip = self.joints[leg * 3] if leg * 3 < len(self.joints) else 90.0
         thigh = self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints) else 60.0
         knee = self.joints[leg * 3 + 2] if leg * 3 + 2 < len(self.joints) else 25.0
-        height = 0.12 + 0.0006 * (hip - 90.0) + 0.0009 * (thigh - 60.0) + 0.0010 * (knee - 25.0)
+        height = 0.12 + 0.0009 * (thigh - 60.0) + 0.0010 * (knee - 25.0)
         return max(0.03, min(0.30, height))
 
     def _support_height(self):
@@ -307,11 +306,12 @@ def spider_joint_args(joints):
 
 
 def render_camera(world, width=640, height=480, *, device="sim://camera"):
-    """Render one deterministic PNG frame from the shared world.
+    """Render one deterministic first-person PNG from the gimbal camera.
 
-    A stylised top-down view: the pose moves/rotates the body, the 12 leg
-    angles bend each leg, and the gimbal line follows the yaw/pitch servos.
-    No Qt, no hardware, no randomness.
+    The virtual camera sits on the body at gimbal-mount height and looks along
+    ``body yaw + (gimbal yaw - 90)`` with pitch ``(gimbal pitch - 90)``. The
+    scene is a metre-scale floor: perspective grid plus four coloured corner
+    pillars, so pans/tilts visibly change the frame. No Qt, no hardware.
     """
     try:
         from PIL import Image, ImageDraw
@@ -329,51 +329,66 @@ def render_camera(world, width=640, height=480, *, device="sim://camera"):
     def joint(index, fallback):
         return float(joints[index]) if index < len(joints) else fallback
 
-    image = Image.new("RGB", (w, h), (9, 13, 19))
+    yaw = math.radians(float(pose.get("yaw", 0.0))) + math.radians(joint(12, 90.0) - 90.0)
+    pitch = max(-1.35, min(1.35, math.radians(joint(13, 90.0) - 90.0) * 0.85 - 0.10))
+    cam_x = float(pose.get("x", 0.0))
+    cam_y = float(pose.get("y", 0.12)) + 0.10
+    cam_z = float(pose.get("z", 0.0))
+    focal = 0.9 * min(w, h)
+    cx, cy = w / 2.0, h / 2.0
+    cos_y, sin_y = math.cos(yaw), math.sin(yaw)
+    cos_p, sin_p = math.cos(pitch), math.sin(pitch)
+    near = 0.08
+
+    def to_camera(px, py, pz):
+        dx, dy, dz = px - cam_x, py - cam_y, pz - cam_z
+        right = dx * cos_y - dz * sin_y
+        forward = dx * sin_y + dz * cos_y
+        up = dy * cos_p - forward * sin_p
+        depth = forward * cos_p + dy * sin_p
+        return right, up, depth
+
+    def project(point):
+        if point[2] <= near:
+            return None
+        return (cx + focal * point[0] / point[2], cy - focal * point[1] / point[2])
+
+    def segment(start, end, color, width=1):
+        first, second = to_camera(*start), to_camera(*end)
+        if first[2] <= near and second[2] <= near:
+            return
+        if first[2] <= near:
+            blend = (near - first[2]) / (second[2] - first[2])
+            first = tuple(first[i] + (second[i] - first[i]) * blend for i in range(3))
+        elif second[2] <= near:
+            blend = (near - second[2]) / (first[2] - second[2])
+            second = tuple(second[i] + (first[i] - second[i]) * blend for i in range(3))
+        a, b = project(first), project(second)
+        if a and b:
+            draw.line([a, b], fill=color, width=width)
+
+    horizon = cy + focal * math.tan(pitch)
+    image = Image.new("RGB", (w, h), (18, 26, 40))
     draw = ImageDraw.Draw(image)
-    step = max(24, w // 16)
-    for gx in range(0, w, step):
-        draw.line([(gx, 0), (gx, h)], fill=(18, 25, 34))
-    for gy in range(0, h, step):
-        draw.line([(0, gy), (w, gy)], fill=(18, 25, 34))
+    top = max(0, min(h, int(horizon)))
+    draw.rectangle([0, top, w, h], fill=(34, 44, 58))
 
-    scale = min(w, h) * 0.40
-    cx = w / 2 + float(pose.get("x", 0.0)) * scale * 2.0
-    cy = h * 0.60 - float(pose.get("z", 0.0)) * scale * 2.0
-    yaw = math.radians(float(pose.get("yaw", 0.0)))
-    thick = max(3, w // 180)
-    thin = max(2, w // 240)
+    grid = (72, 92, 112)
+    for offset in range(-12, 13):
+        segment((offset, 0, -12), (offset, 0, 12), grid, 1)
+        segment((-12, 0, offset), (12, 0, offset), grid, 1)
+    if 0 <= horizon <= h:
+        draw.line([(0, horizon), (w, horizon)], fill=(88, 112, 136), width=2)
 
-    for leg in range(4):
-        base = math.radians(45 + 90 * leg) + yaw
-        hip = joint(leg * 3, 90.0)
-        thigh = joint(leg * 3 + 1, 60.0)
-        knee = joint(leg * 3 + 2, 25.0)
-        a1 = base + math.radians((hip - 90.0) * 0.75)
-        kx = cx + math.cos(a1) * scale * 0.18
-        ky = cy - math.sin(a1) * scale * 0.18
-        a2 = a1 + math.radians((thigh - 90.0) * 0.9)
-        fx = kx + math.cos(a2) * scale * 0.50
-        fy = ky - math.sin(a2) * scale * 0.50
-        a3 = a2 + math.radians((knee - 90.0) * 1.0)
-        tx = fx + math.cos(a3) * scale * 0.55
-        ty = fy - math.sin(a3) * scale * 0.55
-        draw.line([(kx, ky), (fx, fy)], fill=(96, 176, 214), width=thick)
-        draw.line([(fx, fy), (tx, ty)], fill=(110, 200, 236), width=thin)
-        draw.ellipse([tx - thick, ty - thick, tx + thick, ty + thick], fill=(190, 240, 255))
-
-    body = scale * 0.26
-    draw.ellipse([cx - body, cy - body * 0.7, cx + body, cy + body * 0.7],
-                 fill=(30, 42, 56), outline=(120, 220, 255), width=max(2, w // 200))
-
-    gimbal_yaw = joint(12, 0.0)
-    gimbal_pitch = joint(13, 0.0)
-    aim = math.radians(90.0 - gimbal_yaw) + yaw
-    reach = scale * (0.55 - 0.35 * min(abs(gimbal_pitch), 90.0) / 90.0)
-    lx = cx + math.cos(aim) * reach
-    ly = cy - math.sin(aim) * reach
-    draw.line([(cx, cy), (lx, ly)], fill=(255, 190, 90), width=thin)
-    draw.ellipse([lx - thick, ly - thick, lx + thick, ly + thick], fill=(255, 225, 160))
+    for pillar_x, pillar_z, color in ((2.2, 4.5, (255, 190, 90)), (-2.2, 4.5, (90, 200, 255)),
+                                      (2.2, 8.0, (140, 230, 150)), (-2.2, 8.0, (255, 120, 120))):
+        base, tip = project(to_camera(pillar_x, 0.0, pillar_z)), \
+            project(to_camera(pillar_x, 1.4, pillar_z))
+        if base and tip:
+            draw.line([base, tip], fill=color, width=max(2, w // 200))
+            radius = max(2, w // 240)
+            draw.ellipse([tip[0] - radius, tip[1] - radius, tip[0] + radius, tip[1] + radius],
+                         fill=color)
 
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")

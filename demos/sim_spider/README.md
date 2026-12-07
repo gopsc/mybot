@@ -20,11 +20,12 @@ wave.mt  →  Servo.py（PCA9685 真帧）  →  HAL sim backend
 
 ## 仿真相机
 
-`Camera` 表里的 `spider-cam` 指向 `sim://spider`。HAL 的 sim 相机后端
-直接从同一个 `SimWorld` 用 Pillow 渲染一帧 PNG（位姿、12 个腿关节、云台都参与），
+`Camera` 表里的 `spider_cam` 指向 `sim://spider`。HAL 的 sim 相机后端
+从云台虚拟相机的位置和朝向（机身 yaw + 云台 yaw、云台 pitch）用 Pillow
+渲染一帧第一人称 PNG：透视地面网格、地平线和四角彩色立柱都会随转动变化。
 不需要 Qt、真实摄像头或 `--allow-hardware`。
 
-- agent：把 `spider-cam` 加进 GUI 的「相机变量」允许列表，然后调用 `capture_image`；
+- agent：把 `spider_cam` 加进 GUI 的「相机变量」允许列表，然后调用 `capture_image`；
 - 动作脚本：`scripts/snap.mt` 会把一帧 PNG 的 `b64` 返回在动作结果里。
 
 ## 轻量物理

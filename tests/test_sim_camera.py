@@ -24,13 +24,13 @@ def test_hal_sim_camera_renders_png():
     assert result["b64"] == result["base64"]
 
 
-def test_sim_camera_frame_follows_joints():
+def test_sim_camera_frame_follows_gimbal():
     rig = default_spider_rig()
     hal = HALManager(sim=rig)
     handle = hal.call("camera_open", "sim://spider", 200, 160)
     first = hal.call("camera_capture", handle, {})["b64"]
-    rig.world.set_joint(0, 140)
-    rig.world.set_joint(2, 70)
+    rig.world.set_joint(12, 40)   # pan left
+    rig.world.set_joint(13, 70)   # tilt down
     rig.world.step(1.0)
     second = hal.call("camera_capture", handle, {})["b64"]
     assert first != second
@@ -51,7 +51,7 @@ def test_demo_camera_driver_reads_a_frame():
                   module_paths=[DEMO / "modules"], sim=rig)
     robot.active()
     try:
-        result = robot.registry.require("spider-cam").read()
+        result = robot.registry.require("spider_cam").read()
     finally:
         robot.deactivate()
     assert result["result"] == "OK"

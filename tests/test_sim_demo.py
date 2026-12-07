@@ -30,7 +30,7 @@ def test_demo_wave_drives_shared_sim_world():
     assert all(abs(value - 90) <= 1 for value in hip)
     assert all(abs(value - 60) <= 1 for value in thigh)
     assert all(abs(value - 25) <= 1 for value in knee)
-    assert abs(yaw) <= 1 and abs(pitch) <= 1
+    assert abs(yaw - 90) <= 1 and abs(pitch - 90) <= 1
 
 
 def test_phase_gait_offsets_opposite_legs():

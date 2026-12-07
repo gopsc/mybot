@@ -8,15 +8,16 @@ import QtQuick3D.Helpers
 View3D {
     id: view
     property var legAngles: [0, 0, 0, 0]
-    property var legHip: [0, 0, 0, 0]
-    property var legThigh: [0, 0, 0, 0]
-    property var legKnee: [0, 0, 0, 0]
+    property var legHip: [90, 90, 90, 90]
+    property var legThigh: [60, 60, 60, 60]
+    property var legKnee: [25, 25, 25, 25]
     property real gimbalYaw: 0
     property real gimbalPitch: -5
     property real idleYaw: 0
     property real bodyRoll: 0
     property real bodyPitch: 0
     property real bodyLift: 0
+    property real cameraDistance: 1100
     anchors.fill: parent
     environment: SceneEnvironment {
         clearColor: "#0a0e14"
@@ -26,7 +27,7 @@ View3D {
 
     PerspectiveCamera {
         id: camera
-        position: Qt.vector3d(0, 330, 640)
+        position: Qt.vector3d(0, view.cameraDistance * 0.515, view.cameraDistance)
         eulerRotation.x: -24
     }
     DirectionalLight { eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.6 }
@@ -110,8 +111,7 @@ View3D {
                     { x: -72, z: -88, yaw: 129.3 }
                 ]
                 position: Qt.vector3d(conf[index].x, 120, conf[index].z)
-                eulerRotation.y: conf[index].yaw
-                eulerRotation.z: view.legHip[index]
+                eulerRotation.y: conf[index].yaw + (view.legHip[index] - 90)
                 Model {
                     source: "#Cylinder"
                     position: Qt.vector3d(22.5, -25, 0)
@@ -147,15 +147,36 @@ View3D {
         }
     }
 
-    // floor at y=0
+    // floor at y=0 with a visible grid
     Model {
         source: "#Rectangle"
         y: 0
         scale: Qt.vector3d(40, 40, 1)
         eulerRotation.x: -90
         materials: PrincipledMaterial {
-            baseColor: "#0f172a"
-            roughness: 1.0
+            baseColor: "#1f2937"
+            roughness: 0.95
+        }
+    }
+    Node {
+        y: 1
+        Repeater3D {
+            model: 21
+            delegate: Model {
+                source: "#Cube"
+                position: Qt.vector3d(0, 0, (index - 10) * 200)
+                scale: Qt.vector3d(40, 0.02, 0.02)
+                materials: PrincipledMaterial { baseColor: "#334155"; roughness: 1.0 }
+            }
+        }
+        Repeater3D {
+            model: 21
+            delegate: Model {
+                source: "#Cube"
+                position: Qt.vector3d((index - 10) * 200, 0, 0)
+                scale: Qt.vector3d(0.02, 0.02, 40)
+                materials: PrincipledMaterial { baseColor: "#334155"; roughness: 1.0 }
+            }
         }
     }
 
