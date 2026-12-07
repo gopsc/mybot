@@ -27,6 +27,18 @@ wave.mt  →  Servo.py（PCA9685 真帧）  →  HAL sim backend
 - agent：把 `spider-cam` 加进 GUI 的「相机变量」允许列表，然后调用 `capture_image`；
 - 动作脚本：`scripts/snap.mt` 会把一帧 PNG 的 `b64` 返回在动作结果里。
 
+## 轻量物理
+
+`SimWorld.step` 在关节运动之外做 120 Hz 子步的轻量物理：
+
+- 重力拉低机身，四条腿的伸展量决定支撑高度；
+- 左右/前后支撑差产生阻尼横滚、俯仰；
+- 水平速度按摩擦衰减；
+- `snapshot()` 带 `pose.roll/pitch`、`velocity`、`contact`。
+
+`scripts/walk.mt` 用 `phase` 让对角腿交替摆动，能同时看到腿的错相和机身起伏；
+GUI 把 `pose.roll/pitch/y` 接到三维根节点，动作时画面会跟着倾斜/升降。
+
 ## 在 GUI 里看
 
 1. 左侧把来源切到 `filesystem`；

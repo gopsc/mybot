@@ -1,0 +1,9 @@
+# 交替步态：phase 让对角腿组轮流抬起/落下，物理步进据此产生横滚与起伏
+@Action
+spider.hip spider.thigh spider.knee spider.yaw spider.pitch spider.phase t0.ms;
+        90         60         25          0         0          0      140;
+        90         60         25          0         0         90      140;
+        90         60         25          0         0        180      140;
+        90         60         25          0         0        270      140;
+        90         60         25          0         0          0      140;
+@

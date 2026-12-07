@@ -1,0 +1,54 @@
+"""P3.4b: lightweight body physics on top of the kinematic joints."""
+from pymybot.sim import SPIDER_NEUTRAL, SimWorld
+
+
+def _world(targets=None):
+    return SimWorld(joints=list(SPIDER_NEUTRAL), targets=list(targets or SPIDER_NEUTRAL))
+
+
+def _settle(world, seconds=2.0):
+    for _ in range(int(seconds * 120)):
+        world.step(1.0 / 120.0)
+
+
+def test_neutral_legs_hold_standing_height():
+    world = _world()
+    _settle(world)
+    assert world.contact is True
+    assert abs(world.y - 0.12) < 0.004
+    assert abs(world.roll) < 0.01 and abs(world.pitch) < 0.01
+
+
+def test_folded_legs_lower_the_body():
+    world = _world([0.0] * 14)
+    _settle(world, 3.0)
+    assert world.y < 0.09
+    assert world.contact is True
+
+
+def test_asymmetric_legs_create_roll():
+    targets = list(SPIDER_NEUTRAL)
+    targets[0] = 110.0   # right-back leg extends further
+    targets[6] = 70.0    # left-front leg folds
+    world = _world(targets)
+    _settle(world, 2.0)
+    assert abs(world.roll) > 0.01
+
+
+def test_horizontal_velocity_decays_with_friction():
+    world = _world()
+    world.vx = 1.0
+    _settle(world, 2.0)
+    assert world.x > 0.1
+    assert abs(world.vx) < 0.05
+
+
+def test_physics_is_deterministic():
+    first, second = _world(), _world()
+    for world in (first, second):
+        world.targets[0] = 110.0
+        _settle(world, 1.0)
+    assert first.snapshot() == second.snapshot()
+    snapshot = first.snapshot()
+    assert {"roll", "pitch"} <= set(snapshot["pose"])
+    assert "velocity" in snapshot and "contact" in snapshot

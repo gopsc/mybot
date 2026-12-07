@@ -4,6 +4,8 @@ It speaks the same register protocol as the real board, so the HAL ``sim``
 backend decodes each frame with :class:`pymybot.sim.PCA9685Sim` and updates the
 world. One call writes 12 leg channels plus gimbal yaw/pitch.
 """
+import math
+
 from pymybot.sim import SPIDER_CHANNELS
 
 CHANNEL = {joint: channel for channel, joint in SPIDER_CHANNELS.items()}
@@ -40,10 +42,15 @@ class Driver:
         knee = float(data.get("knee", 25))
         yaw = float(data.get("yaw", 0))
         pitch = float(data.get("pitch", -5))
-        for _name, joint in LEGS:
-            self._write(fd, CHANNEL[joint * 3], hip)
+        phase = data.get("phase")
+        offsets = [0.0, 0.0, 0.0, 0.0]
+        if phase is not None:
+            offsets = [math.sin(math.radians(float(phase) + index * 90.0)) for index in range(4)]
+        for index, (_name, joint) in enumerate(LEGS):
+            offset = offsets[index]
+            self._write(fd, CHANNEL[joint * 3], hip + 30.0 * offset)
             self._write(fd, CHANNEL[joint * 3 + 1], thigh)
-            self._write(fd, CHANNEL[joint * 3 + 2], knee)
+            self._write(fd, CHANNEL[joint * 3 + 2], knee - 12.0 * offset)
         self._write(fd, CHANNEL[12], yaw)
         self._write(fd, CHANNEL[13], pitch)
         return {"result": "OK"}

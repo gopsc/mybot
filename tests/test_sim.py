@@ -114,7 +114,7 @@ def test_sim_subscribe_streams_world_snapshots():
         started = await server.m_sim_subscribe(1, serve.Params({"intervalMs": 16}), threading.Event())
         assert started["ok"] is True
         first = json.loads(await asyncio.wait_for(out.lines.get(), 2))
-        server.sim_rig().world.set_joint(0, 90)
+        server.sim_rig().world.set_joint(0, 110)
         second = json.loads(await asyncio.wait_for(out.lines.get(), 2))
         task = server._sim_task
         await server.m_sim_unsubscribe(2, serve.Params({}), threading.Event())

@@ -14,6 +14,9 @@ View3D {
     property real gimbalYaw: 0
     property real gimbalPitch: -5
     property real idleYaw: 0
+    property real bodyRoll: 0
+    property real bodyPitch: 0
+    property real bodyLift: 0
     anchors.fill: parent
     environment: SceneEnvironment {
         clearColor: "#0a0e14"
@@ -36,6 +39,9 @@ View3D {
 
     Node {
         id: robot
+        y: view.bodyLift
+        eulerRotation.x: view.bodyPitch
+        eulerRotation.z: view.bodyRoll
 
         // body
         Model {

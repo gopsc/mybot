@@ -44,6 +44,7 @@ TREE = (
     ("scripts", "group"),
     ("scripts/wave.mt", "code"),
     ("scripts/snap.mt", "code"),
+    ("scripts/walk.mt", "code"),
     ("README.md", "note"),
 )
 

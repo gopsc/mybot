@@ -24,6 +24,9 @@ SPIDER_CHANNELS = {
     3: 12, 2: 13,           # gimbal yaw, pitch
 }
 
+# Standing pose for the demo rig: 4 legs x (hip, thigh, knee) + gimbal.
+SPIDER_NEUTRAL = [90.0, 60.0, 25.0] * 4 + [0.0, 0.0]
+
 
 def _byte(value):
     return int(value) & 0xFF
@@ -42,22 +45,83 @@ class SimWorld:
     y: float = 0.120
     z: float = 0.0
     yaw: float = 0.0
+    roll: float = 0.0
+    pitch: float = 0.0
+    vx: float = 0.0
+    vy: float = 0.0
+    vz: float = 0.0
+    yaw_rate: float = 0.0
+    gravity: float = 9.81
+    friction: float = 2.5
+    contact: bool = True
     t: float = 0.0
     max_rate: float = 180.0  # degrees per second
     # One owner thread writes targets while the serve loop steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
+    def _leg_support(self, leg):
+        """Height the body can rest at when this leg's joints are at target."""
+        hip = self.joints[leg * 3] if leg * 3 < len(self.joints) else 90.0
+        thigh = self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints) else 60.0
+        knee = self.joints[leg * 3 + 2] if leg * 3 + 2 < len(self.joints) else 25.0
+        height = 0.12 + 0.0006 * (hip - 90.0) + 0.0009 * (thigh - 60.0) + 0.0010 * (knee - 25.0)
+        return max(0.03, min(0.30, height))
+
+    def _support_height(self):
+        return sum(self._leg_support(leg) for leg in range(4)) / 4.0
+
     def step(self, dt=None):
-        """Advance joints toward their targets, bounded by ``max_rate``."""
+        """Advance joints and a lightweight body physics pass.
+
+        Joints move toward targets at ``max_rate``; gravity pulls the body down
+        while leg extension defines the support height; left/right and
+        front/back support differences produce damped roll/pitch. Horizontal
+        velocity decays with friction. Fixed 120 Hz substeps keep it stable.
+        """
         dt = self.dt if dt is None else max(0.0, float(dt))
-        limit = self.max_rate * dt
         with self._lock:
-            for index, current in enumerate(self.joints):
-                target = self.targets[index] if index < len(self.targets) else current
-                delta = target - current
-                self.joints[index] = current + max(-limit, min(limit, delta))
+            remaining = dt
+            while remaining > 1e-9:
+                span = min(remaining, 1.0 / 120.0)
+                self._advance(span)
+                remaining -= span
             self.t += dt
         return dt
+
+    def _advance(self, span):
+        limit = self.max_rate * span
+        for index, current in enumerate(self.joints):
+            target = self.targets[index] if index < len(self.targets) else current
+            self.joints[index] = current + max(-limit, min(limit, target - current))
+
+        support = self._support_height()
+        if self.y <= support:
+            self.vy += ((support - self.y) * 70.0 - self.vy * 14.0) * span
+            self.contact = True
+        else:
+            self.vy -= self.gravity * span
+            self.contact = False
+        self.y += self.vy * span
+        if self.y < 0.02:
+            self.y, self.vy = 0.02, max(0.0, self.vy)
+
+        left = (self._leg_support(1) + self._leg_support(2)) / 2.0
+        right = (self._leg_support(0) + self._leg_support(3)) / 2.0
+        front = (self._leg_support(2) + self._leg_support(3)) / 2.0
+        back = (self._leg_support(0) + self._leg_support(1)) / 2.0
+        roll_target = max(-0.35, min(0.35, (right - left) * 2.2))
+        pitch_target = max(-0.35, min(0.35, (front - back) * 2.2))
+        blend = min(1.0, 8.0 * span)
+        self.roll += (roll_target - self.roll) * blend
+        self.pitch += (pitch_target - self.pitch) * blend
+
+        self.x += self.vx * span
+        self.z += self.vz * span
+        decay = max(0.0, 1.0 - self.friction * span)
+        self.vx *= decay
+        self.vz *= decay
+        self.yaw += self.yaw_rate * span
+        self.yaw_rate *= max(0.0, 1.0 - 4.0 * span)
 
     def set_joint(self, index, degrees):
         index = int(index)
@@ -74,7 +138,12 @@ class SimWorld:
         with self._lock:
             return {
                 "t": round(self.t, 4),
-                "pose": {"x": self.x, "y": self.y, "z": self.z, "yaw": self.yaw},
+                "pose": {"x": round(self.x, 4), "y": round(self.y, 4),
+                         "z": round(self.z, 4), "yaw": round(self.yaw, 4),
+                         "roll": round(self.roll, 4), "pitch": round(self.pitch, 4)},
+                "velocity": {"x": round(self.vx, 4), "y": round(self.vy, 4),
+                             "z": round(self.vz, 4)},
+                "contact": bool(self.contact),
                 "joints": [round(value, 3) for value in self.joints],
                 "gimbal": {"yaw": self.gimbal_yaw, "pitch": self.gimbal_pitch},
             }
@@ -212,7 +281,7 @@ def default_rig():
 
 def default_spider_rig():
     """dnfs 874 layout: one PCA9685 at 0x40 driving 12 leg + 2 gimbal joints."""
-    world = SimWorld(joints=[0.0] * 14, targets=[0.0] * 14)
+    world = SimWorld(joints=list(SPIDER_NEUTRAL), targets=list(SPIDER_NEUTRAL))
     rig = SimRig(world)
     rig.attach("i2c", 0x40, PCA9685Sim(world))
     return rig
@@ -270,7 +339,7 @@ def render_camera(world, width=640, height=480, *, device="sim://camera"):
 
     scale = min(w, h) * 0.40
     cx = w / 2 + float(pose.get("x", 0.0)) * scale * 2.0
-    cy = h * 0.60 - float(pose.get("y", 0.0)) * scale * 2.0
+    cy = h * 0.60 - float(pose.get("z", 0.0)) * scale * 2.0
     yaw = math.radians(float(pose.get("yaw", 0.0)))
     thick = max(3, w // 180)
     thin = max(2, w // 240)

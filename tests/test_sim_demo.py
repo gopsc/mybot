@@ -31,3 +31,20 @@ def test_demo_wave_drives_shared_sim_world():
     assert all(abs(value - 60) <= 1 for value in thigh)
     assert all(abs(value - 25) <= 1 for value in knee)
     assert abs(yaw) <= 1 and abs(pitch) <= 1
+
+
+def test_phase_gait_offsets_opposite_legs():
+    rig = default_spider_rig()
+    robot = Robot((DEMO / "spider_sim.sql").read_text(encoding="utf-8"),
+                  module_paths=[DEMO / "modules"], sim=rig)
+    robot.active()
+    try:
+        action = ("@Action\n"
+                  "spider.hip spider.thigh spider.knee spider.yaw spider.pitch spider.phase;\n"
+                  "90 60 25 0 0 90;\n"
+                  "@\n")
+        robot.run(action, base_dir=str(DEMO / "scripts"), timeout=10)
+    finally:
+        robot.deactivate()
+    # phase 90: leg 0 swings +20, leg 2 swings -20
+    assert rig.world.targets[0] - rig.world.targets[6] > 20

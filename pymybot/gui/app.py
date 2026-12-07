@@ -1081,6 +1081,9 @@ class App(QMainWindow):
     def _apply_sim_state(self, state):
         if not isinstance(state, dict):
             return
+        pose = state.get("pose")
+        if isinstance(pose, dict):
+            self.scene3d.set_pose(pose.get("roll", 0.0), pose.get("pitch", 0.0), pose.get("y"))
         args = spider_joint_args(state.get("joints"))
         if args is not None:
             self.scene3d.set_spider(*args)
