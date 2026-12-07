@@ -6,6 +6,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.1] – 2026-12-08
+
 ### Added
 
 - `@Parallel` runs several action branches in lockstep: each round advances
