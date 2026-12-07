@@ -20,7 +20,7 @@ def test_demo_wave_drives_shared_sim_world():
     finally:
         robot.deactivate()
     assert outputs and not any(item.get("error") for item in outputs)
-    # 最终姿态：hip 90 / thigh 60 / knee 25，四条腿都应收到同一目标
+    # 最终姿态：hip 90 / thigh 60 / claw 25，四条腿都应收到同一目标
     assert abs(rig.world.targets[0] - 90) <= 1
     assert abs(rig.world.targets[1] - 60) <= 1
     assert abs(rig.world.targets[2] - 25) <= 1
@@ -28,10 +28,10 @@ def test_demo_wave_drives_shared_sim_world():
     rig.world.step(1.0)
     args = spider_joint_args(rig.snapshot()["joints"])
     assert args is not None
-    hip, thigh, knee, yaw, pitch = args
+    hip, thigh, claw, yaw, pitch = args
     assert all(abs(value - 90) <= 1 for value in hip)
     assert all(abs(value - 60) <= 1 for value in thigh)
-    assert all(abs(value - 25) <= 1 for value in knee)
+    assert all(abs(value - 25) <= 1 for value in claw)
     assert abs(yaw - 90) <= 1 and abs(pitch - 90) <= 1
 
 
@@ -42,7 +42,7 @@ def test_phase_gait_offsets_opposite_legs():
     robot.active()
     try:
         action = ("@Action\n"
-                  "spider.hip spider.thigh spider.knee spider.yaw spider.pitch spider.phase;\n"
+                  "spider.hip spider.thigh spider.claw spider.yaw spider.pitch spider.phase;\n"
                   "90 60 25 0 0 90;\n"
                   "@\n")
         robot.run(action, base_dir=str(DEMO / "scripts"), timeout=10)

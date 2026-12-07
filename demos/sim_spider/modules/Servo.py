@@ -39,7 +39,8 @@ class Driver:
             return {"result": "ERR", "message": "Servo row has no I2C handle"}
         hip = float(data.get("hip", 90))
         thigh = float(data.get("thigh", 60))
-        knee = float(data.get("knee", 25))
+        # Third joint of each leg is the claw at the foot (legacy column: knee).
+        claw = float(data.get("claw", data.get("knee", 25)))
         yaw = float(data.get("yaw", 0))
         pitch = float(data.get("pitch", -5))
         phase = data.get("phase")
@@ -50,7 +51,7 @@ class Driver:
             offset = offsets[index]
             self._write(fd, CHANNEL[joint * 3], hip + 30.0 * offset)
             self._write(fd, CHANNEL[joint * 3 + 1], thigh)
-            self._write(fd, CHANNEL[joint * 3 + 2], knee - 12.0 * offset)
+            self._write(fd, CHANNEL[joint * 3 + 2], claw - 12.0 * offset)
         self._write(fd, CHANNEL[12], yaw)
         self._write(fd, CHANNEL[13], pitch)
         return {"result": "OK"}

@@ -10,6 +10,6 @@ name value;
   wait 120;
 @
 @Action
-spider.hip spider.thigh spider.knee spider.yaw spider.pitch t0.ms;
+spider.hip spider.thigh spider.claw spider.yaw spider.pitch t0.ms;
         90         60         25 $(H0+H)  $(V0+V)      $(wait);
 @

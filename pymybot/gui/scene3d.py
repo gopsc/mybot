@@ -95,11 +95,15 @@ class RobotScene3D(QWidget):
         out = [float(value) for value in list(values)[:4]]
         return out + [0.0] * (4 - len(out))
 
-    def set_spider(self, hip, thigh, knee, yaw=None, pitch=None):
-        """Drive 4 legs x (hip, thigh, knee) = 12 DOF plus the gimbal."""
+    def set_spider(self, hip, thigh, claw, yaw=None, pitch=None):
+        """Drive 4 legs x (hip, thigh, claw) = 12 DOF plus the gimbal.
+
+        The third leg servo opens/closes the claw at the foot; it does not bend
+        a knee.
+        """
         ok = self._set("legHip", self._four(hip))
         ok = self._set("legThigh", self._four(thigh)) and ok
-        ok = self._set("legKnee", self._four(knee)) and ok
+        ok = self._set("legClaw", self._four(claw)) and ok
         if yaw is not None:
             ok = self._set("gimbalYaw", float(yaw) - 90.0) and ok
         if pitch is not None:

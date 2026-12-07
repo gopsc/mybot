@@ -84,10 +84,10 @@ def test_spider_channel_map_is_complete():
 
 def test_spider_joint_args_maps_four_legs_and_gimbal():
     args = spider_joint_args(list(range(14)))
-    hip, thigh, knee, yaw, pitch = args
+    hip, thigh, claw, yaw, pitch = args
     assert hip == [0, 3, 6, 9]
     assert thigh == [1, 4, 7, 10]
-    assert knee == [2, 5, 8, 11]
+    assert claw == [2, 5, 8, 11]
     assert (yaw, pitch) == (12, 13)
     assert spider_joint_args([0.0] * 13) is None
 

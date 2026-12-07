@@ -2,7 +2,7 @@
 # 每行先写舵机角度，再由 t0.ms 停顿，让 serve 的 15 Hz 流把画面推到下一姿态。
 # 舵机角度范围 0..180；云台 90 为朝前/水平，向两侧和上下偏转。
 @Action
-spider.hip spider.thigh spider.knee spider.yaw spider.pitch t0.ms;
+spider.hip spider.thigh spider.claw spider.yaw spider.pitch t0.ms;
         90         60         25         90         90      180;
         70         45         35         60         90      180;
         90         60         25         90         90      180;

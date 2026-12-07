@@ -15,16 +15,16 @@ MAX_JOINTS = 16
 DEFAULT_JOINTS = 4
 
 # dnfs 874 spider1.sql: PCA9685 channel -> joint index
-# 4 legs x (hip, thigh, knee) = 12, then gimbal yaw/pitch = 2.
+# 4 legs x (hip, thigh, claw) = 12, then gimbal yaw/pitch = 2.
 SPIDER_CHANNELS = {
-    11: 0, 12: 1, 13: 2,    # rb: hip, thigh, knee
+    11: 0, 12: 1, 13: 2,    # rb: hip, thigh, claw
     8: 3, 9: 4, 10: 5,      # lb
     6: 6, 5: 7, 4: 8,       # lf
     14: 9, 15: 10, 7: 11,   # rf
     3: 12, 2: 13,           # gimbal yaw, pitch
 }
 
-# Standing pose for the demo rig: 4 legs x (hip, thigh, knee) + gimbal.
+# Standing pose for the demo rig: 4 legs x (hip, thigh, claw) + gimbal.
 SPIDER_NEUTRAL = [90.0, 60.0, 25.0] * 4 + [90.0, 90.0]
 
 
@@ -62,8 +62,11 @@ class SimWorld:
     def _leg_support(self, leg):
         """Height the body can rest at when this leg's joints are at target."""
         thigh = self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints) else 60.0
-        knee = self.joints[leg * 3 + 2] if leg * 3 + 2 < len(self.joints) else 25.0
-        height = 0.12 + 0.0009 * (thigh - 60.0) + 0.0010 * (knee - 25.0)
+        claw = self.joints[leg * 3 + 2] if leg * 3 + 2 < len(self.joints) else 25.0
+        # Interim model: the claw angle does not really change leg length, but
+        # the demo gait still leans on the third servo to shift weight, so it
+        # stays in the support formula until the walk model is reworked.
+        height = 0.12 + 0.0009 * (thigh - 60.0) + 0.0010 * (claw - 25.0)
         return max(0.03, min(0.30, height))
 
     def _support_height(self):
@@ -290,7 +293,7 @@ def spider_joint_args(joints):
     """Map 14 flat joint/servo values to ``set_spider`` arguments.
 
     Layout matches :data:`SPIDER_CHANNELS`: right-back, left-back, left-front,
-    right-front, each ``(hip, thigh, knee)``, then gimbal ``(yaw, pitch)``.
+    right-front, each ``(hip, thigh, claw)``, then gimbal ``(yaw, pitch)``.
     Returns ``None`` when fewer than 14 values are available.
     """
     values = [float(value) for value in (joints or ())]

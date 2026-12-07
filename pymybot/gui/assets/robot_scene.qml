@@ -10,7 +10,7 @@ View3D {
     property var legAngles: [0, 0, 0, 0]
     property var legHip: [90, 90, 90, 90]
     property var legThigh: [60, 60, 60, 60]
-    property var legKnee: [25, 25, 25, 25]
+    property var legClaw: [25, 25, 25, 25]
     property real gimbalYaw: 0
     property real gimbalPitch: -5
     property real bodyRoll: 0
@@ -219,35 +219,59 @@ View3D {
                 ]
                 position: Qt.vector3d(conf[index].x, 120, conf[index].z)
                 eulerRotation.y: conf[index].yaw + (view.legHip[index] - 90)
-                Model {
-                    source: "#Cylinder"
-                    position: Qt.vector3d(22.5, -25, 0)
-                    scale: Qt.vector3d(0.11, 0.673, 0.11)
-                    eulerRotation.z: -138 + view.legThigh[index]
-                    materials: PrincipledMaterial {
-                        baseColor: "#9aa7b4"
-                        metalness: 0.7
-                        roughness: 0.4
+                // One rigid limb from the hip, with a claw at its tip. The
+                // third servo opens/closes the jaws; it is not a knee.
+                Node {
+                    eulerRotation.z: 60 - view.legThigh[index]
+
+                    Model {
+                        source: "#Cylinder"
+                        y: -47
+                        scale: Qt.vector3d(0.10, 0.94, 0.10)
+                        materials: PrincipledMaterial {
+                            baseColor: "#9aa7b4"
+                            metalness: 0.7
+                            roughness: 0.4
+                        }
                     }
-                }
-                Model {
-                    source: "#Cylinder"
-                    position: Qt.vector3d(45, -82, 0)
-                    scale: Qt.vector3d(0.10, 0.64, 0.10)
-                    eulerRotation.z: view.legKnee[index]
-                    materials: PrincipledMaterial {
-                        baseColor: "#64748b"
-                        metalness: 0.7
-                        roughness: 0.45
-                    }
-                }
-                Model {
-                    source: "#Sphere"
-                    position: Qt.vector3d(45, -114, 0)
-                    scale: Qt.vector3d(0.12, 0.12, 0.12)
-                    materials: PrincipledMaterial {
-                        baseColor: "#0f172a"
-                        roughness: 0.9
+                    Node {
+                        y: -94
+                        Model {
+                            source: "#Cylinder"
+                            y: -4
+                            scale: Qt.vector3d(0.16, 0.10, 0.16)
+                            materials: PrincipledMaterial {
+                                baseColor: "#334155"
+                                metalness: 0.6
+                                roughness: 0.4
+                            }
+                        }
+                        Node {
+                            eulerRotation.z: view.legClaw[index] * 0.5
+                            Model {
+                                source: "#Cube"
+                                position: Qt.vector3d(0, -13, 0)
+                                scale: Qt.vector3d(0.07, 0.26, 0.10)
+                                materials: PrincipledMaterial {
+                                    baseColor: "#94a3b8"
+                                    metalness: 0.8
+                                    roughness: 0.3
+                                }
+                            }
+                        }
+                        Node {
+                            eulerRotation.z: -view.legClaw[index] * 0.5
+                            Model {
+                                source: "#Cube"
+                                position: Qt.vector3d(0, -13, 0)
+                                scale: Qt.vector3d(0.07, 0.26, 0.10)
+                                materials: PrincipledMaterial {
+                                    baseColor: "#94a3b8"
+                                    metalness: 0.8
+                                    roughness: 0.3
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -19,6 +19,11 @@ wave.mt  →  Servo.py（PCA9685 真帧）  →  HAL sim backend
 | `scripts/wave.mt` | 6 个姿态的摆腿/云台动作 |
 | `scripts/head.mt` | 只动云台：注入 H/V（±45 差值，可为负） |
 
+## 腿
+
+每条腿 3 个舵机：`hip`（髋，水平摆）、`thigh`（大腿，抬落）、`claw`（脚端**爪夹**，开合 0..90）。
+第三个关节不是膝，它驱动脚上的爪夹；动作脚本列名是 `spider.claw`（旧列名 `spider.knee` 仍兼容）。
+
 ## 云台
 
 云台只有 2 个自由度（yaw/pitch），**不会自己动**：三维场景里的角度完全来自
