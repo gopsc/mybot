@@ -36,8 +36,9 @@ def asset_datas(root):
             if source.is_file() and source.suffix in suffixes:
                 relative = source.relative_to(root)
                 datas.append((str(source), str(Path("pymybot/assets") / relative.parent)))
-    for source in sorted((root / "pymybot" / "gui" / "assets").glob("*.svg")):
-        datas.append((str(source), "pymybot/gui/assets"))
+    for source in sorted((root / "pymybot" / "gui" / "assets").iterdir()):
+        if source.is_file() and source.suffix in {".svg", ".qml"}:
+            datas.append((str(source), "pymybot/gui/assets"))
     for extra in ("README.md", "LICENSE", "CHANGELOG.md"):
         candidate = root / extra
         if candidate.is_file():

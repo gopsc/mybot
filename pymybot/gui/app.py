@@ -32,6 +32,7 @@ from .config import GuiConfig, config_home, default_workspace, merge_args
 from .dialogs import (AboutDialog, CommandDialog, DoctorDialog, McpConfigDialog,
                       PromptPanel, ResourcePanel, SessionsDialog)
 from .editor import ScriptEditorPanel
+from .scene3d import RobotScene3D
 from .protocol import CANCELLED, CliCall, RpcError, ServeClient, cli_args, resolve_python
 from .splash import SplashScreen
 from .theme import PALETTE, apply_theme as _apply_theme
@@ -228,12 +229,16 @@ class App(QMainWindow):
         side_scroll.setWidget(side)
         self._build_side(side)
         body.addWidget(side_scroll)
+        self.scene3d = RobotScene3D()
+        self.scene3d.setMinimumWidth(260)
+        body.addWidget(self.scene3d)
         right = QWidget()
         self._build_chat(right)
         body.addWidget(right)
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
-        body.setSizes([380, 1020])
+        body.setStretchFactor(2, 1)
+        body.setSizes([360, 700, 520])
 
         self.status_state = _label()
         self.status_agent = _label()
