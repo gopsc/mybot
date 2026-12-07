@@ -1,10 +1,13 @@
 """Middle-pane 3D robot scene (QtQuick3D).
 
-P1 is *visualisation only*: a static, orbit-controllable robot built from
-primitives. It never executes robot logic — the GUI stays a front-end over the
-``serve`` child. When QML/QtQuick3D rendering is unavailable (headless/offscreen,
-no GPU, or ``MYBOT_GUI_3D=0``) it degrades to a plain placeholder so the window
-and the test suite keep working.
+A four-legged spider robot standing on the floor, with a pan/tilt servo gimbal.
+P2 exposes ``set_joints`` (four leg angles) and ``set_gimbal`` (yaw/pitch) so a
+state feed can drive the scene; an idle gimbal scan reads like a game NPC until
+real state arrives. The scene never executes robot logic — the GUI stays a
+front-end over the ``serve`` child.
+
+When QML/QtQuick3D rendering is unavailable (headless/offscreen, no GPU, or
+``MYBOT_GUI_3D=0``) it degrades to a placeholder so the window and tests work.
 """
 from __future__ import annotations
 
@@ -14,20 +17,26 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
+from .jointmap import LEG_COUNT
+
 _QML = Path(__file__).parent / "assets" / "robot_scene.qml"
+
+
+def _env_off(name: str) -> bool:
+    return os.environ.get(name, "1").strip().lower() in {"0", "false", "no", "off"}
 
 
 def _use_3d() -> bool:
     """Whether to attempt a real QtQuick3D view in this environment."""
-    if os.environ.get("MYBOT_GUI_3D", "1").strip().lower() in {"0", "false", "no", "off"}:
+    if _env_off("MYBOT_GUI_3D"):
         return False
     platform = os.environ.get("QT_QPA_PLATFORM", "").split(":", 1)[0].strip().lower()
-    # The offscreen/minimal backends have no usable GPU scene graph for QtQuick3D.
+    # The offscreen/minimal backends have no usable GPU scene graph for Quick3D.
     return platform not in {"offscreen", "minimal"}
 
 
 class RobotScene3D(QWidget):
-    """A QtQuick3D canvas with a graceful text fallback."""
+    """A QtQuick3D canvas with a joint/gimbal API and a text fallback."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -58,3 +67,24 @@ class RobotScene3D(QWidget):
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setWordWrap(True)
         layout.addWidget(label, 1)
+
+    # -- state feed API ----------------------------------------------------
+    def _set(self, name, value):
+        if self.canvas is None:
+            return False
+        root = self.canvas.rootObject()
+        if root is None:
+            return False
+        root.setProperty(name, value)
+        return True
+
+    def set_joints(self, angles):
+        """Drive the four leg rotations from real robot state."""
+        values = [float(value) for value in list(angles)[:LEG_COUNT]]
+        if len(values) < LEG_COUNT:
+            values += [0.0] * (LEG_COUNT - len(values))
+        return self._set("legAngles", values)
+
+    def set_gimbal(self, yaw, pitch):
+        """Drive the servo gimbal yaw/pitch (degrees)."""
+        return self._set("gimbalYaw", float(yaw)) and self._set("gimbalPitch", float(pitch))

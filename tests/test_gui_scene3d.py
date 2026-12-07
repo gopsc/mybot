@@ -18,6 +18,8 @@ def test_scene3d_falls_back_offscreen(monkeypatch):
     assert _use_3d() is False
     widget = RobotScene3D()
     assert widget.canvas is None  # placeholder, never a QQuickWidget, in headless
+    assert widget.set_joints([10, 20, 30, 40]) is False
+    assert widget.set_gimbal(15, -5) is False
     widget.close()
 
 
