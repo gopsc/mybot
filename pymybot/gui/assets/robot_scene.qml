@@ -3,8 +3,8 @@ import QtQuick3D
 import QtQuick3D.Helpers
 
 // P2 quadruped: four legs standing on the floor + a pan/tilt servo gimbal.
-// Exposed to Python: legAngles[4], gimbalYaw, gimbalPitch. The idle gimbal scan
-// (view.idleYaw) is decorative only and never touches the robot state feed.
+// Exposed to Python: legAngles[4], gimbalYaw, gimbalPitch. The gimbal only
+// follows the state feed: it never moves on its own.
 View3D {
     id: view
     property var legAngles: [0, 0, 0, 0]
@@ -13,7 +13,6 @@ View3D {
     property var legKnee: [25, 25, 25, 25]
     property real gimbalYaw: 0
     property real gimbalPitch: -5
-    property real idleYaw: 0
     property real bodyRoll: 0
     property real bodyPitch: 0
     property real bodyLift: 0
@@ -93,7 +92,7 @@ View3D {
         Node {
             id: gimbalYawNode
             y: 190
-            eulerRotation.y: view.gimbalYaw + view.idleYaw
+            eulerRotation.y: view.gimbalYaw
 
             Model {
                 source: "#Cylinder"
@@ -325,14 +324,5 @@ View3D {
         anchors.fill: parent
         camera: camera
         origin: orbit
-    }
-
-    NumberAnimation on idleYaw {
-        from: -35
-        to: 35
-        duration: 5000
-        loops: Animation.Infinite
-        running: true
-        easing.type: Easing.InOutSine
     }
 }

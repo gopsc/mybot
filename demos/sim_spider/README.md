@@ -17,6 +17,25 @@ wave.mt  →  Servo.py（PCA9685 真帧）  →  HAL sim backend
 | `modules/Servo.py` | 角度 → PCA9685 寄存器帧（14 通道） |
 | `modules/Timer.py` | `t0.ms` 停顿，用作动作节拍 |
 | `scripts/wave.mt` | 6 个姿态的摆腿/云台动作 |
+| `scripts/head.mt` | 只动云台：注入 H/V（±45 差值，可为负） |
+
+## 云台
+
+云台只有 2 个自由度（yaw/pitch），**不会自己动**：三维场景里的角度完全来自
+`sim.state` 推送的 `joints[12]/[13]`。要让它转，用 `scripts/head.mt` 注入水平/垂直差值：
+
+| 变量 | 含义 | 范围 |
+| --- | --- | --- |
+| `H` | 水平差异（相对中位 90） | -45 ~ 45 |
+| `V` | 垂直差异（相对中位 90） | -45 ~ 45 |
+
+```sh
+python -m pymybot run --robot demos/sim_spider/spider_sim.sql \
+  --module-path demos/sim_spider/modules \
+  --input demos/sim_spider/scripts/head.mt --var H=30 --var V=-15
+```
+
+不注入时 `H`/`V` 默认为 0（回到中位）。约定与真实机器人的 `PTU_2/head-mv.mt` 一致。
 
 ## 仿真相机
 

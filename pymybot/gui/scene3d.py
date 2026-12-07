@@ -2,9 +2,9 @@
 
 A four-legged spider robot standing on the floor, with a pan/tilt servo gimbal.
 P2 exposes ``set_joints`` (four leg angles) and ``set_gimbal`` (yaw/pitch) so a
-state feed can drive the scene; an idle gimbal scan reads like a game NPC until
-real state arrives. The scene never executes robot logic — the GUI stays a
-front-end over the ``serve`` child.
+state feed can drive the scene. The gimbal only follows the state feed: it never
+moves on its own, so a still robot means a still camera. The scene never
+executes robot logic — the GUI stays a front-end over the ``serve`` child.
 
 When QML/QtQuick3D rendering is unavailable (headless/offscreen, no GPU, or
 ``MYBOT_GUI_3D=0``) it degrades to a placeholder so the window and tests work.
