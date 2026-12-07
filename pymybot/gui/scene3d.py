@@ -88,3 +88,19 @@ class RobotScene3D(QWidget):
     def set_gimbal(self, yaw, pitch):
         """Drive the servo gimbal yaw/pitch (degrees)."""
         return self._set("gimbalYaw", float(yaw)) and self._set("gimbalPitch", float(pitch))
+
+    @staticmethod
+    def _four(values):
+        out = [float(value) for value in list(values)[:4]]
+        return out + [0.0] * (4 - len(out))
+
+    def set_spider(self, hip, thigh, knee, yaw=None, pitch=None):
+        """Drive 4 legs x (hip, thigh, knee) = 12 DOF plus the gimbal."""
+        ok = self._set("legHip", self._four(hip))
+        ok = self._set("legThigh", self._four(thigh)) and ok
+        ok = self._set("legKnee", self._four(knee)) and ok
+        if yaw is not None:
+            ok = self._set("gimbalYaw", float(yaw)) and ok
+        if pitch is not None:
+            ok = self._set("gimbalPitch", float(pitch)) and ok
+        return ok

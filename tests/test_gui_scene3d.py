@@ -20,6 +20,7 @@ def test_scene3d_falls_back_offscreen(monkeypatch):
     assert widget.canvas is None  # placeholder, never a QQuickWidget, in headless
     assert widget.set_joints([10, 20, 30, 40]) is False
     assert widget.set_gimbal(15, -5) is False
+    assert widget.set_spider([0] * 4, [0] * 4, [0] * 4, 0, 0) is False
     widget.close()
 
 

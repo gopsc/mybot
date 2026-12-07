@@ -11,6 +11,16 @@ from dataclasses import dataclass, field
 MAX_JOINTS = 16
 DEFAULT_JOINTS = 4
 
+# dnfs 874 spider1.sql: PCA9685 channel -> joint index
+# 4 legs x (hip, thigh, knee) = 12, then gimbal yaw/pitch = 2.
+SPIDER_CHANNELS = {
+    11: 0, 12: 1, 13: 2,    # rb: hip, thigh, knee
+    8: 3, 9: 4, 10: 5,      # lb
+    6: 6, 5: 7, 4: 8,       # lf
+    14: 9, 15: 10, 7: 11,   # rf
+    3: 12, 2: 13,           # gimbal yaw, pitch
+}
+
 
 def _byte(value):
     return int(value) & 0xFF
@@ -115,6 +125,56 @@ class ServoBank:
         return [registers[i] if i < len(registers) else 0 for i in range(start, start + count)]
 
 
+class PCA9685Sim:
+    """PCA9685 PWM controller: decode OFF codes into SimWorld joint targets.
+
+    Mirrors the write frame used by ``basic/PCA9685.lua``:
+    ``[reg, ON_L, ON_H, OFF_L, OFF_H]`` where ``reg = 0x06 + 4*channel`` and the
+    driver has already converted degrees to a 12-bit off-time.
+    """
+
+    def __init__(self, world, *, address=0x40, channels=None):
+        self.world = world
+        self.address = int(address)
+        self.channels = dict(SPIDER_CHANNELS if channels is None else channels)
+        self.regs = {0x00: 0x01, 0xFE: 0x1E}
+        self.pointer = 0
+
+    @staticmethod
+    def off_to_angle(offval):
+        # width = 0.5ms (0 deg) .. 2.5ms (180 deg); offval = width * 4096 / 20ms
+        width_ms = offval * 20.0 / 4096.0
+        angle = (width_ms - 0.5) / 2.0 * 180.0
+        return max(-180.0, min(180.0, angle))
+
+    def _off_value(self, channel):
+        base = 0x06 + 4 * channel
+        off_low = self.regs.get(base + 2, 0)
+        off_high = self.regs.get(base + 3, 0) & 0x0F
+        return off_low | (off_high << 8)
+
+    def i2c_write(self, address, data):
+        data = list(data or [])
+        if not data:
+            return True
+        reg = data[0] & 0xFF
+        self.pointer = reg
+        for offset, value in enumerate(data[1:]):
+            self.regs[(reg + offset) & 0xFF] = value & 0xFF
+        if not 0x06 <= reg <= 0x45:
+            return True
+        first = (reg - 0x06) // 4
+        last = (reg - 0x06 + max(0, len(data) - 2)) // 4
+        for channel in range(max(0, first), min(16, last + 1)):
+            joint = self.channels.get(channel)
+            if joint is not None:
+                self.world.set_joint(joint, self.off_to_angle(self._off_value(channel)))
+        return True
+
+    def i2c_read(self, address, count):
+        return [self.regs.get((self.pointer + index) & 0xFF, 0) for index in range(count)]
+
+
 class SimRig:
     """One world plus the devices attached to ``sim://`` buses."""
 
@@ -139,4 +199,12 @@ def default_rig():
     rig = SimRig(world)
     rig.attach("i2c", 0x40, PoseSensor(world, base=0x40))
     rig.attach("i2c", 0x20, ServoBank(world))
+    return rig
+
+
+def default_spider_rig():
+    """dnfs 874 layout: one PCA9685 at 0x40 driving 12 leg + 2 gimbal joints."""
+    world = SimWorld(joints=[0.0] * 14, targets=[0.0] * 14)
+    rig = SimRig(world)
+    rig.attach("i2c", 0x40, PCA9685Sim(world))
     return rig

@@ -6,7 +6,8 @@ import pytest
 from pymybot.errors import DriverError
 from pymybot.hal import HALManager
 from pymybot.runtime import DriverRuntime
-from pymybot.sim import PoseSensor, ServoBank, SimRig
+from pymybot.sim import (PCA9685Sim, PoseSensor, ServoBank, SimRig,
+                         SPIDER_CHANNELS, default_spider_rig)
 
 
 def test_sim_i2c_sensor_reflects_world_pose():
@@ -56,3 +57,26 @@ def test_default_rig_devices_and_snapshot():
     snapshot = rig.world.snapshot()
     assert snapshot["pose"]["x"] == 0.5
     assert len(snapshot["joints"]) >= 4
+
+
+def _write_servo(device, channel, angle):
+    width = 0.5 + 2.0 * (angle / 180.0)
+    offval = int(width * 4096 / 20.0)
+    device.i2c_write(0x40, [0x06 + 4 * channel, 0, 0, offval & 0xFF, (offval >> 8) & 0x0F])
+
+
+def test_pca9685_decodes_leg_and_gimbal_channels():
+    rig = default_spider_rig()
+    device = rig.device("i2c", 0x40)
+    assert isinstance(device, PCA9685Sim)
+    _write_servo(device, 11, 90)    # rb hip      -> joint 0
+    _write_servo(device, 3, -45)    # gimbal yaw  -> joint 12
+    assert abs(rig.world.targets[0] - 90) <= 1
+    assert abs(rig.world.targets[12] - (-45)) <= 1
+    rig.world.step(1.0)
+    assert abs(rig.world.joints[0] - 90) <= 1
+
+
+def test_spider_channel_map_is_complete():
+    assert sorted(SPIDER_CHANNELS) == sorted([11, 12, 13, 8, 9, 10, 6, 5, 4, 14, 15, 7, 3, 2])
+    assert sorted(SPIDER_CHANNELS.values()) == list(range(14))

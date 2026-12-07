@@ -8,6 +8,9 @@ import QtQuick3D.Helpers
 View3D {
     id: view
     property var legAngles: [0, 0, 0, 0]
+    property var legHip: [0, 0, 0, 0]
+    property var legThigh: [0, 0, 0, 0]
+    property var legKnee: [0, 0, 0, 0]
     property real gimbalYaw: 0
     property real gimbalPitch: -5
     property real idleYaw: 0
@@ -102,11 +105,12 @@ View3D {
                 ]
                 position: Qt.vector3d(conf[index].x, 120, conf[index].z)
                 eulerRotation.y: conf[index].yaw
+                eulerRotation.z: view.legHip[index]
                 Model {
                     source: "#Cylinder"
                     position: Qt.vector3d(22.5, -25, 0)
                     scale: Qt.vector3d(0.11, 0.673, 0.11)
-                    eulerRotation.z: -138
+                    eulerRotation.z: -138 + view.legThigh[index]
                     materials: PrincipledMaterial {
                         baseColor: "#9aa7b4"
                         metalness: 0.7
@@ -117,6 +121,7 @@ View3D {
                     source: "#Cylinder"
                     position: Qt.vector3d(45, -82, 0)
                     scale: Qt.vector3d(0.10, 0.64, 0.10)
+                    eulerRotation.z: view.legKnee[index]
                     materials: PrincipledMaterial {
                         baseColor: "#64748b"
                         metalness: 0.7
