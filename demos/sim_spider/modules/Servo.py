@@ -4,19 +4,19 @@ It speaks the same register protocol as the real board, so the HAL ``sim``
 backend decodes each frame with :class:`pymybot.sim.PCA9685Sim` and updates the
 world. One call writes 12 leg channels plus gimbal yaw/pitch.
 """
-import math
-
 from pymybot.sim import SPIDER_CHANNELS
 
 CHANNEL = {joint: channel for channel, joint in SPIDER_CHANNELS.items()}
 LEGS = (("rb", 0), ("lb", 1), ("lf", 2), ("rf", 3))
 
-# Diagonal trot. TROT is the body-frame direction per leg (rb+lf swing together,
-# lb+rf antiphase). Every hip shares the same horizontal axis, so the servo
-# angle moves all four feet the same way: no mirrored mounting sign is needed.
-TROT = (1.0, -1.0, 1.0, -1.0)
-SWEEP = 30.0   # hip degrees each way
-LIFT = 28.0    # thigh degrees folded while the leg swings forward
+# Alternating crawl ("wave") gait: the four legs are a quarter cycle apart, so
+# exactly one leg swings forward in the air while the other three stay planted
+# and push the body backward one notch. Every hip shares the same horizontal
+# axis, so no mirrored mounting sign is needed.
+LEG_OFFSET = 90.0   # each leg trails the previous one by a quarter cycle
+STRIDE = 30.0       # hip degrees each way
+LIFT = 30.0         # thigh degrees folded while a leg swings
+SWING = 90.0        # phase degrees a leg spends in the air (25% duty)
 
 
 def _off_value(angle):
@@ -51,17 +51,19 @@ class Driver:
         yaw = float(data.get("yaw", 0))
         pitch = float(data.get("pitch", -5))
         phase = data.get("phase")
-        cos_p = sin_p = 0.0
-        if phase is not None:
-            angle = math.radians(float(phase))
-            cos_p = math.cos(angle)
-            sin_p = math.sin(angle)
         for index, (_name, joint) in enumerate(LEGS):
-            forward = cos_p * TROT[index]          # +1 front, -1 back
-            # A leg swings forward while it is lifted; it plants for the other
-            # half of the cycle and sweeps backward, pushing the body forward.
-            lift = max(0.0, -sin_p * TROT[index])
-            self._write(fd, CHANNEL[joint * 3], hip + SWEEP * forward)
+            forward = 0.0
+            lift = 0.0
+            if phase is not None:
+                local = (float(phase) - LEG_OFFSET * index) % 360.0
+                if local < SWING:
+                    # swing: lifted, moving from the back to the front
+                    forward = -1.0 + 2.0 * local / SWING
+                    lift = 1.0
+                else:
+                    # stance: planted, sweeping backward one notch per cycle
+                    forward = 1.0 - 2.0 * (local - SWING) / (360.0 - SWING)
+            self._write(fd, CHANNEL[joint * 3], hip + STRIDE * forward)
             self._write(fd, CHANNEL[joint * 3 + 1], thigh - LIFT * lift)
             self._write(fd, CHANNEL[joint * 3 + 2], claw)
         self._write(fd, CHANNEL[12], yaw)

@@ -51,19 +51,19 @@ def _run_phase(phase):
     return rig
 
 
-def test_trot_swings_the_diagonal_pairs_together():
-    # phase 0: rb and lf (one diagonal pair) are forward, lb and rf are back
+def test_crawl_swings_one_leg_at_a_time():
+    # phase 0: rb (leg 0) starts its swing at the back; the other three are planted
     rig = _run_phase(0)
-    assert abs(rig.world.targets[0] - rig.world.targets[6]) <= 1
-    assert rig.world.targets[0] - rig.world.targets[3] > 20
+    assert rig.world.targets[1] < 55                      # rb thigh folded
+    assert rig.world.targets[0] < 70                      # rb hip at the back
+    assert all(abs(rig.world.targets[i * 3 + 1] - 60) <= 1 for i in (1, 2, 3))
 
 
-def test_trot_lifts_the_forward_swinging_pair():
-    # phase 90: lb (leg 1) and rf (leg 3) swing forward and fold their thigh
+def test_crawl_hands_the_swing_to_the_next_leg():
+    # phase 90: lb (leg 1) takes over the swing and rb is planted again
     rig = _run_phase(90)
-    assert rig.world.targets[4] < 55 and rig.world.targets[10] < 55
+    assert rig.world.targets[4] < 55
     assert abs(rig.world.targets[1] - 60) <= 1
-    assert abs(rig.world.targets[7] - 60) <= 1
 
 
 @pytest.mark.parametrize("bindings,yaw,pitch", [
