@@ -408,6 +408,9 @@ frag/beep.mt  5;
   Include 和 Merge 的相对路径始终以声明该指令的文件所在目录为基准；被 Include 的块保留此来源，包括 body 内的局部 Merge。
 - 被 Include 的文件解析失败时，默认只报文件名和行号（避免把文件内容带进错误信息）；
   需要完整解析原因时设环境变量 `MYBOT_INCLUDE_DETAIL=1` 再跑一次。
+- 文件名以 `_` 开头的 `.mt` 视为**片段**（只供 `@Include`/`@Merge` 引用）：仍然能被引用和
+  按路径运行，但不会出现在 agent 的脚本清单（`list_action_scripts` 和项目清单）里，
+  避免模型把内部片段当成入口脚本直接调用。
 - 顶层 `@Merge`：列允许 `path` 与可选 `phase`（整数，行相位偏移，不是时间或并行执行）。
   从片段合并 `@Alias` / `@Vars` / `@Action`，并保留 `@Struct(name)` 声明
   （片段里只允许这些块加顶层 `@Merge` 引用，Reflex 定义应使用 Include 导入）：

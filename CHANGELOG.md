@@ -6,6 +6,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Agent script inventories (`list_action_scripts` and the project context) now
+  omit `.mt` files whose name starts with `_`. Such files are Include/Merge
+  fragments rather than entry points; they remain readable, runnable by path
+  and includable, so a helper script can stay out of the model's menu without
+  changing how scripts reference each other.
+
 ## [0.6.1] – 2026-12-08
 
 ### Added

@@ -1073,6 +1073,8 @@ def test_script_listing_reports_leading_comment(tmp_path):
     (scripts / "plain.mt").write_text("@Action\nsensor.test;\n1;\n@\n", encoding="utf-8")
     (scripts / "sub").mkdir()
     (scripts / "sub" / "turn.mt").write_text("# 左转\n@Action\nsensor.test;\n1;\n@\n", encoding="utf-8")
+    (scripts / "_frag.mt").write_text("# 片段\n@Action\nsensor.test;\n1;\n@\n", encoding="utf-8")
+    (scripts / "sub" / "_inner.mt").write_text("@Action\nsensor.test;\n1;\n@\n", encoding="utf-8")
     lib = _Scripts(scripts)
     data = lib.listing(lambda: None, with_descriptions=True)
     assert data["scripts"] == ["plain.mt", "sub/turn.mt", "walk.mt"]

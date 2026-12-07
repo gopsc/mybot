@@ -239,7 +239,9 @@ class _Scripts:
                 allowed.append(name)
             dirs[:] = sorted(allowed)
             for name in sorted(files):
-                if not name.endswith(".mt"):
+                if not name.endswith(".mt") or name.startswith("_"):
+                    # A leading underscore marks an Include/Merge fragment: it is
+                    # not an entry script, so the agent should not see it listed.
                     continue
                 path = Path(base) / name
                 try:

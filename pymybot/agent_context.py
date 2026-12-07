@@ -104,7 +104,8 @@ class ProjectContext:
         try:
             names = sorted(item.relative_to(self.scripts).as_posix()
                            for item in self.scripts.rglob("*.mt")
-                           if item.is_file() and not item.is_symlink())
+                           if item.is_file() and not item.is_symlink()
+                           and not item.name.startswith("_"))
         except OSError:
             return []
         names = names[:MAX_SCRIPT_ENTRIES]

@@ -104,10 +104,13 @@ def test_project_context_lists_nested_scripts(tmp_path):
     (scripts / "top.mt").write_text("x", encoding="utf-8")
     (scripts / "spider" / "std.mt").write_text("x", encoding="utf-8")
     (scripts / "spider" / "rght-hand.mt").write_text("x", encoding="utf-8")
+    (scripts / "spider" / "_frag.mt").write_text("x", encoding="utf-8")
     text = ProjectContext(scripts=scripts, budget=4096).render().text
     assert "top.mt" in text
     assert "spider/std.mt" in text
     assert "spider/rght-hand.mt" in text
+    # An underscore file is an Include/Merge fragment, not an entry script.
+    assert "_frag.mt" not in text
 
 
 def test_project_context_budget_zero_is_empty(tmp_path):
