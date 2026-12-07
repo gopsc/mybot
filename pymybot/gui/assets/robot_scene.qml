@@ -85,13 +85,14 @@ View3D {
             }
         }
 
-        // 2-DOF pan/tilt gimbal, built as a real chain:
-        //   body -> pedestal (fixed) -> yaw drum + U-yoke -> pitch axles -> camera
+        // 2-DOF pan/tilt gimbal, mounted on the front sensor pod:
+        //   pod -> pedestal (fixed) -> yaw drum + U-yoke -> pitch axles -> camera
         // The camera hangs between the yoke arms, so panning swings it on an arc
         // and tilting nods it about the axles instead of spinning a solid box.
         Model {
             source: "#Cylinder"
-            y: 185
+            y: 209
+            z: -55
             scale: Qt.vector3d(0.30, 0.10, 0.30)
             materials: PrincipledMaterial {
                 baseColor: "#0f172a"
@@ -101,7 +102,8 @@ View3D {
         }
         Node {
             id: gimbalYawNode
-            y: 190
+            y: 214
+            z: -55
             eulerRotation.y: view.gimbalYaw
 
             Model {
