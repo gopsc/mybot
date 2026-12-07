@@ -21,6 +21,10 @@ class NoHardware:
     def release_owner(self, owner):
         pass
 
+    def sim_handle(self, handle):
+        # This fake owns no handles at all, so nothing it holds is sim-backed.
+        return False
+
 
 @pytest.fixture
 def state(tmp_path):
