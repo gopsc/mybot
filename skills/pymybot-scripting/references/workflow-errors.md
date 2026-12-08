@@ -54,7 +54,7 @@ HTTP/TCP 的回环主机（`127.0.0.1` / `localhost` / `[::1]`）默认可用，
 | `INSERT into 'X': missing columns [...]` | INSERT 必须列全所有声明列 |
 | `Driver module not found: X.py or X.lua` | 表名没有对应驱动文件，或 `--module-path` 不含基础 modules |
 | `Lua daemon requires a Lua driver, not Python: X` | Daemon 的 driver/devices 选中了 Python 文件；Daemon chunk 只加载 Lua |
-| `'x' references undefined variable 'y'` | `$y` / 流向列引用了后面才声明的变量；调整声明顺序 |
+| `'x' references undefined variable 'y'` | `$y` / `$(...)` 引用的目标变量不存在（只查存在不查顺序）；controller/trigger 流向列另要求先声明 |
 | `UART path '...' has multiple independent consumers` | 同一串口被两个变量打开；合并为一个或改共享结构 |
 | `Single-consumer conflict` | 带 `SINGLE_CONSUMER` 标记的驱动同 `(总线,地址)` 被声明两次 |
 | `HTTP access beyond loopback requires explicit --allow-hardware` | base 指向非回环主机；本地联调或加开关 |
@@ -62,7 +62,7 @@ HTTP/TCP 的回环主机（`127.0.0.1` / `localhost` / `[::1]`）默认可用，
 | `command timed out after N ms`（Shell call） | 命令超时被击杀；调大 `timeout` 列/参数，或检查命令是否等待输入 |
 | `HTTP path must be relative to the declared base URL` | http_request 的 path 写了绝对/scheme-relative URL |
 | `login failed: HTTP 401 ...`（Qsont build） | user/pass 不对，或服务器不可达（看 status） |
-| `Cannot parse matrix cell ... as Float64` | MT 数据格写了裸文本；文本要写成 `$("...")` |
+| `Invalid or non-finite numeric literal '...'` | MT 数据格写了裸文本或非法数值字面量；文本要写成 `$("...")` |
 | `@Action cell $(...) cannot produce a boolean result` | 参数表达式算出布尔；布尔只用于 `@if/@while` |
 | `expression '==' cannot compare a number with a text` | 跨类型比较；先统一类型 |
 | `Hardware 'x' returned a non-table or empty table` | 驱动返回 nil/空表；返回 `{result="OK", ...}` |
@@ -89,7 +89,8 @@ HTTP/TCP 的回环主机（`127.0.0.1` / `localhost` / `[::1]`）默认可用，
 | 写法 | 语义 |
 | --- | --- |
 | 数字（十进制/`0x`十六进制） | 直接作为参数值 |
-| `-` | 继承上一行；从未设值则本拍不发该参数 |
+| `-` | 继承上一行；尚无继承来源则本拍不发该参数；整列全 `-` 时仍以参数值 0 调用 |
+| `?` | 回显：不发参数，仍调用该设备并立即 print 结果 JSON（`-` 可继承再回显） |
 | `$(表达式)` | 求值（数字或文本，禁布尔） |
 | `$var=字段.路径` | 捕获该设备本次结果的字段 |
 
@@ -112,7 +113,7 @@ HTTP/TCP 的回环主机（`127.0.0.1` / `localhost` / `[::1]`）默认可用，
 | 表达式运算符 / 括号嵌套 | 512 / 128 |
 | Merge 输出 | 20000 行、200000 格 |
 | Daemon interval | 1..3600000 ms（缺省 5） |
-| Daemon fields | ≤64 个（槽 maxvals） |
+| Daemon fields | 缺省 ≤64 个；`maxvals` 列可配置至 1024 |
 
 ## 附录 B. 示例索引
 

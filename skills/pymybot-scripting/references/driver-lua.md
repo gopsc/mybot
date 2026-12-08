@@ -92,8 +92,8 @@ UTF-8 跨次接收的未完整字符会暂存，切换到 `recv_hex` 时先返�
 - **返回值契约**同上面的 Python 节：非空 Lua 表，含 `result` 键时必须恰为 `"OK"`；
   失败用 `err("原因")` 生成 `{result="ERR", message=...}`。
 - **引用读取失败会阻断下游执行**，不能把 ERR 合并后继续派发。快照尚未产生时可返回
-  `{result="ERR", code="NOT_READY", message="no sample yet"}`：仅下游初始化时省略这份
-  未就绪元数据，不制造样本；动作和采样仍报错。其他读取错误即使在初始化时也会传播。
+  `{result="ERR", code="NOT_READY", message="no sample yet"}`：仅下游初始化（build）与
+  destroy 时省略这份未就绪元数据，不制造样本；动作和采样仍报错。其他读取错误即使在初始化时也会传播。
 
 ## 2. 声明式写法（推荐）：require_driver
 

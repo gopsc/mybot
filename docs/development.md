@@ -29,8 +29,9 @@ Use the platform paths under Windows (`.venv\Scripts\pip`).
 ```sh
 python -m pytest -q                       # full suite, no hardware
 python -m pytest tests/test_gui.py -q     # Qt widgets tested offscreen, including headless CI
-python -m pymybot check --robot robots/relay-test.sql --input scripts/relay-test.mt
-python -m pymybot run --robot robots/relay-test.sql --input scripts/relay-test.mt --timeout 10
+python -m pymybot new demo                # scaffold robots/demo.sql, scripts/demo.mt, modules/Demo.py
+python -m pymybot check --module-path modules --robot robots/demo.sql --input scripts/demo.mt
+python -m pymybot run --module-path modules --robot robots/demo.sql --input scripts/demo.mt --timeout 10
 python -I tools/ci_smoke.py base        # fail if pydantic_ai leaked into base env
 python -I tools/ci_smoke.py agent       # fail if agent imports are missing
 python -I tools/ci_smoke.py wheel       # sdist -> wheel -> clean venv
@@ -45,14 +46,17 @@ controller subcommands such as `check` and `run` always use the terminal.
 
 ```text
 pymybot/            Python package
-modules/            Python and Lua bus/driver modules and shared libraries
-robots/             structure SQL examples
-scripts/            MT action examples
 skills/             operator-trusted agent reference skills
-tests/              pytest suite and virtual-device fixtures
+tests/              pytest suite and virtual-device fixtures (tests/fixtures)
+demos/              local runnable demos (demos/sim_spider: sim:// spider)
 docs/               operator and maintainer documentation
 tools/              packaging helpers and PyInstaller spec
 ```
+
+The former top-level `modules/`, `robots/`, `scripts/` and `prompts/` asset
+trees were migrated to dnfs (`--source dnfs`, see
+[dnfs.toml.example](dnfs.toml.example)). `pymybot new NAME` scaffolds a local
+skeleton; `demos/sim_spider/` and `tests/fixtures/` stay in the repository.
 
 ## Style and quality
 
@@ -66,9 +70,11 @@ tools/              packaging helpers and PyInstaller spec
 - Public operator-visible text is Chinese; code identifiers and commit messages
   are English.
 
-A narrow lint gate runs in CI (`ruff` with syntax/undefined-name rules). Full
-`ruff` output is advisory because the repository predates a formatter baseline;
-do not reformat unrelated files in a behaviour PR.
+A narrow lint gate runs in CI (`ruff`, `select = E9,F63,F7,F82,F401,F841,B904,B018`:
+syntax errors, undefined names, unused imports/variables, exception chaining and
+side-effect-only expressions). Full `ruff` output is advisory because the
+repository predates a formatter baseline; do not reformat unrelated files in a
+behaviour PR.
 
 Behaviour changes belong in `docs/` first; the agent-facing files under
 `skills/` then summarise and link instead of restating them. The same lint job
@@ -99,15 +105,20 @@ python -m PyInstaller --noconfirm --clean tools/mybot.spec
 ```
 
 Both `tools/mybot.spec` and the experimental onefile spec import
-`tools/bundle_assets.py`, the single source of truth for bundled modules, robots,
-scripts, skills, prompts, GUI assets and optional package metadata. Add a new
-asset root there rather than duplicating it in a spec.
+`tools/bundle_assets.py`, the single source of truth for the bundled asset plan
+(modules, robots, scripts, skills, prompts), GUI assets and optional package
+metadata. The example asset roots were migrated to dnfs, so a normal checkout
+only contributes `skills/` and the GUI assets; the plan still copies any asset
+root that exists locally. Add a new asset root there rather than duplicating it
+in a spec.
 
 The spec produces `dist/mybot/` with:
 
 - `pymybot.exe` — console CLI; no arguments opens the GUI and hides its console;
-- `_internal/pymybot/assets/` — modules, robots, scripts, skills and prompts (Markdown plus manifest JSON);
-- `robots/`, `scripts/`, `README.md`, `LICENSE` next to the executable;
+- `_internal/pymybot/assets/` — the asset roots present in the checkout
+  (normally `skills/`; modules, robots, scripts and prompts were migrated to dnfs);
+- `README.md`, `LICENSE` next to the executable, plus `robots/` and `scripts/`
+  only when those directories exist in the checkout;
 - the GUI launches `pymybot.exe serve` with `CREATE_NO_WINDOW`, so no console
   flashes behind the window.
 
@@ -142,12 +153,16 @@ part of release CI or a supported release artifact.
 
 ### Prompt asset checks
 
-`paths.asset_path('prompts')` is the common source/wheel/PyInstaller/Nuitka lookup.
-The bundle must include every default Markdown layer and `manifest.json`:
+`paths.asset_path('prompts')` is the common source/wheel/PyInstaller/Nuitka
+lookup; `PYMB_PROMPTS_BUNDLE` overrides it (the test suite points it at
+`tests/fixtures/prompts`). The bundled `prompts/` defaults were removed from the
+repository in 0.6.0 — prompt layers are served from dnfs (`--dnfs-prompts`).
 `BuildPy`, `MANIFEST.in`, the PyInstaller suffix table and Nuitka data-directory
-arguments all include them. Do not package a developer's `MYBOT_HOME` or backups.
-`doctor` validates the bundled manifest and trusted safety hashes without creating
-runtime files; first-use copies belong only in the selected `MYBOT_HOME/prompts`.
+arguments still copy a local defaults bundle (every Markdown layer plus
+`manifest.json`) when one exists. Do not package a developer's `MYBOT_HOME` or
+backups. `doctor` reports absent bundled prompts without creating runtime files;
+when a valid bundle is present it validates the manifest and trusted safety
+hashes, and first-use copies belong only in the selected `MYBOT_HOME/prompts`.
 
 ```sh
 python -I tools/ci_smoke.py wheel
@@ -156,7 +171,10 @@ python -I tools/ci_smoke.py frozen --executable /absolute/path/to/pymybot
 
 Wheel smoke uses fresh temporary dist/venv/work directories outside the checkout,
 compares all asset hashes, and exercises first-use copying with isolated
-`MYBOT_HOME`. Frozen smoke accepts an already-built executable (Windows:
+`MYBOT_HOME`. When the wheel ships no bundled asset directories (the
+dnfs-migrated default), the asset/example smoke is skipped and only `--help` is
+verified; the prompt smoke likewise skips when `doctor` reports no valid bundled
+prompts. Frozen smoke accepts an already-built executable (Windows:
 `pymybot.exe`), runs from a temporary working directory and checks the same prompt
 copy/manifest/hash contract. Use fresh explicit `--distpath`/`--workpath` directories
 for PyInstaller experiments; never point build cleanup at an operator's prompt home.
@@ -171,7 +189,7 @@ for PyInstaller experiments; never point build cleanup at an operator's prompt h
 
 ## Branches and releases
 
-The default branch (`gui-mybot`; the owner may rename it to `main`) is the only
-long-lived branch. Feature branches are short-lived.
+The default branch (`main`) is the only long-lived branch. Feature branches are
+short-lived.
 Releases are tagged `vX.Y.Z`; the workflow builds and publishes artifacts from
 the tag. See [`release.md`](release.md).

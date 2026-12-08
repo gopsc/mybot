@@ -47,7 +47,8 @@ end
 
 - 工厂经**全局表**暴露（不靠文件 return，宿主以 pcall 多返回加载，返回值会滞留栈）。
 - UART 模型在工厂/实例上标 `BUS = "uart"`（挂载身份取 tty 路径）；缺省 I2C；
-  SPI 器件模型当前只走守护路径（不做直驱挂载）。
+  Lua virtbus 里 SPI 器件模型当前只走守护路径（不做直驱挂载）；Python 侧内存虚拟总线
+  支持 SPI 直挂（`pymybot/hal.py` 的 `virt_attach`，测试见 `tests/test_python_virtual_bus.py`）。
 - **模型与驱动独立实现**（互证防假绿）：模型只复刻协议层事实（寄存器语义、
   NACK、转换门），换算公式归驱动。
 - 故障注入钩子（按需提供）：`d.nack / d.nack_read / d.nack_write`、

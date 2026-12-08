@@ -6,8 +6,8 @@
 
 ## 1\. 现状锚点（为什么能挂在这里）
 
--   `pymybot/runtime.py` 的 `DriverRuntime._call` 是统一的 HAL 调用门禁：
-    -   `virtual_bus = values[-1] is True or values[0] matches virt-*`
+-   `pymybot/runtime.py` 的 `DriverRuntime._hal_values` 是统一的 HAL 调用门禁：
+    -   `virtual_bus = values[-1] is True or values[0] matches virt-*/sim-*（或 sim:// 前缀）`
     -   `physical = i2c_open/spi_open and not virtual_bus`；`uart_open` 非 `loop://`/virt；`camera_capture` 无 `src` 也算 physical
     -   `physical` 且 `allow_hardware=False` → `DriverError("Physical hardware access requires explicit --allow-hardware confirmation")`
 -   `pymybot/hal.py` 的 `HALManager._bus_open(kind, path, baud, virtual)`：`virtual` 或 `virt-*` 路径 → `backend="virtual"`；  

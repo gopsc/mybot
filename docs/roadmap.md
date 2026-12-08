@@ -41,6 +41,20 @@ release; security and reproducibility work takes precedence.
 - [ ] Stronger cancellation for blocking native I/O (documented limits remain).
 - [ ] Optional OpenTelemetry traces for agent/tool latency.
 
+## 0.6.x — content sources and simulation
+
+- [x] dnfs content source (0.6.0): `--source dnfs` loads structures, drivers and
+  scripts from a `dnfs.toml` manifest; Agent prompt layers load from a dnfs node
+  (`--dnfs-prompts`); `serve`/`gui`/`mcp` accept the same options.
+- [x] `sim://` simulation backend: a deterministic SimWorld with lightweight
+  body physics, a software gimbal camera and the `demos/sim_spider` demo
+  (design notes in `docs/p3-simulation-design.md`).
+- [x] GUI 3D scene: a QtQuick3D middle pane driven by the `serve`
+  `sim.subscribe`/`sim.state` stream (`MYBOT_GUI_3D=0` disables it).
+- [x] Context summary compression: `--summarize-context` summarizes the oldest
+  turns before pruning when over the context budget (provider-agnostic; also in
+  GUI 设置 → 模型与预算).
+
 ## Before 1.0
 
 - Freeze the `serve` JSON-RPC protocol and publish a JSON schema.

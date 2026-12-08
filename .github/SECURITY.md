@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| 0.2.x | Yes |
-| < 0.2 | No |
+| 0.6.x | Yes |
+| < 0.6 | No |
 
 Security fixes are released on the current minor line. Older releases may be
 asked to upgrade.
@@ -45,11 +45,14 @@ In scope:
 
 Out of scope by design:
 
-- **The workspace jail is not an OS sandbox.** The agent shell only runs inside
-  bubblewrap, with the runtime and bundled prompt roots mounted read-only. If
-  that cannot be set up — Windows included — it refuses to run instead of
-  falling back to the workspace jail. The `Shell` HAL driver is outside that
-  sandbox either way. This is documented, not a vulnerability.
+- **The workspace jail is not an OS sandbox.** With a local prompt library (the
+  default), the agent shell only runs inside bubblewrap, with the runtime and
+  bundled prompt roots mounted read-only. If that cannot be set up — Windows
+  included — it refuses to run instead of falling back to the workspace jail.
+  With `--dnfs-prompts` no local prompt root is registered, so that guarantee
+  does not apply and the shell retains the legacy workspace-cwd fallback; see
+  [`../docs/security.md`](../docs/security.md). The `Shell` HAL driver is outside
+  that sandbox either way. This is documented, not a vulnerability.
 - **Lua is trusted code.** LuaJIT FFI is available to drivers; only run reviewed
   drivers. This is documented.
 - **Hardware can move.** `active`, `build`, `destroy`, `sample` and action

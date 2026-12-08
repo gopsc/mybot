@@ -31,15 +31,18 @@ references 内的相对路径均以仓库根 `mybot/` 为基准。
 ## 硬纪律（高频翻车点）
 
 1. SQL 每条语句必须 `;` 结尾；结构文件只允许 CREATE/INSERT。
-2. MT 数据格裸文本直接报错——文本必须写 `$("...")`；单元格以空白分隔、`;` 结行，
+2. MT 数据格裸文本直接报错——文本必须写 `$("...")`（例外：`?` 是回显格，不发参数、
+   调用该设备并立即 print 结果 JSON）；单元格以空白分隔、`;` 结行，
    行格数须等于表头列数。
-3. SQL 的 `$变量`、controller/trigger 引用须先声明。MT 顶层声明在动作前统一注册，
+3. SQL 的 controller/trigger 引用须先声明；`$变量`/`$(...)` 只查目标存在不查顺序，
+   但 `$变量` 前向引用会在激活期因目标尚未 build 报错（见 `references/structure-sql.md` 第 5 节）。
+   MT 顶层声明在动作前统一注册，
    Reflex 可先调用后定义；表达式求值时名字必须可见，捕获可创建数值/文本标量，不能隐式创建 Struct。
 4. 驱动返回值必须是非空表，含 `result` 键时必须恰为 `"OK"`；失败返回 `err("原因")`。
 5. 数值入参一律过 `finite_of`/`int_or`/`num_or`——NaN 是 truthy，`tonumber(v) or def` 挡不住。
 6. 普通表对应 `modules/<表名>.py` 或 `.lua`：逐根查找，同根 Python 优先；原生入口是 `Driver(context)`，详见驱动参考。表名不带连字符。
-7. `proto='virt'` 找不到内嵌 `*_VIRT` 模型会响亮报错，**绝不静默回落真机**；
-   虚拟与真机用分别命名的 SQL。
+7. Lua 驱动 `proto='virt'` 找不到内嵌 `*_VIRT` 模型会响亮报错，**绝不静默回落真机**；
+   Python 驱动走内存虚拟总线，无需内嵌模型。虚拟与真机用分别命名的 SQL。
 8. `destroy` 是尽力释放：资源不可用就跳过动作、仍返回 OK。可选 `safe(data)` 在 abort 时、`destroy`
    之前按激活逆序调用；它拿到 `mode="safe"`，但仍是协作式软件停止，不是硬件急停。
 9. `@if`/`@while` 条件写在块名内且中间无空格：`@if(x>0)`；Action、控制块和 Reflex body
@@ -60,13 +63,16 @@ references 内的相对路径均以仓库根 `mybot/` 为基准。
 
 ```sh
 # 静态检查（语法/模块存在/引用关系，不激活驱动）
-.venv/bin/python -m pymybot check --robot robots/<任务>.sql [--input scripts/<任务>.mt]
+python -m pymybot check --robot robots/<任务>.sql [--input scripts/<任务>.mt]
 
 # proto='virt' 无硬件端到端（不需要 --allow-hardware）
-.venv/bin/python -m pymybot run --robot robots/<任务>.sql --input scripts/<任务>.mt --timeout 30
+python -m pymybot run --robot robots/<任务>.sql --input scripts/<任务>.mt --timeout 30
 
-.venv/bin/python -m pytest    # 全量回归
+python -m pytest    # 全量回归
 ```
+
+`python` 指虚拟环境内的解释器：Linux/macOS 是 `.venv/bin/python`，Windows 是
+`.venv\Scripts\python.exe`；激活虚拟环境后直接写 `python` 即可。
 
 新驱动应配 `tests/fixtures/virt/<驱动小写>_virt.{sql,mt}` 夹具（机制见 `tests/test_migrated_drivers.py`，已有 41 对范本）。
 

@@ -23,9 +23,11 @@ CREATE TABLE Daemon (
 ```
 
 - 字段模式：空 = 跟随全局 `sign`；`f`/`float` = 原样浮点；`s16` = 16 位符号扩展。
-- 字段数上限 64（`maxvals`）；`fields` 拼错字段名按 tick 错误处理（不发布假样本，
-  `count` 停滞即诊断线索）。
-- 槽位对消费者暴露：`v0..vN`（按 fields 顺序）+ `count` + 独立 `status`（失败码）。
+- 字段数缺省上限 64，可经 `maxvals` 列配置至 1024；`fields` 拼错字段名按 tick 错误处理
+  （不发布假样本，`count` 停滞即诊断线索）。
+- 槽位对消费者暴露：`v0..vN`（按 fields 顺序）+ `count`（另含 `nvals` / `values` 汇总）；
+  成功快照的 `status` 恒为字符串 `"OK"`，失败不返回快照而是直接抛 `DriverError`
+  （消息携带数值 status 失败码）。
 - proto=virt 的守护在虚拟总线上跑真实驱动的 build/call 全链路。
 - 聚合（`sources`）用 `lib/sensor_aggregate.lua` chunk：把多个上游 daemon 的槽
   再发布成一个槽。

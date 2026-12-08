@@ -13,6 +13,7 @@ flowchart LR
     ROBOT --> RUNNER
     RUNNER --> HAL["HAL / buses"]
     HAL --> DEV["I2C · SPI · UART · TCP · HTTP · Camera · Shell"]
+    HAL --> SIM["sim:// simulation world"]
 ```
 
 | Layer | File | Responsibility | Trust level |
@@ -54,15 +55,23 @@ native I/O are unrestricted; neither blocking native calls nor uncooperative
 Python loops can be forcibly interrupted. Per-row module/instance isolation is
 not process isolation; imported packages may share state.
 
-The built-in I2C/SPI/UART/TCP/HTTP/Camera/Shell ordinary-table drivers use Python.
-TCP declares only name/host/port; activation validates without connecting, and MT
-explicitly controls connect/close, timeout/num_recv and hexadecimal/UTF-8 I/O.
-Each TCP row opens its own stream; no endpoint-level connection sharing or replay.
+The I2C/SPI/UART/TCP/HTTP/Camera/Shell ordinary-table drivers use Python; their
+sources now live in the dnfs tree rather than this repository, so the behavior
+below describes those distributed drivers and cannot be re-verified from this
+checkout. TCP declares only name/host/port; activation validates without
+connecting, and MT explicitly controls connect/close, timeout/num_recv and
+hexadecimal/UTF-8 I/O. Each TCP row opens its own stream; no endpoint-level
+connection sharing or replay.
 HAL-backed buses expose the existing HAL handles to Lua device drivers rather
 than creating a separate bus backend. Python I2C/SPI/UART drivers open buses
 with `proto=virt` or a `virt-*` path as in-memory HAL handles with physical
 access disabled, including legacy device-looking paths under explicit
-`proto=virt`; they never fall back to physical hardware.
+`proto=virt`; they never fall back to physical hardware. I2C/SPI buses and
+cameras opened with a `sim://` or `sim-*` path route to the deterministic
+in-process simulation world in `pymybot/sim.py`; like `virt`, sim paths are
+non-physical and exempt from `--allow-hardware`. See
+[`p3-simulation-design.md`](p3-simulation-design.md) for the simulated state
+model.
 Lua device drivers retain their existing `virtbus` models and per-runtime
 isolation. Other Python drivers do not automatically gain Lua virtual models.
 Existing Daemon chunks remain Lua-only; static validation rejects a
@@ -118,33 +127,45 @@ Key invariants:
 | Module | Responsibility |
 | --- | --- |
 | `pymybot/cli.py` | Argument parsing, JSON contract, command dispatch |
-| `pymybot/robot.py` | Structure loading, validation, activation, HMI |
+| `pymybot/robot.py` | Structure loading, validation, activation |
+| `pymybot/hardware.py` | Variable registry (`Registry`), cooperative budgets (`Budget`) and `DriverVariable` wrappers |
 | `pymybot/sql.py` | Strict in-memory SQL grammar and table operations |
 | `pymybot/matrix.py` | MT action matrix parser and validator |
+| `pymybot/include.py` | Sandboxed `@Include` content copying and phase-based `@Merge` matrix expansion |
 | `pymybot/actions.py` | Action runner: aliases, captures, control flow |
 | `pymybot/expr.py` | Expression parser/evaluator and numeric rendering |
 | `pymybot/runtime.py` | Shared HAL bridge, Lupa/LuaJIT (or standard-Lua) bootstrap and Python↔Lua conversion |
 | `pymybot/native.py` | Compile-only validation, per-row Python modules, Driver context and results |
-| `pymybot/hal.py` | I2C/SPI/UART/TCP/HTTP/Camera/Shell host operations |
+| `pymybot/hal.py` | I2C/SPI/UART/TCP/HTTP/Camera/Shell host operations (physical, `virt` and `sim` backends) |
+| `pymybot/sim.py` | Deterministic in-process simulation world and HAL device adapters behind `sim://` buses |
 | `pymybot/daemon.py` | Background Lua sampling workers and snapshots |
 | `pymybot/agent.py` | PydanticAI agent, model configuration, tool loop |
 | `pymybot/prompts.py` | Manifest-ordered runtime prompt layers, trusted safety hashes, bounded composition, CAS/backups and private storage |
+| `pymybot/prompt_dnfs.py` | In-memory dnfs prompt layers with no hash verification and clean-exit write-back |
 | `pymybot/roles.py` | Role creation/loading, role-owned prompt/skills/MCP paths and bounded atomic model-history persistence |
 | `pymybot/agent_prompt.py` | Operator profile validation and legacy prompt composition compatibility |
 | `pymybot/agent_context.py` | Bounded, mtime-cached project inventory injected as untrusted data |
 | `pymybot/agent_memory.py` | Conservative request-token estimation across messages, instructions and tool schemas |
 | `pymybot/agent_intent.py` | Deterministic bilingual intent routing, tool allowlists and budgets |
+| `pymybot/agent_skills.py` | Operator skill loading (SKILL.md frontmatter plus references) with sandboxed reads |
 | `pymybot/agent_executor.py` | Approval-gated tool implementations |
 | `pymybot/agent_workspace.py` | Bounded, link-safe workspace file tools and shell |
 | `pymybot/sandbox.py` | Shell sandbox backend probe and bubblewrap command builder |
+| `pymybot/process.py` | Shared shell process helpers (host-user privileges; not a sandbox) |
 | `pymybot/agent_web.py` | Bounded HTTPS fetch, SSRF guards and SearXNG search |
 | `pymybot/serve.py` | Long-lived stdio JSON-RPC 2.0 backend |
+| `pymybot/session_log.py` | Append-only bounded session transcripts with content-addressed images |
 | `pymybot/mcp_server.py` | Standard MCP stdio server over the same executor (read-only by default) |
 | `pymybot/mcp_client.py` | Operator `mcpServers` configuration for external agent tools |
 | `pymybot/gui/` | PySide6 front-end: protocol client, settings, approvals, script/structure editor |
 | `pymybot/scaffold.py` | `pymybot new` SQL/MT/Python skeleton generator |
+| `pymybot/discover.py` | Read-only UART/FTDI/I2C/SPI host discovery |
+| `pymybot/dev_enum.py` | Trusted in-package I2C/SPI/UART enumeration shared by `discover` and the `Dev_enum` driver |
+| `pymybot/errors.py` | Shared controller exception hierarchy (script, driver, budget, interruption) |
 | `pymybot/security.py` | Bounded reads and strict JSON output |
 | `pymybot/paths.py` | Source/frozen asset resolution |
+| `pymybot/source.py` | Pluggable structure/driver/script sources; dnfs materialise-to-cache provider |
+| `pymybot/qsont_notes.py` | qsont.me tree-notes HTTP client (`ca` auth + `dnfs2` notes) |
 
 ## Entry points
 
@@ -184,13 +205,20 @@ flowchart TB
 
 ## Asset and path resolution
 
-Packaged assets live in `pymybot/assets/{modules,robots,scripts,skills,prompts}`; module
-assets include both `.py` and `.lua`. Doctor counts both; agent inventory and
-GUI previews include both within their existing budgets, with Python syntax
-highlighting for `.py`. In a source checkout the code falls back to the
-repository directories. Frozen builds use `pymybot/paths.py` and `sys._MEIPASS`;
-never rely on the current working directory. See [`development.md`](development.md)
-for the packaging flow.
+The only asset class still bundled with the package is `skills`
+(`pymybot/assets/skills` in wheels/frozen builds, the top-level `skills/`
+directory in a source checkout). The former `modules/`, `robots/`, `scripts/`
+and `prompts/` assets have migrated to dnfs, the qsont.me tree-notes site: the
+runtime loads structure, drivers and scripts with `--source dnfs`,
+`--dnfs-config` (see [`dnfs.toml.example`](dnfs.toml.example)), `--dnfs-robot`
+and `--refresh`; `pymybot/source.py` materialises them into a local cache.
+Prompt layers have two further sources: `--dnfs-prompts NODE` loads them in
+memory from a dnfs node (`pymybot/prompt_dnfs.py`), and `PYMB_PROMPTS_BUNDLE`
+points the file-backed `PromptLibrary` at a local defaults bundle. For local
+development and tests, `tests/fixtures/` and `demos/sim_spider/` supply
+structures, drivers and scripts. Frozen builds use `pymybot/paths.py` and
+`sys._MEIPASS`; never rely on the current working directory. See
+[`development.md`](development.md) for the packaging flow.
 
 ## Further reading
 

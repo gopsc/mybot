@@ -16,8 +16,11 @@
 | Docs/skill sync | `tests/test_docs_skill_sync.py`, `tools/check_docs_skill_sync.py` | Skill links/paths resolve, references declare and register their authority |
 
 The suite must run without physical hardware. The `test` extra includes
-PySide6; GUI tests use Qt's offscreen platform and run on headless CI. Agent
-tests are not allowed to silently skip when dependencies are missing in the
+PySide6; GUI tests use Qt's offscreen platform and run on headless CI. When the
+migrated top-level assets (`modules/`, `robots/`, `scripts/`) are absent,
+`tests/conftest.py` skips `tests/test_gui.py` as a whole plus the tests listed in
+`tests/known_missing_assets.txt`. Agent tests are not allowed to silently skip
+when dependencies are missing in the
 agent channel—`ci_smoke.py agent` fails instead. The agent channel installs
 `.[agent,mcp,web,test]` so `tests/test_mcp*.py` and the web-tool tests run there rather than skip.
 
@@ -36,11 +39,11 @@ python -m pytest --durations=10 -q
 | --- | --- | --- |
 | base | Ubuntu 3.11, 3.12, 3.13, 3.14 | No `pydantic_ai` installed; controller regression |
 | windows | Windows / 3.13 | faulthandler, UTF-8 and Qt behaviour |
-| macos | macOS / 3.13 | Base install, `doctor`, and the Python-only `time` `check`/`run` smoke |
+| macos | macOS / 3.13 | Base install, `--version` and `doctor` (the `time` `check`/`run` asset smoke was removed with the dnfs migration) |
 | agent | Ubuntu 3.11; Windows 3.13 | Offline model/agent integration + MCP server/client |
 | wheel | Ubuntu 3.11; Windows 3.13 | Build from sdist, install into clean venv |
-| quickstart | Ubuntu 3.14 | README commands actually run |
-| lint | Ubuntu | ruff gate from `pyproject.toml` (syntax, undefined names, unused imports/variables, exception chaining), docs/skill sync and release metadata |
+| quickstart | Ubuntu 3.14 | Base install, `--version` and `doctor` (the README command smoke was removed with the dnfs migration) |
+| lint | Ubuntu | ruff gate from `pyproject.toml` (syntax, undefined names, unused imports/variables, exception chaining, side-effect-only expressions), docs/skill sync and release metadata |
 | docker | Ubuntu | headless image builds and `doctor` runs inside it |
 
 ## Virtual device fixtures

@@ -53,6 +53,7 @@ relay0.test   timer-0.delay;      # 表头：变量.参数；空白分隔，';' 
 | 形态 | 语义 |
 | --- | --- |
 | `-` | 继承上一行同列的原始单元格内容；未设值时的行为见下文 |
+| `?` | 回显：本格不提供参数，设备仍被调用，结果 JSON 立即打印（CLI 中走 stderr，见下文） |
 | `$(表达式)` | 求值（数字或文本；**不得是布尔**） |
 | `$变量=字段.路径` | 捕获：不发送参数，从该设备本次结果中取字段（见第 5 节） |
 | 数字字面量 | 十进制或 `0x` 十六进制，严格 Float64 解析 |
@@ -61,18 +62,22 @@ relay0.test   timer-0.delay;      # 表头：变量.参数；空白分隔，';' 
 `-` 继承表达式时会重新求值，继承捕获格时会再次调用并捕获，并非复用上次结果。
 若设备在整张矩阵中有非 `-` 数据，尚无继承来源的参数会跳过；若该设备的所有数据格
 都是 `-`，则每行仍以对应参数值 `0` 调用。继承只在本次矩阵派发内有效，不跨矩阵或循环轮次。
+`?` 是回显格：本身不发送参数（同设备其他列照常发参并合并为一次调用），设备调用完成后
+把结果表以一行紧凑 JSON 立即 `print`（CLI 把驱动 print 重定向到 stderr，不占用 stdout
+的单行 JSON 结果通道），结果同时照常进入 `outputs`；只有标了
+`?` 的设备列回显。`-` 可以继承 `?`，继承时再次调用并再次回显；`?` 也算该设备的非 `-` 数据。
 
 **执行语义**（`actions.py` 的 `dispatch`）：
 
 1. **整行先求值、后派发**：一行所有单元格先算完，捕获值对本行后续单元格不可见，
    从下一行/下一块开始可见。
 2. 设备按**表头首次出现顺序串行** `play`；同设备多列合并为本行的一次调用，
-   本行没有任何参数也没有捕获的设备跳过。一行不自带固定时长，节拍需由 Timer 等驱动提供。
+   本行没有任何参数、没有捕获也没有 `?` 回显的设备跳过。一行不自带固定时长，节拍需由 Timer 等驱动提供。
 3. 器件动作参数不得覆盖保留键：本设备元数据列名、`mode` / `result` / `message`、
    SQL trigger 变量名。
 4. 每次调用的返回必须是**非空表**；若含 `result` 键，必须是去掉首尾空白后为 `"OK"`
    的字符串，否则执行失败。设备调用或捕获失败不会撤销此前已发生的调用，一行不是事务。
-5. 脚本至少要有顶层 `@Action` 或 `@if` / `@while`；只有标量、Struct 或 Reflex
+5. 脚本至少要有顶层 `@Action`、`@if` / `@while` 或 `@Parallel`；只有标量、Struct 或 Reflex
    定义不能单独运行。条件为假的控制块可以合法地不产生任何调用。
 
 ## 3. 表达式语言 `$(...)`
@@ -135,7 +140,9 @@ $count=reading;
   字段写回 `count`，下一轮条件立即用新值（捕获从下一行/下一块起可见，见第 5 节）。
 - 嵌套不会重置超时、取消或输出预算，空体死循环也会被预算打断；块嵌套仍最多 32 层。
 
-以下可配合 `robots/relay-test.sql` 运行，仅调用软件 Timer，不访问物理硬件。
+以下需要 Relay 经 `controller` 转发给软件 Timer 的结构（原示例资产 `robots/relay-test.sql`
+已迁出仓库；可用 `pymybot new NAME` 生成可运行骨架后扩展，或按 `references/structure-sql.md`
+自建），仅调用软件 Timer，不访问物理硬件。
 它展示 `if → while → if/Action → Reflex 调用`，回执中的 `slept` 依次为 `1、2、3`：
 
 ```mt
@@ -173,12 +180,14 @@ Reflex 内部变量不会泄漏；这里通过调用处的 `step.capture` 显式
 ```mt
 @Parallel
 @Action
-relay0.test; 1;
-relay0.test; 3;
+relay0.test;
+1;
+3;
 @
 @Action
-relay1.test; 2;
-relay1.test; 4;
+relay1.test;
+2;
+4;
 @
 @
 ```
@@ -198,18 +207,14 @@ relay1.test; 4;
   @Parallel
   @Action
   @while(i<20)
-  leg_a.A;
-  $(40+i);
-  dummy.echo dummy.grab;
-  $(i+1) $i=echo;
+  leg_a.A dummy.echo dummy.grab;
+  $(40+i) $(i+1) $i=echo;
   @
   @
   @Action
   @while(j<20)
-  leg_b.A;
-  $(90-j);
-  dummy.echo dummy.grab;
-  $(j+1) $j=echo;
+  leg_b.A dummy.echo dummy.grab;
+  $(90-j) $(j+1) $j=echo;
   @
   @
   @
@@ -305,7 +310,8 @@ output relay0;
 **BREAKING**：MT `@Trigger` 的解析与执行已移除，旧的无名 `@Reflex` 定义表也不兼容，均在 parse 阶段拒绝。
 SQL 结构中的 `trigger` 列、引用保护及触发机制完全保留，与此变更无关。
 
-以下可配合 `robots/relay-test.sql` 使用，由 Relay 转发给 Timer：
+以下同样需要 Relay→Timer 转发结构（示例资产已迁出仓库，用 `pymybot new NAME` 生成骨架
+或自建，见第 4 节），由 Relay 转发给 Timer：
 
 ```mt
 @Reflex(alarm)
@@ -445,7 +451,8 @@ frag/beep.mt  5;
 ## 9. JSON 结构变量 @Struct(name)
 
 `@Struct(name)` 声明本次运行内可变的 JSON 变量，块体是一个完整 JSON 值，**不是矩阵**。
-以下完整示例可配合 `robots/relay-test.sql` 运行，无需物理设备：
+以下完整示例同样只需上述 Relay→Timer 软件结构（示例资产已迁出仓库，自建或用
+`pymybot new NAME` 骨架扩展），无需物理设备：
 
 ```mt
 @Struct(state)
@@ -535,13 +542,15 @@ $(state) $(state.point) $(state.note);
 
 ## 10. Camera 通用动作
 
-`scripts/Camera.mt` 抓取一帧并返回图片。默认目标变量是 `cam`；其他名称用
-`--var cameraVar=<name>`（或智能体 `run_action_script` 的 `vars={"cameraVar": "..."}`）覆盖：
+Camera 示例动作脚本（原 `scripts/Camera.mt`，示例资产已迁出仓库，需自建或在
+`pymybot new NAME` 骨架上扩展）抓取一帧并返回图片。默认目标变量是 `cam`；其他名称用
+`--var cameraVar=<name>`（或智能体 `run_action_script` 的 `vars={"cameraVar": "..."}`）覆盖，
+命令形态如下：
 
 ```sh
 pymybot run --robot robots/camwin.sql --input scripts/Camera.mt --allow-hardware
 pymybot run --robot robots/camwin.sql --input scripts/Camera.mt --allow-hardware --var cameraVar=cam0
 ```
 
-Windows 示例见 `robots/camwin.sql`（DirectShow 设备序号，0 为第一个摄像头）。
-文件图片源在 SQL 中声明 `src` 并给 `--camera-src-dir`，不需要 `--allow-hardware`。
+Windows 结构（原示例 `robots/camwin.sql`，同样已迁出仓库）声明 DirectShow 设备序号，
+0 为第一个摄像头。文件图片源在 SQL 中声明 `src` 并给 `--camera-src-dir`，不需要 `--allow-hardware`。

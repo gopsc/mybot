@@ -30,15 +30,23 @@ About dialog mark.
 
 - **Menu bar** — 文件 (workspace, structure, refresh, settings, quit),
   工具 (MCP editor, sessions, diagnostics, resources, session folder, clear/copy
-  chat) and 帮助 (docs, about). Every entry has a shortcut.
+  chat) and 帮助 (docs, about). Most entries have a shortcut; MCP 配置, 会话管理,
+  环境诊断, 资源预览, 打开会话目录, 清空/复制对话 and 关于 are menu-only.
 - **Toolbar** — workspace picker, Agent role selector/create, structure SQL
   selector, refresh, a 管理 menu, new conversation, stop and settings.
 - **Robot context** — scripts root, skills directory, module path, image source
-  directory and MCP configuration.
+  directory and MCP configuration, plus the content source (`filesystem`/`dnfs`)
+  with its dnfs.toml, robot name and prompt node fields.
+- **3D robot scene** — a QtQuick3D middle pane (four-legged spider with a
+  pan/tilt gimbal) driven by the `serve` child's `sim.subscribe`/`sim.state`
+  stream; `MYBOT_GUI_3D=0` or a headless/offscreen Qt platform degrades it to a
+  placeholder.
 - **Hardware tree** — variables, driver type and configured metadata, read from
   the selected structure without activating devices.
 - **Permissions and budgets** — allow hardware, auto-approve actions, read
   variables, camera variables, timeout/model-request/tool-call/history budgets.
+  设置 → 模型与预算 also caps the model context window and can compress
+  over-budget history into a summary (target tokens, retained recent turns).
 - **Advanced tool permissions** — workspace file tools, file writes, shell and
   MCP auto-approval, each separately gated.
 - **Model summary** — current provider/model/endpoint/key-variable state.
@@ -56,9 +64,9 @@ The GUI exposes the backend surface described in [cli.md](cli.md) and
 
 | Entry | What it does |
 | --- | --- |
-| 设置 | Tabs for 通用 / 模型与预算 / 权限 / 高级 / MCP / 提示词: interpreter, structure paths, model endpoint/key variable, timeout, request/tool/history budgets, project-context budget, intent routing, Shell sandbox backend, transcript switch, tool permissions (files, Shell, web, MCP), MCP file, SearXNG endpoint and the operator prompt file. The 意图路由 dropdown mirrors `--intent`; the status bar shows the active intent and confidence after each turn. |
+| 设置 | Five tabs — 通用, 模型与预算, 权限, 高级 / MCP, 提示词 (the MCP file field lives in the 高级 / MCP tab): interpreter, structure paths, model endpoint/key variable, timeout, request/tool/history budgets, project-context budget, intent routing, Shell sandbox backend, transcript switch, tool permissions (files, Shell, web, MCP), MCP file, SearXNG endpoint and the operator prompt file. The 意图路由 dropdown mirrors `--intent`; the status bar shows the active intent and confidence after each turn. |
 | 工具 → 命令面板 | Exposes `check`, `hardware`, `scripts`, `query`, `run`, `sample`, `apply-sql`, `doctor` and `sessions` with dynamic fields, an argv preview, hardware confirmation and the JSON result. It builds argv with the same helper as the GUI's hardware call. |
-| 编辑器 tab | Opens and saves `.mt` actions and `robots/*.sql` structures with line numbers, MT/SQL highlighting and unsaved-change tracking. **检查** runs the CLI static check without activation (`check --robot` for a structure, `check --robot --input` for an action). **运行** executes through the same one-shot CLI child, stays virtual-only unless 允许硬件 is confirmed, shows the JSON receipt and can be stopped; with a structure open, choose an action script to run against that structure. It does not touch the agent's long-lived `serve` session. |
+| 编辑器 tab | Opens and saves `.mt` actions and structure SQL (`*.sql`) files with line numbers, MT/SQL highlighting and unsaved-change tracking. **检查** runs the CLI static check without activation (`check --robot` for a structure, `check --robot --input` for an action). **运行** executes through the same one-shot CLI child, stays virtual-only unless 允许硬件 is confirmed, shows the JSON receipt and can be stopped; with a structure open, choose an action script to run against that structure. It does not touch the agent's long-lived `serve` session. |
 | 工具 → MCP 配置 | JSON editor with syntax highlighting, the same `mcpServers` validator as the agent, a server table (environment values hidden), template insertion, formatting and atomic save. |
 | 工具 → 会话管理 | Newest-first transcript table with filtering, transcript preview, per-session delete, dry-run/execute pruning, and a folder shortcut. |
 | 工具 → 环境诊断 | Renders `pymybot doctor`: interpreter, assets and optional dependencies, colour-coded by status, with copy-JSON. |
@@ -106,8 +114,8 @@ is not interrupted by new tokens.
      validates with the same loader as the agent and never displays environment
      variable values.
 
-3. Pick the workspace and a `robots/*.sql` structure. The hardware tree and
-   model summary update immediately.
+3. Pick the workspace and a structure: a local `*.sql` file, or a dnfs robot
+   via the 内容源 fields. The hardware tree and model summary update immediately.
 
 4. Type a task. Tool calls that can move hardware, write files or run shell
    commands show a confirmation dialog; closing the dialog means deny.
@@ -129,8 +137,12 @@ history and releases hardware; **清空对话** only clears the visible window. 
 
 **设置 → 提示词** lazily opens the selected role's `prompts` library, or the
 global runtime library in `$MYBOT_HOME/prompts` when no role is selected
-(default `~/.mybot/prompts`). Defaults ship with the source, wheel and frozen
-application; the first use copies missing files without overwriting custom text.
+(default `~/.mybot/prompts`). Bundled prompt defaults were removed from the
+repository in 0.6.0: the panel loads layers from the configured dnfs prompt node
+(the dnfs 提示词节点 field, or the robot's `prompts` entry in dnfs.toml), or from
+a local defaults bundle (`assets/prompts`, overridable with `PYMB_PROMPTS_BUNDLE`).
+With a local bundle present, the first use copies missing files without
+overwriting custom text.
 
 - The layer table shows filename, bytes/limit, modified flag, permissions, mtime
   and status. Layers 0/10/100 are read-only in this editor; operators maintain
@@ -167,7 +179,7 @@ creating a runtime home.
 | 自动批准动作 | Pre-approves action scripts, variable reads and captures for this session. |
 | 文件工具 | Exposes `list_files`/`read_file`/`write_file`/`edit_file` inside the workspace. Off by default. |
 | 允许文件写入 | Pre-approves file creation/edits; confirmed once per launch. |
-| Shell 工具 | Exposes the shell tool; requires file tools and usable bubblewrap with prompt roots protected read-only. No unisolated fallback; `off` refuses execution. |
+| Shell 工具 | Exposes the shell tool; requires file tools. With a local prompt library, usable bubblewrap is required with prompt roots protected read-only: no unisolated fallback, and `off` refuses execution. With dnfs prompts no prompt root is registered, so the shell retains the workspace-cwd fallback (see [security.md](security.md)). |
 | 自动批准 Shell | Pre-approves shell commands; confirmed once per launch. |
 | 联网工具 | Exposes `web_fetch` and, with a SearXNG endpoint, `web_search`; off by default. |
 | 自动批准联网 | Pre-approves web requests; confirmed once per launch. |

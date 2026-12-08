@@ -18,10 +18,15 @@ pip install -e ".[agent,mcp]"    # Agent + MCP 客户端
 ## 1. `pymybot mcp` — 标准 MCP stdio 服务端
 
 ```sh
+pymybot new demo    # 生成 robots/demo.sql、scripts/demo.mt 与 modules/ 驱动骨架
 pymybot mcp \
-  --robot robots/relay-test.sql \
+  --robot robots/demo.sql \
+  --module-path modules \
   --scripts-dir scripts
 ```
+
+仓库不再附带顶层 `robots/`、`scripts/` 示例资产（已迁 dnfs）；上面以 `pymybot new`
+生成的骨架为基准，也可换成自己的结构/脚本路径。
 
 stdout 只承载 MCP JSON-RPC；诊断、Lua 输出和警告全部走 stderr。客户端断开 stdin
 后进程退出；启动失败只写 stderr 并以非零码退出，不会向协议通道写 CLI JSON。
@@ -32,7 +37,7 @@ stdout 只承载 MCP JSON-RPC；诊断、Lua 输出和警告全部走 stderr。�
 | --- | --- | --- |
 | `get_status` | 读取加载/激活/故障状态和最近一次回执 | 否 |
 | `list_hardware` | 列出声明的硬件，不激活驱动 | 否 |
-| `list_action_scripts` | 列出可信脚本根内的 `.mt` 相对路径，并附带每个脚本首个连续 `#` 注释块（`descriptions`，路径→说明） | 否 |
+| `list_action_scripts` | 列出可信脚本根内的 `.mt` 相对路径，并附带每个脚本首个连续 `#` 注释块（`descriptions`，路径→说明）；`_` 开头的 `.mt` 是 Include/Merge 片段，不列出（仍可读、可按路径运行） | 否 |
 | `read_action_script` | 读取一个 `.mt` 原文，不执行 | 否 |
 | `query_sql` | `SHOW TABLES` / `SELECT *`，只读 | 否 |
 | `run_action_script` | 执行已有 `.mt`，需要 `--allow-execution` | 是 |
@@ -72,6 +77,9 @@ stdout 只承载 MCP JSON-RPC；诊断、Lua 输出和警告全部走 stderr。�
 
 `--allow-hardware` 是能力开关，不是安全认证。Lua 驱动是可信代码；Shell 驱动不是沙箱。
 
+`mcp` 也支持 `--source dnfs`、`--dnfs-config`、`--dnfs-robot` 与 `--refresh`：
+结构/驱动/脚本可从 dnfs 树笔记加载（配置见 [dnfs.toml.example](dnfs.toml.example)）。
+
 ### 客户端配置
 
 Claude Desktop（`claude_desktop_config.json`）或 Cursor（`.cursor/mcp.json`）：
@@ -83,10 +91,11 @@ Claude Desktop（`claude_desktop_config.json`）或 Cursor（`.cursor/mcp.json`�
       "command": "pymybot",
       "args": [
         "mcp",
-        "--robot", "/abs/path/robots/relay-test.sql",
+        "--robot", "/abs/path/robots/demo.sql",
+        "--module-path", "/abs/path/modules",
         "--scripts-dir", "/abs/path/scripts",
         "--allow-execution",
-        "--read-var", "relay0"
+        "--read-var", "demo0"
       ]
     }
   }
@@ -107,7 +116,8 @@ Source checkout 中可用 `python -m pymybot` 代替 `pymybot`，并用绝对路
 
 ```sh
 pymybot --no-gui agent \
-  --robot robots/relay-test.sql \
+  --robot robots/demo.sql \
+  --module-path modules \
   --scripts-dir scripts \
   --model deepseek:deepseek-chat \
   --mcp-config ./mcp.json \
@@ -132,14 +142,15 @@ pymybot --no-gui agent \
 
 - 只支持 `command` + `args`；出现 `url` 或 `headers` 会被拒绝（远程 MCP 不在当前威胁模型内）。
 - `${VAR}` / `${VAR:-default}` 从环境展开；未定义即报错。
-- 服务名 1–32 个字符（字母、数字、`-`、`_`），工具名会加上 `<server>_` 前缀。
+- 服务名 1–32 个字符：首字符必须是字母或数字，其余可为字母、数字、`-`、`_`；重名检查大小写不敏感。工具名会加上 `<server>_` 前缀。
 - `env` 与宿主环境合并后传给子进程；`cwd` 相对配置文件解析。
 - 配置在创建模型前加载；配置错误不会发出任何模型请求。
 
 ### 审批与回执
 
 外部工具默认逐次审批，控制台或 GUI 弹窗显示 `<server>_<tool>` 和完整参数；拒绝后
-本次调用不会执行。`--allow-mcp-tools` 可预批准本次会话，但仍需 `--mcp-config`。
+本次调用不会执行。`--allow-mcp-tools` 可预批准本次会话，但仍需 `--mcp-config` 或
+`--role`（角色自带 MCP 配置）。
 
 - 返回给模型的结果按 64 KiB / 单字符串 32 KiB / 单图 2 MiB 限界；
 - 传输或服务端异常返回 `state: "unknown"`，不自动重试；

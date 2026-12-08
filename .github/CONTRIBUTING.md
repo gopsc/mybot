@@ -37,8 +37,8 @@ frozen-build commands.
 
 ## Branches and commits
 
-- The default branch (`gui-mybot`; the owner may rename it to `main`) is the only
-  long-lived branch. Work on a short-lived topic branch.
+- The default branch (`main`) is the only long-lived branch. Work on a
+  short-lived topic branch.
 - Use Conventional Commits: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`,
   `ci:`, `chore:`. The scope is optional but encouraged, e.g.
   `fix(gui): ...`.

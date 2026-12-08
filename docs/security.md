@@ -26,10 +26,10 @@ flowchart LR
 
 | Boundary | Rule |
 | --- | --- |
-| Model → tools | Every action/read/capture is approval-gated unless the operator pre-authorised the session. File writes and shell have separate switches. |
+| Model → tools | Every action/read/capture is approval-gated unless the operator pre-authorised the session. File writes, shell and web (`--web`/`--allow-web`) have separate switches. dnfs write tools (`dnfs_add`/`dnfs_update`/`dnfs_delete`) and `create_skill` always require fresh per-call approval; no session switch pre-authorises them. |
 | Model → files | Workspace tools reject traversal, links, special files and non-UTF-8; reads/writes are bounded. Agent prompt roots (runtime and bundled) reject generic reads/writes; use the dedicated prompt tools. |
-| Model → shell | Agent shell is opt-in and requires usable bubblewrap with runtime/bundled prompt roots mounted read-only, including inside a writable workspace. If protection cannot be established, shell is refused; no unisolated fallback. Read-only mounts protect integrity, not confidentiality. |
-| Model → network | Non-loopback HTTP/TCP requires `--allow-hardware`; TCP accepts only IPv4/IPv6 literals and has no implicit reconnect or replay. HTTP redirects are refused; URL credentials/query/fragment are rejected. Agent web tools are separate and opt-in: HTTPS only, private/loopback/link-local targets refused, each hostname resolved once and the connection pinned to the vetted addresses (Host and TLS identity preserved, so DNS rebinding cannot redirect it), every redirect re-validated, text-only bodies bounded to 512 KiB, and SearXNG is the only search provider. |
+| Model → shell | Agent shell is opt-in and requires usable bubblewrap with runtime/bundled prompt roots mounted read-only, including inside a writable workspace. If protection cannot be established, shell is refused; no unisolated fallback. Read-only mounts protect integrity, not confidentiality. With `--dnfs-prompts` no local prompt root is registered, so this protection does not apply; see the dnfs-mode exceptions below. |
+| Model → network | Non-loopback HTTP/TCP requires `--allow-hardware`; TCP accepts only IPv4/IPv6 literals and has no implicit reconnect or replay. HTTP redirects are refused; URL credentials/query/fragment are rejected. Agent web tools are separate and opt-in: HTTPS only (a test-only `WebPolicy(allow_loopback=True)` permits loopback HTTP; the default agent policy refuses both), private/loopback/link-local targets refused, each hostname resolved once and the connection pinned to the vetted addresses (Host and TLS identity preserved, so DNS rebinding cannot redirect it), every redirect re-validated, text-only bodies bounded to 512 KiB with extracted text capped at 16 KiB, and SearXNG is the only search provider. |
 | MCP client → host | A stdio MCP server is operator-configured host code, not a sandbox. Every external tool call is approval-gated unless `--allow-mcp-tools`; results are bounded and failures are reported as unknown. |
 | MCP client → pymybot | `pymybot mcp` is read-only unless `--allow-execution`; `--allow-hardware`, `--read-var` and `--camera-var` stay separate gates. Resources never grant execution. |
 | Scripts → Python / Lua | Both are trusted in-process code. Python imports/direct native I/O are unrestricted; LuaJIT FFI is available when the `lupa` wheel includes LuaJIT (otherwise a standard-Lua fallback has no FFI). Neither is a security sandbox. |
@@ -60,23 +60,36 @@ Existing Daemon chunks remain Lua-only and reject Python-selected drivers.
 
 ## System prompt ownership
 
-Bundled defaults and their manifest are distributed as `prompts/` assets. Runtime
-copies live in `$MYBOT_HOME/prompts` (default `~/.mybot/prompts`); initialization
-copies missing defaults without overwriting operator edits. Composition is bounded
-to 128 KiB, including generated context and guidance.
+There are two prompt sources. The local `PromptLibrary` reads its defaults and
+manifest from a trusted bundle: the packaged `prompts/` asset location or a
+directory named by `PYMB_PROMPTS_BUNDLE`. The former bundled `prompts/` assets
+have migrated out of this repository; when the bundle is missing or fails its
+hash checks, initialization fails closed before any model request is sent.
+Runtime copies live in `$MYBOT_HOME/prompts` (default `~/.mybot/prompts`);
+initialization copies missing defaults without overwriting operator edits.
+Alternatively, `--dnfs-prompts NODE` loads the layers in memory from a dnfs
+tree node (`DnfsPromptLibrary`), with the relaxed boundaries listed below.
+Composition is bounded to 128 KiB in both modes, including generated context
+and guidance.
 
-- **0 / 100 (safety prefix/suffix):** immutable to the agent. Runtime bytes are
-  compared against trusted bundled hashes, not a runtime manifest supplied by the
-  model. A modified safety file fails closed; editing its runtime manifest cannot
-  authorize the change. Bundle validation also checks the trusted safety hashes.
+- **0 / 100 (safety prefix/suffix):** immutable to the agent. In local mode,
+  runtime bytes are compared against trusted bundled hashes, not a runtime
+  manifest supplied by the model. A modified safety file fails closed; editing
+  its runtime manifest cannot authorize the change. Bundle validation also
+  checks the trusted safety hashes. dnfs mode performs no such pinning (see
+  below).
 - **10 (core):** operator-editable only, never writable by a model tool.
 - **97 / 98 / 99 (SOUL / USER / STATS):** model-proposed changes use the dedicated
   `prompt:update_prompt` approval flow. Every call requires fresh approval,
   including its proposed diff; action, file, shell and MCP auto-approval never
   approve a prompt update. Denial, missing approval and cancellation do not write.
 - Prompt updates use a hash-based compare-and-swap check, so an intervening edit
-  requires a new proposal/approval. Backups retain prior bytes; audit events retain
-  before/after hashes without copying prompt text into ordinary tool receipts.
+  requires a new proposal/approval. In local mode, backups retain prior bytes;
+  audit events retain before/after hashes without copying prompt text into
+  ordinary tool receipts. In dnfs mode there is no local backup (`backup: null`);
+  changed layers are flushed back to the remote tree on clean exit, which
+  requires a logged-in owner (`[server].username` plus `MYBOT_DNFS_PASSWORD`).
+  A flush failure is reported per layer and never blocks teardown.
 - Automatic STATS updates are a separate **host-only** path: bounded, sanitized
   statistics, without tool arguments, prompt contents, credentials or secrets.
   Disable them with `--no-prompt-stats`, the GUI setting, or `agent.ask`
@@ -90,8 +103,9 @@ and otherwise refuses. Protect backups like the originals: they can contain
 private operator text. On POSIX, runtime directories/files use `0700`/`0600`.
 `doctor` validates the bundle without creating a runtime home.
 
-The agent's workspace tools reject both bundled and runtime prompt roots, and
-reject writes to their ancestors. A workspace cannot itself be a prompt directory.
+With a local prompt library, the agent's workspace tools reject both bundled and
+runtime prompt roots, and reject writes to their ancestors. A workspace cannot
+itself be a prompt directory.
 With prompt protection active, shell requires usable bubblewrap; `--sandbox off`
 or an unavailable backend refuses execution, even after shell approval. Protected
 roots are read-only after the workspace's writable mount, and linked prompt assets
@@ -99,12 +113,31 @@ are rejected. This is an integrity boundary: the shell's read-only host mount is
 not a promise that other host files or prompt text cannot be read. Standalone
 workspace APIs without protected roots retain the legacy non-OS-isolated fallback.
 
+**dnfs prompt mode (`--dnfs-prompts`) is a documented exception, not a defect:**
+
+- **No hash verification.** The remote tree is trusted as the operator's own
+  content; there is no bundled manifest, so layers 0/100 are not hash-pinned
+  and a modified remote safety layer is accepted. Review the remote prompt
+  node like any other operator-authored prompt source.
+- **No local prompt root.** The library's `home` is `None`, so the executor's
+  prompt-root protection is never registered: workspace tools do not reject
+  prompt directories and the shell sandbox does not mount prompt roots
+  read-only (prompt text lives in memory and on the remote site, not in a
+  local prompt directory). Without protected roots the shell retains the
+  legacy non-OS-isolated fallback described above.
+- **Editability is an in-memory flag.** 0/100 stay non-editable and 10 stays
+  operator-editable, but unknown numbered layer ids default to editable.
+  The agent can still only update 97/98/99 through the approval-gated flow,
+  and the compare-and-swap check still applies to the in-memory bytes.
+
 These checks are application boundaries, **not host-filesystem isolation**.
 Trusted in-process Python/Lua drivers (including direct imports, native I/O and
 LuaJIT FFI) and operator-configured external MCP servers remain host-account code.
 They are not OS-sandboxed and can bypass application file APIs. Review them and
-keep module/MCP configuration under operator control. Arbitrary remote replacement
-of safety policy remains unsupported; editable memory layers do not supersede it.
+keep module/MCP configuration under operator control. In local mode, arbitrary
+remote replacement of safety policy remains unsupported; editable memory layers
+do not supersede it. dnfs prompt mode instead trusts the operator's remote tree
+outright, as disclosed above.
 
 ## Credentials
 

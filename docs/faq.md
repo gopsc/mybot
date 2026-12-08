@@ -44,13 +44,22 @@ needs a provider key.
 
 ## Can the GUI change the system prompt?
 
-Only the parts that are meant to be edited. Layers 0 and 100 (the safety prefix
-and suffix) are pinned to hashes shipped with the build; change a byte and
+Only the parts that are meant to be edited. In local prompt mode, layers 0 and
+100 (the safety prefix and suffix) are pinned to hashes from the trusted
+defaults bundle; the `prompts/` assets once shipped with the build have
+migrated out of the repository, so the bundle now comes from the packaged
+assets or a directory named by `PYMB_PROMPTS_BUNDLE`. Change a byte and
 validation fails, which blocks sending until you restore them. Layer 10 (core)
 is operator-only and stays out of the GUI editor. 设置 → 提示词 can edit 97, 98
 and 99 (SOUL/USER/STATS). When the model proposes a change to one of those, it
 opens a dedicated `prompt:update_prompt` approval with the full diff; approved
 actions or file writes do not cover it.
+
+The GUI also supports dnfs prompt-node mode (设置 → “dnfs 提示词节点”,
+equivalent to `--dnfs-prompts`). That mode has **no hash pinning**: the remote
+tree is trusted as the operator's own content. 0/100 stay non-editable, edits
+take effect in memory immediately and flush back to the remote tree on clean
+exit; see the dnfs-mode exceptions in [security.md](security.md).
 
 ## Hardware is not detected
 
@@ -71,7 +80,8 @@ actions or file writes do not cover it.
 
 `proto='virt'` chooses a virtual model only when the driver declares one. A
 real structure without `proto='virt'` activates the physical device. Use the
-provided `*_virt.sql` examples for hardware-free work.
+`*_virt.sql` examples under `tests/fixtures/virt/` for hardware-free work (the
+bundled `robots/` examples have migrated to dnfs).
 
 ## A long conversation hits the model context limit
 
@@ -91,6 +101,10 @@ prunes oldest complete turns. If the current turn alone still exceeds the
 available input budget, the request stops with `AgentBudgetExceeded` before it
 reaches the provider. The estimator is provider-independent rather than an
 exact provider tokenizer, so keep a safety reserve appropriate for the model.
+With `--summarize-context`, overflow is compressed instead of dropped outright:
+the oldest turns, except the most recent `--summary-keep-recent-turns`
+(default 2), are summarized into at most `--summary-target-tokens` tokens
+(default 1024) before pruning; any summary failure falls back to plain pruning.
 
 ## Where are logs and session history?
 

@@ -57,7 +57,8 @@ semantics. Typical usage:
 ```sh
 pymybot roles create technician --description "Field technician"
 pymybot roles list
-pymybot agent --role technician --robot robots/relay-test.sql --task "列出硬件"
+# robots/mybot-arm.sql comes from: pymybot new mybot-arm
+pymybot agent --role technician --robot robots/mybot-arm.sql --task "列出硬件"
 pymybot roles clear-history technician --yes
 ```
 
@@ -100,17 +101,23 @@ host-generated, sanitized metadata without arguments or secrets; disable it with
 The composed prompt is bounded to 128 KiB; its short hash identifies the snapshot
 shown by the GUI, while layer listings retain full SHA-256 hashes.
 
-Source checkouts use top-level `prompts/`; wheels, PyInstaller and Nuitka carry
-`pymybot/assets/prompts/`, resolved through `paths.asset_path('prompts')`.
-`doctor` validates the packaged manifest and safety hashes without initializing
-or inspecting the real runtime home; an invalid bundle makes `healthy` false.
+The bundled `modules/`, `robots/`, `scripts/` and `prompts/` assets have moved to
+dnfs; source checkouts no longer carry those top-level directories. Packaged
+builds still resolve a bundle through `paths.asset_path('prompts')`
+(`pymybot/assets/prompts/` in wheels, PyInstaller and Nuitka). For a local
+bundle, point `PYMB_PROMPTS_BUNDLE` at a bundle directory (the test fixture
+`tests/fixtures/prompts` is one); `--dnfs-prompts NODE` loads the layers from a
+dnfs node instead. `doctor` validates the packaged manifest and safety hashes
+without initializing or inspecting the real runtime home; an invalid or missing
+bundle is reported as `assets.prompts.valid=false` and does not affect
+`healthy`, which only tracks the interpreter and required dependency checks.
 See [security.md](security.md#system-prompt-ownership) for the trust limits.
 
 ## Global options
 
 | Option | Meaning |
 | --- | --- |
-| `--module-path DIR` | Replace default module search path; repeatable. Must include a `modules` directory. |
+| `--module-path DIR` | Replace default module search path; repeatable. Each entry must be an existing directory; any directory name works, not just `modules`. |
 | `--camera-src-dir DIR` | Allow file-backed Camera sources inside this directory. |
 | `--timeout SECONDS` | Wall-clock budget for the command/action (where applicable). |
 | `--var NAME=VALUE` | Override a structure `Alias`/`Vars` row before activation, and bind a session alias for action scripts; repeatable. |
@@ -148,6 +155,10 @@ CREATE TABLE Qsont (name String, HTTP String, user String, pass String, device N
 INSERT INTO Qsont (name, HTTP, user, pass, device)
 VALUES ('qs', '$cloud', '$user', '$pass', '$(device)');
 ```
+
+The snippet is illustrative: save it as `robots/qsont.sql` in your own workspace
+with a matching action script and driver (the shipped demo robots now live on
+dnfs, loaded with `--source dnfs`).
 
 ```sh
 export QS_USER=iot_01 QS_PASS=pass123
@@ -233,18 +244,17 @@ The prompts node can also be set per robot in `dnfs.toml` with
 python -m pymybot new mybot-arm
 
 # Static validation, no hardware
-python -m pymybot check \
-  --robot robots/relay-test.sql \
-  --input scripts/relay-test.mt
+python -m pymybot check --module-path modules \
+  --robot robots/mybot-arm.sql --input scripts/mybot-arm.mt
 
-# Pure-software end-to-end run (Timer + Relay)
-python -m pymybot run \
-  --robot robots/relay-test.sql \
-  --input scripts/relay-test.mt \
+# Pure-software end-to-end run (the generated ping driver)
+python -m pymybot run --module-path modules \
+  --robot robots/mybot-arm.sql --input scripts/mybot-arm.mt \
   --timeout 10
 
 # Query the structure without activating it
-python -m pymybot query --robot robots/relay-test.sql --sql "SHOW TABLES;"
+python -m pymybot query --module-path modules \
+  --robot robots/mybot-arm.sql --sql "SHOW TABLES;"
 
 # Serve a long-lived session to an IDE
 python -m pymybot serve
@@ -261,7 +271,7 @@ grammars are documented in
 Success:
 
 ```json
-{"ok":true,"command":"run","outputs":[{"slept":1,"result":"OK"}]}
+{"ok":true,"command":"run","outputs":[{"result":"OK","ping":1.0}]}
 ```
 
 Failure:
@@ -281,12 +291,14 @@ separately; see [Session transcripts](#session-transcripts).
 ## `serve` protocol
 
 `pymybot serve` exchanges one JSON-RPC 2.0 object per line on stdin/stdout.
-Diagnostics go to stderr. A final non-JSON CLI result line may appear on stdout
-when the process exits; clients should ignore lines without `jsonrpc`.
+Diagnostics go to stderr. When the process exits, a final CLI result JSON line
+without a `jsonrpc` field appears on stdout (for example
+`{"ok":true,"command":"serve","stopped":false}`); clients should ignore lines
+without `jsonrpc`.
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `initialize` | — | `protocol`, `version`, `agent`, `status` |
+| `initialize` | — | `protocol`, `version`, `agent`, `mcp`, `status` |
 | `session.status` | — | `state`, `robot`, `busy`, ... |
 | `session.activate` | `robot`, optional `modulePaths`, `cameraSrcDir`, `allowHardware`, `vars`; with `source="dnfs"`, also `dnfsConfig`/`dnfsRobot`/`refresh` (`robot` is then a name) | session state |
 | `session.deactivate` | — | cancels work and cleans drivers |
@@ -296,6 +308,8 @@ when the process exits; clients should ignore lines without `jsonrpc`.
 | `run` | `input`, optional `vars`, `timeout` | `outputs` |
 | `apply-sql` | `sql` | session mutation |
 | `sample` | `name`, optional `count`, `intervalMs`, `timeout` | `sample` notifications |
+| `sim.subscribe` | optional `intervalMs` (16–1000, default 66) | starts or keeps a throttled `sim.state` notification stream; returns `ok`, `intervalMs` |
+| `sim.unsubscribe` | — | stops the `sim.state` stream; returns `ok` |
 | `agent.ask` | `task`, `robot`, `scriptsDir`, optional `role`, `vars`, `mcpConfig`, `allowMcpTools`, `historyTurns`, `maxHistoryBytes`, `maxContextTokens`, `contextReserveTokens`, `promptFile`, `autoStats` (boolean, default `true`), `contextBytes`, `intent`, `sandbox`, `enableWeb`, `allowWeb`, `searchEndpoint`, `workspaceDir`, `enableShell`, `allowShell`, `allowFileWrites`, agent options; with `source="dnfs"`, also `dnfsConfig`/`dnfsRobot`/`refresh` | multi-turn result with `intent` metadata and `agent.event` notifications |
 | `agent.reset` | optional `role`, `clearHistory` | closes the conversation and releases hardware; clears role history only when requested |
 | `roles.list` / `roles.show` | optional `name` for `show` | list or inspect role-owned resources |
@@ -343,6 +357,9 @@ Agent mode is documented in the README. The important flags are:
 | `--history-turns` | Complete turns retained across tasks (1–20, default 6). |
 | `--max-context-tokens` | Optional model context-window budget (1024–2 MiB tokens, disabled by default). Prunes old complete turns before every model request; must exceed output plus reserve tokens. |
 | `--context-reserve-tokens` | Safety reserve within the context window (0–65536, default 2048), in addition to the 4096-token output budget. |
+| `--summarize-context` | Summarize the oldest turns before pruning when over `--max-context-tokens` (which is required); provider-agnostic, falls back to plain pruning on failure. Default off. |
+| `--summary-target-tokens` | Max tokens for the generated summary (128–4096, default 1024). |
+| `--summary-keep-recent-turns` | Recent complete turns kept verbatim when summarizing (0–10, default 2). |
 | `--prompt-file FILE` | Additional operator-owned UTF-8 profile (max 8 KiB); does not replace runtime USER or the safety prefix/suffix. |
 | `--no-prompt-stats` | Disable automatic host-generated STATS updates (also accepted by `gui`; default false). |
 | `--context-bytes N` | Budget for the generated project inventory (workspace top level, structures, scripts, drivers, skills); 0 disables it (0–64 KiB, default 4096). |

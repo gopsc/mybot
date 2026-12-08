@@ -42,7 +42,8 @@ INSERT INTO CHT8305 (name, I2C, address) VALUES ('th-0', 'i2c-1', '0x40');
   优先，详见 `references/driver-lua.md`。
 - 每张表必须有 `name` 列；变量名（name 列的值）须匹配 `[A-Za-z_][A-Za-z0-9_-]*`
   （**允许连字符**，如 `timer-0`），且全局唯一。
-- `INSERT` 行序即声明序；引用必须**先声明后使用**（见第 4 节）。
+- `INSERT` 行序即声明序；controller/trigger 与 Daemon `sources` 必须**先声明后使用**，
+  `$` / `$(...)` 引用只查目标存在、不查顺序（见第 4、5 节）。
 
 ## 3. 继承：`-`
 
@@ -64,7 +65,7 @@ CREATE TABLE Ema (name String, alpha String, src String, field String);
 INSERT INTO Ema (name, alpha, src, field) VALUES ('eavg', '0.2', '$th0', 'v0');
 ```
 
-`$th0` 指向先前声明的变量（通常是 Daemon）。每次调用前框架读取目标：
+`$th0` 指向结构中的另一变量（通常是 Daemon，宜先于引用者声明，见第 5 节）。每次调用前框架读取目标：
 `@Vars` / `@Alias` 标量 → 按列名填入；表结果 → **整个结果表合并进**本变量的 `data`。
 
 **(2) `$(表达式)` 引用**——激活时求值为数字，填入所在列：
@@ -73,7 +74,8 @@ INSERT INTO Ema (name, alpha, src, field) VALUES ('eavg', '0.2', '$th0', 'v0');
 INSERT INTO Example (name, gain) VALUES ('ex', '$(base * 2 + 1)');
 ```
 
-表达式标识符必须能解析到 `@Vars` 数字（结构表或动作脚本的 `@Vars` 块）。
+表达式标识符必须能解析到 `@Vars` 数字或 `@Struct` 值（结构表或动作脚本的 `@Vars` 块；
+`hardware.py` 的 `resolve_number` 同样接受 `@Struct`）。
 
 **(3) controller / trigger 流向列**——列名匹配 `(controller|trigger)[0-9]*`
 （如 `controller`、`controller2`、`trigger`），值为目标变量名（不带 `$`）：
@@ -97,11 +99,16 @@ INSERT INTO Relay (name, controller, note) VALUES ('relay0', 'timer-0', 'hello-r
 | 表名对应的 `modules/<表名>.py` 或 `.lua` 必须存在 | `Driver module not found: CHT8305.py or CHT8305.lua` |
 | 模块路径不得绝对 / 含 `..` / 反斜杠 / 冒号 / 软链 | `Module path escapes root` |
 | Daemon 的 `chunk`、`driver`、`devices` 只能选中 Lua | `Lua daemon requires a Lua driver, not Python` |
-| 所有 `$` / `$(...)` 引用必须指向**先前**声明的变量 | `'x' references undefined variable 'y'` |
+| `$` / `$(...)` 引用只要求目标变量**存在**（不查声明顺序） | `'x' references undefined variable 'y'` |
 | 变量名全局唯一 | `Duplicate hardware variable name` |
 | 同一 UART 路径不得被两个变量独立打开（`proto='virt'` 除外） | `UART path '...' has multiple independent consumers` |
 | 驱动源码含 `SINGLE_CONSUMER` 标记行时，同 `(总线路径, 地址)` 只允许一个消费者 | `Single-consumer conflict` |
 | Daemon 的 `sources` 只能引用先前声明的 Daemon | `Daemon source '...' must name a previously declared daemon` |
+
+顺序只约束流向引用（controller/trigger 目标、Daemon `sources`）。`$(...)` 表达式无顺序
+限制——前向引用后置的 `Vars` 行，激活时照样求值成功；`$ref` 前向引用加载期不拒，但激活
+按声明序 build，引用者先 build 时目标尚未就绪，报 `'b' not built or already destroyed`，
+所以实践中 `$ref` 仍应把目标声明在前。
 
 `SINGLE_CONSUMER` 标记写在驱动文件顶层（行首 `SINGLE_CONSUMER`，可带注释），
 用于「一颗芯片只允许被一个变量驱动」的器件。
@@ -138,7 +145,9 @@ INSERT INTO Daemon (name, chunk, driver, proto, path, addr, interval, fields, si
           '/dev/i2c-1', '0x40', '50', 'T:f|H:f', '16');
 ```
 
-要求该驱动内嵌 `<驱动>_VIRT` 虚拟模型，否则**响亮报错**（绝不静默回落真机）。
+**Lua 驱动**要求内嵌 `<驱动>_VIRT` 虚拟模型，否则**响亮报错**（绝不静默回落真机）；
+Python 驱动走宿主内存虚拟总线（`pymybot/hal.py`），无需内嵌模型，见
+`references/driver-lua.md`。
 另有整总线级虚拟化：总线行的 `path` 直接写 `virt-<名字>`（如 `virt-bus0`），
 该总线 open 即虚拟总线。
 
@@ -212,8 +221,9 @@ $("exit\t3");         # → result="OK", code=3
   超时 1..60000 ms（逐次可用 `timeout` 参数覆盖 build 缺省）。
 - 超时/取消**尽力**击杀进程树（POSIX 进程组、Windows `taskkill /T`）；
   逃到新会话的子孙进程不保证被杀。
-- 无 virt 模型：`proto='virt'` 写在 Shell 行上会因找不到 `SHELL_VIRT`
-  响亮报错。范本：`robots/shell.sql` + `scripts/shell.mt`。
+- 无 virt 模型：Shell 内建驱动已是 Python（见 `references/driver-lua.md`），不走 Lua 的
+  内嵌 `*_VIRT` 模型机制；`SHELL_VIRT` 属 Lua virtbus 的遗留概念，对 Shell 不适用。
+  原范本资产 `robots/shell.sql` + `scripts/shell.mt` 已迁出仓库。
 
 ## 10. query 与 apply-sql
 

@@ -10,7 +10,7 @@ local version).
 
 ## Compatibility promises
 
-Within a minor line (`0.5.x`):
+Within a minor line (`0.6.x`):
 
 - CLI command names and JSON keys remain stable.
 - `robots/*.sql` and `scripts/*.mt` accepted by earlier 0.2.x/0.3.x/0.4.x

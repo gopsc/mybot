@@ -78,13 +78,12 @@ python -m venv .venv
 .venv/bin/python -m pymybot --version
 .venv/bin/python -m pymybot doctor
 
-# No hardware required:
-.venv/bin/python -m pymybot check \
-  --robot robots/relay-test.sql \
-  --input scripts/relay-test.mt
-.venv/bin/python -m pymybot run \
-  --robot robots/relay-test.sql \
-  --input scripts/relay-test.mt --timeout 10
+# No hardware required: generate a runnable skeleton, then check and run it
+.venv/bin/python -m pymybot new mybot-arm
+.venv/bin/python -m pymybot check --module-path modules \
+  --robot robots/mybot-arm.sql --input scripts/mybot-arm.mt
+.venv/bin/python -m pymybot run --module-path modules \
+  --robot robots/mybot-arm.sql --input scripts/mybot-arm.mt --timeout 10
 
 # GUI (PySide6 / Qt 6; optional for headless CLI use):
 .venv/bin/pip install -e ".[gui]"
@@ -97,10 +96,7 @@ python -m venv .venv
 export MYBOT_MODEL="deepseek:deepseek-chat"
 export DEEPSEEK_API_KEY="sk-..."
 .venv/bin/python -m pymybot --no-gui \
-  --robot robots/relay-test.sql --task "List the hardware"
-
-# Generate a runnable SQL/MT/driver skeleton:
-.venv/bin/python -m pymybot new mybot-arm
+  --robot robots/mybot-arm.sql --task "List the hardware"
 ```
 
 On Windows, use `.venv\Scripts\pip` and `.venv\Scripts\python`.
@@ -118,9 +114,14 @@ never read into the transcript). Disable with `--no-session-log`,
 
 ## Prompt layers
 
-The agent's instructions live in `prompts/`: six Markdown layers ordered by
-`manifest.json`. Layers 0 and 100 are the safety prefix and suffix, pinned to
-hashes baked into the build — change one byte and validation fails. 10 is the
+The agent's instructions are six Markdown layers ordered by `manifest.json`.
+The default bundle has moved to dnfs: packaged builds resolve it through
+`pymybot/assets/prompts/`, `PYMB_PROMPTS_BUNDLE` points at a local bundle
+directory (the test fixture `tests/fixtures/prompts` is one), and
+`--dnfs-prompts NODE` loads the layers from a dnfs node. With a local bundle,
+layers 0 and 100 are the safety prefix and suffix, pinned to hashes baked into
+the build — change one byte and validation fails; dnfs prompt mode performs no
+hash pinning (see [security.md](security.md)). 10 is the
 operator's core. 97, 98 and 99 are SOUL, USER and STATS, and those are the only
 layers the model may touch, each time through a dedicated `prompt:update_prompt`
 approval. Auto-approved actions or file writes do not cover it.
@@ -143,7 +144,8 @@ and the reason in the audit trail — not the prompt text.
 STATS is host-generated and sanitized — no arguments or secrets — and can be
 turned off with `--no-prompt-stats`, the GUI toggle, or `autoStats: false` on
 serve. `doctor` validates the bundled manifest and safety hashes without creating
-your runtime directory.
+your runtime directory; an invalid or missing bundle is reported as
+`assets.prompts.valid=false` and does not affect `healthy`.
 
 ## Design
 
@@ -173,15 +175,18 @@ permission, handle-ownership and cancellation checks as Lua. Python drivers are
 still trusted in-process code: imports and direct native I/O are unrestricted, and
 budgets and cancellation are cooperative. See [security.md](security.md).
 
-TCP also has a direct MT interface: [robots/tcp.sql](../robots/tcp.sql) declares only
-`name`, `host` and `port`; [scripts/tcp.mt](../scripts/tcp.mt) uses `connect`, `close`,
-`timeout`, `num_recv`, `send_hex`, `send_str`, `recv_hex` and `recv_str`. Activation
+TCP also has a direct MT interface: the structure declares only
+`name`, `host` and `port`; the action uses `connect`, `close`,
+`timeout`, `num_recv`, `send_hex`, `send_str`, `recv_hex` and `recv_str`. The TCP
+driver and its samples now ship on dnfs (`--source dnfs`); the operation table is
+in [driver-lua.md](../skills/pymybot-scripting/references/driver-lua.md). Activation
 does not connect. Start a local TCP echo server before running the example;
 text arguments use MT string expressions such as `$("hello")`.
 
 For a complete runnable example, the [Chinese usage guide](Introduce.md#写一个驱动)
-has a Python UART loopback driver, structure SQL and action script that run without
-a board. The driver contract is documented in
+walks through the `pymybot new` skeleton — structure SQL, a Python driver and an
+MT action — and runs it without a board; `demos/sim_spider` is a fuller
+pure-software demo. The driver contract is documented in
 [`skills/pymybot-scripting/references/driver-lua.md`](../skills/pymybot-scripting/references/driver-lua.md).
 
 ## Documentation
@@ -193,8 +198,8 @@ guides live in [`docs/`](README.md). Scripting references live in
 ## Contributing
 
 Read [`CONTRIBUTING.md`](../.github/CONTRIBUTING.md). Use issues for
-bugs/features, keep the default branch (`gui-mybot`, intended to become `main`)
-the only long-lived branch, and never commit credentials.
+bugs/features, keep the default branch (`main`) the only long-lived branch,
+and never commit credentials.
 
 ## License
 

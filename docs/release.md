@@ -39,8 +39,9 @@ the state of the repository.
 ## Reproducibility rules
 
 - The artifact must be built from the tagged commit, not a working tree.
-- The workflow checks out the tag with `fetch-depth: 0` and records the commit
-  SHA in the release notes.
+- The workflow checks out the tag with `fetch-depth: 0`; GitHub auto-generates
+  the release notes (with a change-comparison link), and a `SHA256SUMS` file
+  with SHA-256 checksums is published alongside the artifacts.
 - No shared credentials, local config, editor state or `dist/` output may enter
   the artifact.
 - The Windows zip is built from `tools/mybot.spec`; the same spec is used for
