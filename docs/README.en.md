@@ -101,6 +101,13 @@ export DEEPSEEK_API_KEY="sk-..."
 
 On Windows, use `.venv\Scripts\pip` and `.venv\Scripts\python`.
 
+To install every optional group at once (gui, test, camera, web, mcp, agent,
+linux, package) instead of picking them one by one:
+
+```sh
+.venv/bin/pip install -e ".[all]"
+```
+
 `abort` and the GUI **急停** button are best-effort software stops: they call an
 optional driver `safe()` hook before releasing hardware. They are not a hardware
 emergency stop.

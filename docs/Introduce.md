@@ -52,6 +52,12 @@ python -m venv .venv
 
 Windows 使用 `.venv\Scripts\pip` 和 `.venv\Scripts\python`。
 
+不想分组装、怕漏掉某部分的话，一条命令装齐全部可选依赖（GUI、测试、摄像头、web、MCP、Agent、Linux 硬件、打包）：
+
+```sh
+.venv/bin/pip install -e ".[all]"
+```
+
 ### 1. 不接硬件，先跑通全链路
 
 示例资产已迁到 dnfs，本地先用 `new` 生成一个纯软件骨架，再检查、运行：

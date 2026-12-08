@@ -20,6 +20,8 @@ python -m venv .venv
 .venv/bin/pip install -e ".[test]"
 # agent, MCP and GUI:
 .venv/bin/pip install -e ".[agent,mcp,test]"
+# everything at once (gui, test, camera, web, mcp, agent, linux, package):
+.venv/bin/pip install -e ".[all]"
 ```
 
 Use the platform paths under Windows (`.venv\Scripts\pip`).
