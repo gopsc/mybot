@@ -29,7 +29,7 @@ lint:
 	$(PY) -m ruff check pymybot tests tools build_support.py
 
 check:
-	$(PY) -m pymybot check --robot robots/relay-test.sql --input scripts/relay-test.mt
+	$(PY) -m pymybot check --robot demos/sim_spider/spider_sim.sql --module-path demos/sim_spider/modules --input demos/sim_spider/scripts/wave.mt
 
 wheel:
 	$(PY) -I tools/ci_smoke.py wheel

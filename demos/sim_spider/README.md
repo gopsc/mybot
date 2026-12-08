@@ -53,7 +53,7 @@ python -m pymybot run --robot demos/sim_spider/spider_sim.sql \
   --input demos/sim_spider/scripts/head.mt --var H=30 --var V=-15
 ```
 
-不注入时 `H`/`V` 默认为 0（回到中位）。约定与真实机器人的 `PTU_2/head-mv.mt` 一致。
+不注入时 `H`/`V` 默认为 0（回到中位）。
 
 ## 仿真相机
 
