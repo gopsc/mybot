@@ -241,8 +241,13 @@ def create_model(config):
     adapter = DeepSeekProvider(openai_client=client) if provider == "deepseek" else OpenAIProvider(openai_client=client)
     # Instructions and per-run robot context are separate system messages; chat templates such as
     # llama-server's often raise "System message must be at the beginning" unless they are merged.
-    return OpenAIChatModel(name, provider=adapter,
-                           profile={"openai_chat_supports_multiple_system_messages": False}), client
+    profile = {"openai_chat_supports_multiple_system_messages": False}
+    if custom_url:
+        # A relay's model name is just a label: pydantic-ai's name-based profiles (e.g. gpt-6.2
+        # always-on reasoning rejecting tools over Chat Completions) describe OpenAI's own API,
+        # not whatever the endpoint actually serves.
+        profile["openai_chat_function_tools_require_reasoning_off"] = False
+    return OpenAIChatModel(name, provider=adapter, profile=profile), client
 
 
 def request_endpoint(client):

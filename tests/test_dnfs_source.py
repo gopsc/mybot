@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -193,6 +196,54 @@ def test_refresh_forces_redownload(dnfs_server, tmp_path):
     refreshed, _ = make_source(dnfs_server, tmp_path, refresh=True)
     refreshed.prepare("demo")
     assert api.content_calls > before
+
+
+def test_concurrent_prepare_uses_private_staging(dnfs_server, tmp_path):
+    # GUI hardware refresh and the serve agent prepare the same robot from two
+    # processes; each call must stage in its own directory, not a shared name.
+    a, _ = make_source(dnfs_server, tmp_path, refresh=True)
+    b, _ = make_source(dnfs_server, tmp_path, refresh=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        layouts = list(pool.map(lambda s: s.prepare("demo"), (a, b)))
+    for layout in layouts:
+        assert layout.structure.read_text(encoding="utf-8") == STRUCTURE_SQL
+    cache = a._robot_cache_dir("demo")
+    assert not list(cache.parent.glob("demo.*.tmp"))
+
+
+def test_install_retries_transient_permission_error(dnfs_server, tmp_path, monkeypatch):
+    # Windows delete-pending names raise WinError 5 on replace; retry instead of failing.
+    source, _ = make_source(dnfs_server, tmp_path)
+    real_replace = os.replace
+    calls = []
+
+    def flaky(src, dst):
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(5, "Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr("pymybot.source.os.replace", flaky)
+    layout = source.prepare("demo")
+    assert layout.structure.is_file()
+    assert len(calls) >= 2
+
+
+def test_stale_staging_dirs_are_swept(dnfs_server, tmp_path):
+    source, _ = make_source(dnfs_server, tmp_path)
+    cache = source._robot_cache_dir("demo")
+    cache.parent.mkdir(parents=True)
+    legacy = cache.with_name("demo.tmp")
+    stale = cache.with_name("demo.999.deadbeef.tmp")
+    fresh = cache.with_name("demo.1234.cafef00d.tmp")
+    for d in (legacy, stale, fresh):
+        d.mkdir()
+    old = time.time() - 2 * 86400
+    os.utime(legacy, (old, old))
+    os.utime(stale, (old, old))
+    source.prepare("demo")
+    assert not legacy.exists() and not stale.exists()
+    assert fresh.is_dir()
 
 
 def test_offline_fallback_uses_cache(dnfs_server, tmp_path):

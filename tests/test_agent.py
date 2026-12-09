@@ -1245,6 +1245,16 @@ def test_failure_endpoint_is_the_request_url(monkeypatch, provider, url):
     assert agent_module.request_endpoint(object()) is None
 
 
+def test_custom_endpoint_overrides_name_based_tool_rejection(monkeypatch):
+    # pydantic-ai's gpt-6.2-* profile rejects tools over Chat Completions client-side
+    # (always-on reasoning); a relay's model name is a label, not OpenAI's own API.
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-fake-key")
+    model, _ = create_model(AgentConfig(model="openai-chat:gpt-6.2-sol",
+                                        base_url="http://127.0.0.1:8080/v1"))
+    assert model.profile["openai_chat_function_tools_require_reasoning_off"] is False
+    assert model.profile["openai_chat_supports_multiple_system_messages"] is False
+
+
 def test_cli_agent_writes_transcript(monkeypatch, capsys, tmp_path):
     from pymybot import cli
 

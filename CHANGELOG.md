@@ -6,6 +6,27 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The GUI's 上下文摘要压缩 settings never took effect: `serve`'s `agent.ask`
+  parameter whitelist omitted `summarizeContext`, `summaryTargetTokens` and
+  `summaryKeepRecentTurns`, so every GUI conversation ran with summarization
+  off. Over-budget history was then pruned turn by turn (and the pruned list
+  saved back to role history) instead of being compressed, silently losing the
+  goals, constraints and action receipts the summary exists to preserve. The
+  three parameters are now forwarded, validated and part of the conversation
+  identity, so changing them reopens the agent like other settings.
+- dnfs robots failed to prepare when the GUI hardware refresh and the `serve`
+  agent asked for the same robot at once: both staged into one fixed `.tmp`
+  directory and one process could delete the other's in-progress build
+  (Windows `WinError 5` on the delete-pending name). Each prepare now stages in
+  a per-process unique directory, retries the cache replacement briefly, and
+  sweeps staging directories older than a day.
+- A custom `--base-url` endpoint no longer inherits pydantic-ai's name-based
+  Chat Completions profile: a relay serving a `gpt-6.2-*` label had tools
+  rejected client-side because the profile described OpenAI's own API. On a
+  custom endpoint the model name is now treated as a label.
+
 ### Changed
 
 - Agent script inventories (`list_action_scripts` and the project context) now

@@ -29,7 +29,9 @@ import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import shutil
+import time
 import tomllib
 import warnings
 
@@ -249,7 +251,11 @@ class DnfsSource:
             raise SourceError(f"robot {robot!r} is not in dnfs config; known: {known}")
         cache = self._robot_cache_dir(robot)
         marker = cache / ".fingerprint"
-        build = cache.with_name(cache.name + ".tmp")
+        # The GUI hardware refresh and the serve agent can prepare the same robot
+        # from two processes at once; a shared staging name lets one rmtree the
+        # other's in-progress build (WinError 5 on the delete-pending name).
+        build = cache.with_name(f"{cache.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        self._sweep_stale_builds(cache)
         try:
             self._ensure_login()
             root_id = self._resolve_root(spec)
@@ -261,9 +267,7 @@ class DnfsSource:
                 except SourceError:
                     pass  # incomplete cache: fall through and re-download
             self._download(root_id, spec, build)
-            if cache.exists():
-                shutil.rmtree(cache)
-            os.replace(build, cache)
+            self._install(build, cache)
             marker.write_text(fingerprint, encoding="utf-8")
         except QsontNotesError as exc:
             shutil.rmtree(build, ignore_errors=True)
@@ -316,6 +320,36 @@ class DnfsSource:
         return None
 
     # -- cache helpers ----------------------------------------------------
+    @staticmethod
+    def _install(build: Path, cache: Path) -> None:
+        # Windows keeps a deleted name in delete-pending while other processes
+        # (AV, indexer, a concurrent prepare) hold handles; replacing onto it
+        # then raises WinError 5. Retry briefly instead of failing the download.
+        for attempt in range(10):
+            try:
+                if cache.exists():
+                    shutil.rmtree(cache)
+                os.replace(build, cache)
+                return
+            except (PermissionError, FileExistsError, FileNotFoundError):
+                if attempt == 9:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
+
+    @staticmethod
+    def _sweep_stale_builds(cache: Path) -> None:
+        # Unique staging names mean a killed run leaks its build dir; drop
+        # siblings older than a day (a live download never takes that long).
+        cutoff = time.time() - 86400
+        candidates = [cache.with_name(cache.name + ".tmp")]  # legacy fixed name
+        candidates += cache.parent.glob(cache.name + ".*.tmp")
+        for stale in candidates:
+            try:
+                if stale.is_dir() and stale.stat().st_mtime < cutoff:
+                    shutil.rmtree(stale, ignore_errors=True)
+            except OSError:
+                pass
+
     def _robot_cache_dir(self, robot: str) -> Path:
         domain = self.config.base_url.split("://", 1)[-1].split("/", 1)[0]
         safe_domain = "".join(ch if ch.isalnum() or ch in ".-" else "_" for ch in domain)
@@ -342,7 +376,6 @@ class DnfsSource:
 
     # -- download ---------------------------------------------------------
     def _download(self, root_id: int, spec: RobotSpec, build: Path) -> None:
-        shutil.rmtree(build, ignore_errors=True)
         robots_dir = build / "robots"
         modules_dir = build / "modules"
         scripts_dir = build / "scripts"

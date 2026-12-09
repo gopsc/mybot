@@ -1074,6 +1074,69 @@ def test_agent_tool_approval_round_trip(workspace, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_agent_ask_forwards_context_summary_settings(workspace, monkeypatch):
+    """The GUI's 模型与预算 summary settings must reach AgentConfig.
+
+    serve derives the conversation identity from an explicit whitelist; when the
+    three summary fields were missing, AgentConfig kept summarize off, so
+    over-budget history was pruned turn by turn instead of being summarized.
+    """
+    captured = {}
+
+    class FakeSession:
+        def __init__(self):
+            self.executor = SimpleNamespace(cancel=lambda: None)
+            self.events = []
+
+        async def ask(self, task):
+            return {"output": "ok"}
+
+        async def close(self):
+            pass
+
+    class FakeClient:
+        async def close(self):
+            pass
+
+    async def open_agent(key):
+        captured.update(key)
+        return {"session": FakeSession(), "client": FakeClient()}
+
+    async def scenario():
+        out = Out()
+        server = serve.Server(out, threading.Event())
+        monkeypatch.setattr(server, "open_agent", open_agent)
+        lines = asyncio.Queue()
+        task = asyncio.create_task(server.serve(lines))
+
+        def put(message):
+            lines.put_nowait(json.dumps({"jsonrpc": "2.0", **message}))
+
+        async def reply(ident):
+            while True:
+                message = await asyncio.to_thread(out.lines.get, True, 20)
+                if message.get("id") == ident:
+                    return message
+
+        params = {"task": "hi", "robot": str(workspace / "robot.sql"), "scriptsDir": str(workspace),
+                  "maxContextTokens": 32768, "summarizeContext": True,
+                  "summaryTargetTokens": 2048, "summaryKeepRecentTurns": 3}
+        put({"id": 1, "method": "agent.ask", "params": params})
+        assert (await reply(1))["result"]["output"] == "ok"
+
+        # Out-of-range values are rejected while parsing, before any owner is claimed.
+        put({"id": 2, "method": "agent.ask", "params": {**params, "summaryTargetTokens": 99}})
+        assert (await reply(2))["error"]["code"] == serve.INVALID_PARAMS
+
+        lines.put_nowait(None)
+        await task
+
+    asyncio.run(scenario())
+    assert captured["summarizeContext"] is True
+    assert captured["summaryTargetTokens"] == 2048
+    assert captured["summaryKeepRecentTurns"] == 3
+
+
 def test_open_agent_wires_workspace_shell_and_file_write_grants(monkeypatch, tmp_path):
     pytest.importorskip("pydantic_ai")
     import io
@@ -1112,6 +1175,7 @@ def test_open_agent_wires_workspace_shell_and_file_write_grants(monkeypatch, tmp
         "cameraVars": [], "allowActions": False, "allowHardware": False, "vars": {},
         "timeout": 10, "maxRequests": 1, "maxToolCalls": 1, "historyTurns": 6,
         "maxHistoryBytes": 65536, "maxContextTokens": 32768, "contextReserveTokens": 1024,
+        "summarizeContext": True, "summaryTargetTokens": 2048, "summaryKeepRecentTurns": 3,
         "mcpConfig": "", "allowMcpTools": False,
         "workspaceDir": str(tmp_path), "enableShell": True, "allowShell": True,
         "allowFileWrites": True,
@@ -1123,8 +1187,14 @@ def test_open_agent_wires_workspace_shell_and_file_write_grants(monkeypatch, tmp
     assert calls["config"].history_bytes == 65536
     assert calls["config"].max_context_tokens == 32768
     assert calls["config"].context_reserve_tokens == 1024
+    assert calls["config"].context_summarize is True
+    assert calls["config"].summary_target_tokens == 2048
+    assert calls["config"].summary_keep_recent_turns == 3
     assert calls["session"]["workspace"] is True
     assert calls["session"]["enable_shell"] is True
 
     with pytest.raises(agent_module.AgentConfigurationError):
         asyncio.run(server.open_agent({**key, "workspaceDir": "", "enableShell": True}))
+    # Summarizing needs the context cap it compresses against.
+    with pytest.raises(agent_module.AgentConfigurationError):
+        asyncio.run(server.open_agent({**key, "maxContextTokens": None}))
