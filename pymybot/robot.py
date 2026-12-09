@@ -308,7 +308,9 @@ class Robot:
                 if any(var.kind == "daemon" and not var._done.is_set() for var in self.registry.values()):
                     raise DriverError("Cannot reactivate while a daemon worker is still exiting")
                 from .hal import HALManager
-                self.hal = HALManager(camera_src_root=self.camera_src_root)
+                # Reactivation must keep the injected world; dropping it would
+                # route sim:// buses to a fresh default rig and silently swallow writes.
+                self.hal = HALManager(camera_src_root=self.camera_src_root, sim=self.sim)
             self.registry = Registry()
             self._metas = {}
             self.state = "Active"

@@ -1207,3 +1207,53 @@ $(cfg.value);
         outputs = robot.run(f'@{directive}\npath;\npart.mt;\n@\n', base_dir=tmp_path)
         assert [v["value"] for v in outputs] == ["text # ; @ with spaces", 7]
         assert robot.registry.get("cfg") is None
+
+
+def test_reactivation_keeps_the_injected_simulation_rig(tmp_path):
+    """A deactivate/reactivate cycle must not swap the operator's sim world.
+
+    Agent mode reuses one Robot across `deactivate`; a new HALManager without
+    `sim=` silently falls back to `default_rig()`, whose 0x40 device is a
+    read-only PoseSensor that ignores writes, so actions report OK while the
+    shared world (and the GUI view) never moves.
+    """
+    from pymybot.sim import ServoBank, SimRig, SimWorld
+
+    (tmp_path / "SimProbe.py").write_text('''
+class Driver:
+    def __init__(self, context):
+        self.context = context
+        self.handle = None
+
+    def build(self, data):
+        self.handle = self.context.call("i2c_open", "sim://probe")
+        return {"result": "OK"}
+
+    def call(self, data):
+        value = int(data["value"])
+        self.context.call("i2c_transfer", self.handle, 0x40,
+                          [0, value >> 8, value & 0xFF], 0)
+        return {"result": "OK"}
+
+    def destroy(self, data):
+        if self.handle is not None:
+            self.context.call("close_handle", self.handle)
+            self.handle = None
+        return {"result": "OK"}
+''', encoding="utf-8")
+    world = SimWorld()
+    rig = SimRig(world)
+    rig.attach("i2c", 0x40, ServoBank(world))
+    sql = "CREATE TABLE SimProbe(name String); INSERT INTO SimProbe(name) VALUES('arm');"
+    robot = Robot(sql, module_paths=[tmp_path], sim=rig)
+    robot.active()
+    try:
+        robot.run("@Action\narm.value;\n900;\n@", base_dir=str(tmp_path), timeout=10)
+        assert world.targets[0] == pytest.approx(90.0)
+        robot.deactivate()
+        robot.active()
+        assert robot.hal.sim is rig
+        robot.run("@Action\narm.value;\n450;\n@", base_dir=str(tmp_path), timeout=10)
+        assert world.targets[0] == pytest.approx(45.0)
+    finally:
+        robot.deactivate()
