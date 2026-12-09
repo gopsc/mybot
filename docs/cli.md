@@ -34,6 +34,7 @@ python -m pymybot doctor
 | `pymybot dnfs list [--dnfs-config FILE]` | List robots defined in a `dnfs.toml` mapping | No |
 | `pymybot dnfs init [--path FILE] [--force]` | Write an annotated `dnfs.toml` template | No |
 | `pymybot dnfs groups [--pid N] [--base-url URL]` | List remote child nodes (read-only) to author the mapping | No |
+| `pymybot config show/init/set/export/import` | Read, edit or export the shared `~/.mybot/config.toml` | No |
 | `pymybot doctor` | Environment/dependency/asset diagnostics, including prompt manifest and safety hashes | No |
 | `pymybot sessions [--prune ...]` | List or prune `~/.mybot/sessions` transcripts | No |
 | `pymybot prompts list` | List runtime prompt layers, hashes and modification status | No |
@@ -129,6 +130,11 @@ See [security.md](security.md#system-prompt-ownership) for the trust limits.
 | `--refresh` | Force re-download of the dnfs cache instead of reusing a matching fingerprint. |
 | `--no-gui` | Keep the terminal interface. |
 | `--no-agent` | Bypass the model; with `--robot` and `--input`, run directly. |
+| `--config FILE` | Operator configuration file (default `$MYBOT_HOME/config.toml`); also settable with `MYBOT_CONFIG`. |
+
+`--robot` and `--input` may be omitted when the config file supplies them; an
+explicit flag always wins. `MYBOT_HOME` and `MYBOT_CONFIG` stay in the
+environment because they locate the file.
 
 `BOT4CJ_MODULE_PATH` is the environment-variable equivalent of repeated
 `--module-path` (use the platform path separator).
@@ -172,6 +178,90 @@ showing them rather than injected values. Agent mode passes the same bindings
 into activation and into every `run_action_script` call; operator bindings win
 over model-supplied `vars`. In the GUI, enter them under **设置 → 变量覆盖**;
 they stay in memory for this launch and are never written to `settings.json`.
+
+## Operator configuration
+
+Every entry point (CLI, GUI, `serve`, `mcp`) reads one operator-owned file,
+`$MYBOT_HOME/config.toml` (default `~/.mybot/config.toml`; override with
+`--config FILE` or `MYBOT_CONFIG`). It removes the need to repeat flags or
+re-export variables on a new machine.
+
+Precedence is always: **CLI flag > environment variable > this file > built-in
+default**. `MYBOT_HOME` and `MYBOT_CONFIG` themselves must stay in the
+environment because they locate the file; every other `MYBOT_*` variable keeps
+working as an override. See [`config.toml.example`](config.toml.example) for the
+annotated schema.
+
+```toml
+[agent]
+model = "deepseek:deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"   # the variable name, not the secret
+
+[paths]
+workspace = "~/mybot-work"
+module_path = ["~/mybot-work/modules"]
+scripts_dir = "~/mybot-work/scripts"
+
+[defaults]
+robot = "spider"          # selects [robots.spider]; also the dnfs robot name
+source = "filesystem"
+timeout = 180
+
+[robots.spider]
+robot = "~/mybot-work/robots/spider.sql"
+input = "~/mybot-work/scripts/walk.mt"
+read_var = ["battery"]
+vars = { mode = "demo" }   # same effect as --var mode=demo
+
+[devices]
+uart_arm = "/dev/ttyUSB0"  # referenced from structure SQL as $uart_arm
+i2c_bus = "/dev/i2c-1"
+```
+
+Relative paths resolve against `paths.workspace` when it is set, otherwise
+against the directory holding `config.toml`; `~` expands. Under
+`[robots.<name>]`, `robot` is the structure path for `--source filesystem` and
+the robot name for `--source dnfs`; `[defaults].robot` names the preset and is
+used as the robot name when no preset matches.
+
+A config `module_path` replaces the module search path unless `--module-path` is
+given (same rule as the flag), and `paths.*` fill the corresponding options for
+every command that has them. A preset's `read_var`/`camera_var` merge with
+repeated flags; `vars` behave like `--var` and lose to an explicit binding.
+
+Device bindings become session aliases (`Alias`/`Vars` rows, `$name` in SQL), so
+a port that moves between machines can be overridden without editing the file or
+the SQL:
+
+```sh
+MYBOT_DEVICE_UART_ARM=/dev/ttyUSB2 pymybot run
+```
+
+### Secrets
+
+The file normally stores `api_key_env`; the value stays in the environment,
+which always wins over a literal `api_key = "..."`. The literal form is an
+explicit opt-in for single-user machines: `config init`/`config set` create the
+file `0600`, `config show` prints `***`, `config export` strips it, and `doctor`
+warns when the file is readable by other users. Approval grants and
+action-variable values are still never stored.
+
+### Managing the file
+
+```sh
+pymybot config init                          # annotated template, 0600
+pymybot config show                          # merged file, secrets redacted, warnings
+pymybot config set agent.model openai:gpt-4o
+pymybot config set devices.uart_arm /dev/ttyUSB2
+pymybot config set agent.model --unset
+pymybot config export --path portable.toml   # API key stripped; home paths become ~ (refuses an existing file unless --force)
+pymybot config import portable.toml          # merge another file into this one
+```
+
+Comments and unknown keys survive edits. A write that would not load is rolled
+back and reported as a usage error; unknown keys are warnings, not silent drops.
+`doctor` reports the path, sections, warnings and whether a plaintext key is
+present.
 
 ## dnfs content source
 

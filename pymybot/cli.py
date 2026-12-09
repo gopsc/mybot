@@ -17,6 +17,7 @@ import threading
 import time
 
 from . import __version__
+from . import config as userconfig
 from .errors import AgentInterrupted, ScriptError
 from .hardware import Budget, ensure_ok, safe_ident
 from .include import expand_includes
@@ -84,14 +85,16 @@ def variable_env(value):
 
 
 def session_bindings(args):
-    """Merge --var/--var-env once, before any robot is constructed."""
-    bindings = {}
+    """Merge config bindings, --var/--var-env once, before any robot is constructed."""
+    bindings = dict(getattr(args, "config_bindings", None) or {})
+    explicit = set()
     for name, value in getattr(args, "var", None) or []:
-        if name in bindings:
+        if name in explicit:
             raise UsageError("--var/--var-env names must be distinct")
+        explicit.add(name)
         bindings[name] = value
     for name, env_name in getattr(args, "var_env", None) or []:
-        if name in bindings:
+        if name in explicit:
             raise UsageError("--var/--var-env names must be distinct")
         if env_name not in os.environ:
             raise UsageError(f"--var-env {name}: environment variable {env_name} is not set")
@@ -116,6 +119,9 @@ def parser():
                    help="command-line interface instead of the GUI (the GUI is the default)")
     p.add_argument("--no-agent", action="store_true",
                    help="bypass models; with --robot use --input to run a script (implies --no-gui)")
+    p.add_argument("--config", metavar="FILE",
+                   help="operator config.toml (default $MYBOT_HOME/config.toml or MYBOT_CONFIG);"
+                        " accepted before or after the command, and shared by every entry point")
     commands = p.add_subparsers(dest="command", required=True)
     descriptions = {
         "check": "Statically validate structure SQL, modules/references and optional action Includes",
@@ -137,9 +143,34 @@ def parser():
         "new": "Create a runnable robot SQL/MT/driver skeleton in the current directory",
         "assets": "List and read bundled robots/modules/scripts asset files",
         "dnfs": "List or scaffold dnfs.toml robot mappings and inspect the remote tree",
+        "config": "Show, edit or export the shared operator configuration file",
     }
+    p.subparsers = {}
     for name, description in descriptions.items():
         command = commands.add_parser(name, help=description, description=description, allow_abbrev=False)
+        p.subparsers[name] = command
+        if name == "config":
+            command.add_argument("--no-agent", action="store_true",
+                                 help="accepted for CLI consistency; config never uses a model")
+            actions = command.add_subparsers(dest="config_action", required=True)
+            actions.add_parser("show", help="print the merged configuration with secrets redacted",
+                               allow_abbrev=False)
+            scaffold = actions.add_parser("init", help="write an annotated config.toml template",
+                                          allow_abbrev=False)
+            scaffold.add_argument("--path", metavar="FILE", help="target path (default: ~/.mybot/config.toml)")
+            scaffold.add_argument("--force", action="store_true", help="overwrite an existing file")
+            setter = actions.add_parser("set", help="set or remove one dotted key", allow_abbrev=False)
+            setter.add_argument("key", help="dotted key, for example agent.model or devices.uart_arm")
+            setter.add_argument("value", nargs="?", help="TOML scalar; omit with --unset")
+            setter.add_argument("--unset", action="store_true", help="remove the key instead of setting it")
+            exporter = actions.add_parser("export", help="write a portable copy without secrets",
+                                          allow_abbrev=False)
+            exporter.add_argument("--path", required=True, metavar="FILE")
+            exporter.add_argument("--force", action="store_true", help="overwrite an existing file")
+            importer = actions.add_parser("import", help="merge another config file into this one",
+                                          allow_abbrev=False)
+            importer.add_argument("file", metavar="FILE")
+            continue
         if name == "roles":
             command.add_argument("--no-agent", action="store_true",
                                  help="accepted for CLI consistency; role management never uses a model")
@@ -264,8 +295,8 @@ def parser():
                                  help="per-task wall-clock budget (default: 180)")
             continue
         if name == "mcp":
-            command.add_argument("--robot", required=True, metavar="FILE",
-                                 help="structure SQL file (at most 8 MiB)")
+            command.add_argument("--robot", metavar="FILE",
+                                 help="structure SQL file (at most 8 MiB); defaults to the config file")
             command.add_argument("--module-path", action="append", metavar="DIR",
                                  help="trusted Lua module root; repeatable")
             command.add_argument("--camera-src-dir", metavar="DIR", help="explicit local camera image root")
@@ -322,8 +353,9 @@ def parser():
             continue
         if name in {"serve", "doctor"}:
             continue
-        command.add_argument("--robot", required=True, metavar="FILE", help="structure SQL file (at most 8 MiB);"
-                             " with --source dnfs this is the robot name from dnfs.toml")
+        command.add_argument("--robot", metavar="FILE", help="structure SQL file (at most 8 MiB);"
+                             " with --source dnfs this is the robot name from dnfs.toml."
+                             " Defaults to the config file")
         command.add_argument("--module-path", action="append", metavar="DIR", help="trusted Lua module root; repeatable")
         command.add_argument("--camera-src-dir", metavar="DIR", help="explicit local camera image root")
         command.add_argument("--source", choices=("filesystem", "dnfs"), default="filesystem",
@@ -335,7 +367,8 @@ def parser():
         command.add_argument("--refresh", action="store_true",
                              help="force re-download of the dnfs cache instead of reusing a matching fingerprint")
         if name in {"check", "run", "agent"}:
-            command.add_argument("--input", required=name == "run", metavar="MT", help="direct action script (agent entry requires --no-agent)")
+            command.add_argument("--input", metavar="MT", help="direct action script (agent entry requires --no-agent);"
+                                 " defaults to the config file for run")
         if name in {"query", "apply-sql"}:
             command.add_argument("--sql", required=True, metavar="TEXT", help="SQL text (at most 8 MiB)")
         if name in {"run", "sample", "apply-sql", "agent"}:
@@ -427,14 +460,124 @@ def parser():
     return p
 
 
+ROBOT_COMMANDS = {"check", "hardware", "query", "run", "sample", "apply-sql", "agent", "mcp"}
+BINDING_COMMANDS = ROBOT_COMMANDS | {"scripts"}
+
+
+def _extract_config_option(arguments):
+    """Pull ``--config FILE`` from anywhere in argv; it applies to every command."""
+    value = None
+    kept = []
+    index = 0
+    while index < len(arguments):
+        token = arguments[index]
+        if token == "--config":
+            if index + 1 >= len(arguments):
+                raise UsageError("--config requires a FILE argument")
+            value = arguments[index + 1]
+            index += 2
+            continue
+        if token.startswith("--config="):
+            value = token.split("=", 1)[1]
+            index += 1
+            continue
+        kept.append(token)
+        index += 1
+    return kept, value
+
+
+def _requests_dnfs(arguments):
+    for index, token in enumerate(arguments):
+        if token == "--source" and index + 1 < len(arguments):
+            return arguments[index + 1] == "dnfs"
+        if token.startswith("--source="):
+            return token.split("=", 1)[1] == "dnfs"
+    return False
+
+
+def _seed_defaults(settings, command, preset, dnfs, with_input, agent_options=True):
+    """Config values become argparse defaults, so explicit flags still win."""
+    seed = {}
+    defaults = settings.section("defaults")
+    name = defaults.get("robot", "")
+    # A role owns its skills and MCP configuration; seeding those too would trip
+    # the "--role cannot be combined" validation.
+    role = preset.get("role") or defaults.get("role")
+    if command in ROBOT_COMMANDS:
+        robot = preset.get("robot") or name
+        if robot:
+            seed["robot"] = robot if dnfs else settings.resolve_or_keep(robot)
+        if with_input and preset.get("input"):
+            seed["input"] = preset["input"] if dnfs else settings.resolve_or_keep(preset["input"])
+        if defaults.get("source"):
+            seed["source"] = defaults["source"]
+        for key in ("dnfs_robot",):
+            if preset.get(key) or defaults.get(key):
+                seed[key] = preset.get(key) or defaults[key]
+        if preset.get("timeout") is not None:
+            seed["timeout"] = preset["timeout"]
+    if command in {"agent", "mcp"} and agent_options:
+        for key in ("read_var", "camera_var"):
+            value = preset.get(key) or defaults.get(key)
+            if value:
+                seed[key] = list(value)
+    paths = settings.section("paths")
+    for dest, key in (("module_path", "module_path"), ("scripts_dir", "scripts_dir"),
+                      ("skills_dir", "skills_dir"), ("camera_src_dir", "camera_src_dir")):
+        if dest == "skills_dir" and role:
+            continue
+        value = preset.get(key) if preset.get(key) is not None else paths.get(key)
+        if not value:
+            continue
+        seed[dest] = ([settings.resolve(item) for item in value]
+                      if dest == "module_path" else settings.resolve(value))
+    if command in {"agent", "mcp"} and not role:
+        value = preset.get("mcp_config") or paths.get("mcp_config")
+        if value:
+            seed["mcp_config"] = settings.resolve(value)
+    dnfs_config = preset.get("dnfs_config") or defaults.get("dnfs_config")
+    if dnfs_config and command in ROBOT_COMMANDS | {"dnfs"}:
+        seed["dnfs_config"] = settings.resolve(dnfs_config)
+    if command != "agent" or not agent_options:
+        return seed
+    if role:
+        seed["role"] = role
+    agent = settings.section("agent")
+    fallbacks = userconfig.agent_fallbacks(settings)
+    for dest, value in (("model", fallbacks["model"]), ("base_url", fallbacks["base_url"]),
+                        ("api_key_env", fallbacks["api_key_env"])):
+        if value:
+            seed[dest] = value
+    if "timeout" in agent:
+        seed["timeout"] = agent["timeout"]
+    for dest in ("max_requests", "max_tool_calls", "history_turns", "max_history_bytes",
+                 "max_context_tokens", "context_reserve_tokens", "summarize_context",
+                 "summary_target_tokens", "summary_keep_recent_turns", "prompt_file",
+                 "context_bytes", "intent", "sandbox", "web", "search_endpoint",
+                 "enable_dnfs", "debug_tool_errors"):
+        if dest in agent:
+            seed[dest] = agent[dest]
+    for dest in ("workspace_dir",):
+        if agent.get(dest):
+            seed[dest] = settings.resolve(agent[dest])
+    if agent.get("enable_shell"):
+        seed["enable_shell"] = True
+    if not agent.get("auto_stats", True):
+        seed["no_prompt_stats"] = True
+    if not agent.get("session_log", True):
+        seed["no_session_log"] = True
+    return seed
+
+
 def parse_args(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
+    arguments, config_path = _extract_config_option(arguments)
     if arguments in (["--version"], ["-V"]):
         print(f"pymybot {__version__}")
         raise SystemExit(0)
     commands = {"check", "hardware", "scripts", "query", "run", "sample", "apply-sql",
                  "agent", "gui", "serve", "mcp", "doctor", "sessions", "prompts", "roles", "new",
-                 "discover", "assets", "dnfs"}
+                 "discover", "assets", "dnfs", "config"}
     # --no-gui is a top-level switch: the GUI is the default entry, so drop it
     # before choosing a command, and let a subcommand keep its own semantics.
     no_gui = "--no-gui" in arguments
@@ -453,7 +596,42 @@ def parse_args(argv=None):
         arguments[:2] = [arguments[1], "--no-agent"]
     if not arguments or arguments[0] not in commands | {"--help", "-h"}:
         arguments.insert(0, "agent" if no_gui else "gui")
-    args = parser().parse_args(arguments)
+    command = arguments[0]
+    if command == "config":
+        # `config init` must be able to repair a file that does not parse yet.
+        settings = userconfig.Settings(
+            Path(config_path).expanduser() if config_path else userconfig.default_path())
+    else:
+        try:
+            settings = userconfig.load(config_path)
+        except userconfig.ConfigError as exc:
+            raise UsageError(str(exc)) from None
+    defaults = settings.section("defaults")
+    preset = settings.preset(defaults.get("robot", "")) if command in ROBOT_COMMANDS else {}
+    build = parser()
+    seed = _seed_defaults(settings, command, preset, _requests_dnfs(arguments),
+                          with_input=command in {"run", "check"} or "--no-agent" in arguments,
+                          agent_options="--no-agent" not in arguments)
+    # --module-path replaces the search path, so a config default must not be
+    # appended to; apply it after parsing only when the flag is absent.
+    module_path = seed.pop("module_path", None)
+    if command in build.subparsers:
+        build.subparsers[command].set_defaults(**seed)
+    args = build.parse_args(arguments)
+    if module_path and not getattr(args, "module_path", None):
+        args.module_path = module_path
+    args.config_path = str(settings.path)
+    try:
+        args.config_bindings = settings.bindings(preset) if command in BINDING_COMMANDS else {}
+    except userconfig.ConfigError as exc:
+        raise UsageError(str(exc)) from None
+    args.api_key = (userconfig.agent_fallbacks(settings)["api_key"]
+                    if command == "agent" and not getattr(args, "no_agent", False) else None)
+    if command in ROBOT_COMMANDS and not getattr(args, "robot", None):
+        raise UsageError(f"--robot is required; pass it or set [defaults] robot / [robots.<name>] robot in "
+                         f"{settings.path}")
+    if command == "run" and not getattr(args, "input", None):
+        raise UsageError(f"--input is required for run; pass it or set robots.<name>.input in {settings.path}")
     # --robot/--input default to the bundled asset roots: an absolute path or a
     # path that already exists relative to CWD wins, otherwise a bare or relative
     # name resolves under the bundled robots/scripts root. With --source dnfs the
@@ -577,6 +755,44 @@ def assets_command(args):
             "bytes": len(content.encode("utf-8")), "content": content}
 
 
+def agent_report(settings):
+    """Model/key-variable state without a request and without the key value."""
+    if settings is None:
+        return {"model": None, "base_url": None, "api_key_env": None, "api_key_present": False}
+    fallbacks = userconfig.agent_fallbacks(settings)
+    env_name = fallbacks["api_key_env"]
+    present = bool(fallbacks["api_key"]) or bool(env_name and os.environ.get(env_name, "").strip())
+    return {"model": fallbacks["model"] or None, "base_url": fallbacks["base_url"],
+            "api_key_env": env_name, "api_key_present": present,
+            "api_key_in_file": settings.has_secret()}
+
+
+def device_report(settings):
+    """Read-only existence/permission checks for configured device bindings."""
+    if settings is None:
+        return {"configured": 0, "items": []}
+    try:
+        devices = settings.devices(settings.preset(settings.get("defaults.robot", "")))
+    except userconfig.ConfigError as exc:
+        return {"configured": 0, "items": [], "error": str(exc)}
+    items = []
+    for name, path in sorted(devices.items()):
+        entry = {"name": name, "path": path}
+        if path.startswith("/"):
+            target = Path(path)
+            entry["exists"] = target.exists()
+            if entry["exists"] and sys.platform != "win32":
+                entry["writable"] = os.access(target, os.W_OK)
+                if not entry["writable"]:
+                    group = ("dialout" if "/tty" in path else
+                             "i2c" if path.startswith("/dev/i2c") else
+                             "spi" if path.startswith("/dev/spidev") else "")
+                    entry["hint"] = (f"add the user to the {group} group, or fix udev permissions"
+                                     if group else "the device exists but is not writable")
+        items.append(entry)
+    return {"configured": len(items), "items": items}
+
+
 def doctor():
     """Report the interpreter, dependencies and assets without hardware I/O."""
     required = [
@@ -660,6 +876,17 @@ def doctor():
     except Exception as exc:
         assets["prompts"].update(valid=False, error={"type": type(exc).__name__, "message": str(exc)})
     python_ok = sys.version_info >= (3, 11)
+    settings = None
+    try:
+        settings = userconfig.load()
+        config_report = {"path": str(settings.path), "exists": settings.exists,
+                         "sections": sorted(settings.data),
+                         "api_key_env": settings.get("agent.api_key_env") or None,
+                         "api_key_in_file": settings.has_secret(),
+                         "warnings": settings.warnings}
+    except userconfig.ConfigError as exc:
+        config_report = {"path": str(userconfig.default_path()), "exists": True,
+                         "error": str(exc), "warnings": []}
     # Bundled assets/prompts may be migrated to dnfs and absent from the checkout;
     # the health verdict tracks interpreter/dependency checks, not demo assets.
     healthy = python_ok and all(
@@ -674,6 +901,9 @@ def doctor():
         "platform": platform.platform(),
         "healthy": healthy,
         "python_supported": python_ok,
+        "config": config_report,
+        "agent": agent_report(settings),
+        "devices": device_report(settings),
         "assets": assets,
         "module_paths": module_path_list,
         "checks": checks,
@@ -850,6 +1080,65 @@ def dnfs_command(args):
     return {"base_url": client.base_url, "pid": args.pid, "children": children}
 
 
+def config_command(args):
+    """Operator-owned config.toml; no robot or model is touched."""
+    action = args.config_action
+    path = (Path(args.config_path).expanduser() if getattr(args, "config_path", None)
+            else userconfig.default_path())
+    if action == "show":
+        try:
+            settings = userconfig.load(path)
+        except userconfig.ConfigError as exc:
+            raise UsageError(str(exc)) from None
+        fallbacks = userconfig.agent_fallbacks(settings)
+        return {"path": str(settings.path), "exists": settings.exists,
+                "sections": userconfig.redacted(settings), "warnings": settings.warnings,
+                "effective": {"model": fallbacks["model"], "base_url": fallbacks["base_url"],
+                              "api_key_env": fallbacks["api_key_env"],
+                              "api_key": "***" if fallbacks["api_key"] else None}}
+    if action == "init":
+        target = Path(args.path).expanduser() if getattr(args, "path", None) else path
+        if target.exists() and not args.force:
+            raise UsageError(f"{target} already exists; use --force to overwrite")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(userconfig.template(), encoding="utf-8")
+        userconfig.restrict(target)
+        return {"written": str(target)}
+    if action == "set":
+        if args.unset == (args.value is not None):
+            raise UsageError("config set needs a VALUE, or --unset without one")
+        changes = {args.key: None if args.unset else userconfig.parse_value(args.value)}
+        try:
+            userconfig.set_values(path, changes)
+        except userconfig.ConfigError as exc:
+            raise UsageError(str(exc)) from None
+        return {"path": str(path), "key": args.key, "unset": bool(args.unset)}
+    if action == "export":
+        try:
+            settings = userconfig.load(path)
+        except userconfig.ConfigError as exc:
+            raise UsageError(str(exc)) from None
+        target = Path(args.path).expanduser()
+        if target.resolve() == Path(path).expanduser().resolve():
+            raise UsageError("config export refuses to overwrite the live configuration; choose another path")
+        if target.exists() and not args.force:
+            raise UsageError(f"{target} already exists; use --force to overwrite")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(userconfig.canonical(settings), encoding="utf-8")
+        userconfig.restrict(target)
+        return {"path": str(target), "secrets": False}
+    source = Path(args.file).expanduser()
+    if not source.is_file():
+        raise UsageError(f"config import: {source} is not an existing file")
+    try:
+        settings = userconfig.load(source)
+        changes = userconfig.flatten(settings.data)
+        userconfig.set_values(path, changes)
+    except userconfig.ConfigError as exc:
+        raise UsageError(str(exc)) from None
+    return {"path": str(source), "target": str(path), "keys": len(changes)}
+
+
 def execute(args, stop):
     if args.command == "new":
         from .scaffold import create_robot
@@ -858,6 +1147,8 @@ def execute(args, stop):
         return assets_command(args)
     if args.command == "dnfs":
         return dnfs_command(args)
+    if args.command == "config":
+        return config_command(args)
     if args.command == "discover":
         from .discover import DiscoveryError, discover, parse_buses
         try:
@@ -905,7 +1196,9 @@ def execute(args, stop):
             ) from None
     if args.command == "serve":
         from .serve import run_server
-        return run_server(stop, enable_agent=not args.no_agent, enable_session_log=not args.no_session_log)
+        return run_server(stop, enable_agent=not args.no_agent,
+                          enable_session_log=not args.no_session_log,
+                          config_path=getattr(args, "config_path", None) or None)
     if args.command == "mcp":
         try:
             from .mcp_server import run_server

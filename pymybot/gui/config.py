@@ -12,8 +12,54 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .. import config as userconfig
+
 APP_DIR = "pymybot-gui"
 MAX_TEXT = 4096
+
+# GuiConfig field -> dotted config.toml key. Runtime grants and variable values
+# (task, allow_*, vars) are deliberately absent: they never outlive the process.
+_TO_CONFIG = {
+    "workspace": "paths.workspace",
+    "python": "paths.python",
+    "scripts_dir": "paths.scripts_dir",
+    "skills_dir": "paths.skills_dir",
+    "camera_src_dir": "paths.camera_src_dir",
+    "module_paths": "paths.module_path",
+    "mcp_config": "paths.mcp_config",
+    "robot": "defaults.robot",
+    "source": "defaults.source",
+    "dnfs_config": "defaults.dnfs_config",
+    "dnfs_robot": "defaults.dnfs_robot",
+    "role": "defaults.role",
+    "read_vars": "defaults.read_var",
+    "camera_vars": "defaults.camera_var",
+    "model": "agent.model",
+    "base_url": "agent.base_url",
+    "api_key_env": "agent.api_key_env",
+    "timeout": "agent.timeout",
+    "max_requests": "agent.max_requests",
+    "max_tool_calls": "agent.max_tool_calls",
+    "history_turns": "agent.history_turns",
+    "max_history_bytes": "agent.max_history_bytes",
+    "max_context_tokens": "agent.max_context_tokens",
+    "context_reserve_tokens": "agent.context_reserve_tokens",
+    "context_summarize": "agent.summarize_context",
+    "summary_target_tokens": "agent.summary_target_tokens",
+    "summary_keep_recent_turns": "agent.summary_keep_recent_turns",
+    "prompt_file": "agent.prompt_file",
+    "auto_stats": "agent.auto_stats",
+    "context_bytes": "agent.context_bytes",
+    "intent_mode": "agent.intent",
+    "sandbox_mode": "agent.sandbox",
+    "enable_web": "agent.web",
+    "search_endpoint": "agent.search_endpoint",
+    "enable_dnfs": "agent.enable_dnfs",
+    "dnfs_prompts": "agent.dnfs_prompts",
+    "session_log": "agent.session_log",
+    "enable_file_tools": "agent.enable_file_tools",
+    "enable_shell": "agent.enable_shell",
+}
 
 
 def config_home():
@@ -179,6 +225,19 @@ class GuiConfig:
 
     def store(self, path):
         path = Path(path)
+        if path.suffix.lower() == ".toml":
+            if path.is_file():
+                try:
+                    userconfig.load(path)
+                except userconfig.ConfigError:
+                    # Never overwrite hand-written content we could not parse.
+                    path.replace(path.with_name(path.name + ".bak"))
+            changes = {}
+            for name, dotted in _TO_CONFIG.items():
+                value = getattr(self, name)
+                changes[dotted] = None if value is None or value == "" or value == [] else value
+            userconfig.set_values(path, changes)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         data = asdict(self.sanitized())
         # A one-shot prompt hint, per-launch approvals and variable values are not
@@ -190,6 +249,33 @@ class GuiConfig:
 
     @classmethod
     def load(cls, path):
+        path = Path(path)
+        if path.suffix.lower() == ".toml":
+            return cls._load_toml(path)
+        return cls._load_json(path)
+
+    @classmethod
+    def _load_toml(cls, path):
+        try:
+            settings = userconfig.load(path)
+        except userconfig.ConfigError:
+            return cls()
+        if not settings.exists and path.expanduser() == userconfig.default_path():
+            legacy = config_home() / "settings.json"
+            if legacy.is_file():
+                return cls._load_json(legacy)
+        values = {}
+        for name, dotted in _TO_CONFIG.items():
+            value = settings.get(dotted)
+            if value is not None:
+                values[name] = value
+        try:
+            return cls(**values).sanitized()
+        except TypeError:
+            return cls()
+
+    @classmethod
+    def _load_json(cls, path):
         try:
             raw = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError):

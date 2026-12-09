@@ -6,6 +6,25 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- One operator-owned configuration file, `$MYBOT_HOME/config.toml`, shared by
+  the CLI, GUI, `serve` and `mcp`, so moving to a new machine no longer means
+  repeating flags or re-exporting variables per entry point. It holds the model,
+  endpoint, key *variable name*, workspace/module/script paths, per-robot
+  presets (`[robots.<name>]`) and per-machine device bindings (`[devices]`,
+  overridable with `MYBOT_DEVICE_<NAME>`). Resolution is always CLI flag >
+  environment variable > file > built-in default.
+- `pymybot config init/show/set/export/import`: annotated template, redacted
+  view with warnings, in-place edits that keep comments, a portable export with
+  secrets stripped and home paths shortened, and a merge import. Writes that
+  would not load are rolled back.
+- `--config FILE` and `MYBOT_CONFIG` select another file; `--robot`/`--input`
+  may now come from the file, and `doctor` reports its path, warnings and
+  plaintext-key status.
+- `AgentConfig.api_key` as an explicit opt-in: the environment still wins, the
+  file is created `0600`, `config show` redacts it and `config export` strips it.
+
 ### Fixed
 
 - The GUI's 上下文摘要压缩 settings never took effect: `serve`'s `agent.ask`

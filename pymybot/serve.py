@@ -135,11 +135,12 @@ def _resolve_dnfs(params, robot, module_paths):
 
 
 class Server:
-    def __init__(self, out, stop, *, enable_agent=True, enable_session_log=True):
+    def __init__(self, out, stop, *, enable_agent=True, enable_session_log=True, config_path=None):
         self.out = out
         self.stop = stop
         self.enable_agent = enable_agent
         self.enable_session_log = enable_session_log
+        self.config_path = config_path
         self._write_lock = threading.Lock()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="serve-robot")
         self.robot = None
@@ -738,6 +739,11 @@ class Server:
         from .agent_skills import SkillsLibrary, default_skills_root
         from .session_log import create_session_log
         from .roles import load_role
+        from .config import ConfigError, agent_fallbacks, load as load_config
+        try:
+            fallbacks = agent_fallbacks(load_config(self.config_path))
+        except ConfigError as exc:
+            raise AgentConfigurationError(f"Configuration error: {exc}; no model request was sent") from None
         try:
             role = load_role(key["role"]) if key.get("role") else None
         except (OSError, SecurityError) as exc:
@@ -751,9 +757,10 @@ class Server:
             raise AgentConfigurationError("allowShell requires enableShell; no model request was sent")
         if key["allowFileWrites"] and workspace is None:
             raise AgentConfigurationError("File writes require a workspace; no model request was sent")
-        config = AgentConfig(model=key["model"] or os.environ.get("MYBOT_MODEL", ""),
-                             base_url=key["baseUrl"] or os.environ.get("MYBOT_BASE_URL"),
-                             api_key_env=key["apiKeyEnv"], timeout=key["timeout"],
+        config = AgentConfig(model=key["model"] or fallbacks["model"],
+                             base_url=key["baseUrl"] or fallbacks["base_url"],
+                             api_key_env=key["apiKeyEnv"] or fallbacks["api_key_env"],
+                             api_key=fallbacks["api_key"], timeout=key["timeout"],
                              request_limit=key["maxRequests"], tool_calls_limit=key["maxToolCalls"],
                              history_turns=key["historyTurns"], history_bytes=key["maxHistoryBytes"],
                              max_context_tokens=key.get("maxContextTokens"),
@@ -959,10 +966,11 @@ def _reader(fd, queue, loop):
             pass
 
 
-async def _main(out, stop, enable_agent, enable_session_log):
+async def _main(out, stop, enable_agent, enable_session_log, config_path=None):
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue()
-    server = Server(out, stop, enable_agent=enable_agent, enable_session_log=enable_session_log)
+    server = Server(out, stop, enable_agent=enable_agent, enable_session_log=enable_session_log,
+                    config_path=config_path)
     threading.Thread(target=_reader, args=(sys.stdin.fileno(), queue, loop), name="serve-stdin", daemon=True).start()
 
     async def watch_stop():
@@ -978,7 +986,7 @@ async def _main(out, stop, enable_agent, enable_session_log):
     return {"stopped": stop.is_set()}
 
 
-def run_server(stop, *, enable_agent=True, enable_session_log=True):
+def run_server(stop, *, enable_agent=True, enable_session_log=True, config_path=None):
     """Serve on the original stdout; fd 1 points at stderr until return."""
     sys.stdout.flush()
     sys.__stdout__.flush()
@@ -986,7 +994,7 @@ def run_server(stop, *, enable_agent=True, enable_session_log=True):
     os.dup2(2, 1)
     out = open(os.dup(protocol_fd), "w", encoding="utf-8", newline="\n")
     try:
-        return asyncio.run(_main(out, stop, enable_agent, enable_session_log))
+        return asyncio.run(_main(out, stop, enable_agent, enable_session_log, config_path))
     finally:
         out.close()
         os.dup2(protocol_fd, 1)

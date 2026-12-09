@@ -98,6 +98,7 @@ class AgentConfig:
     model: str = ""
     base_url: str | None = None
     api_key_env: str | None = None
+    api_key: str | None = None
     timeout: float = 180
     request_limit: int = 20
     tool_calls_limit: int = 40
@@ -164,6 +165,10 @@ class AgentConfig:
         if self.dnfs_prompts is not None and (not isinstance(self.dnfs_prompts, str)
                                               or not self.dnfs_prompts.strip()):
             raise AgentConfigurationError("dnfs_prompts must be a non-empty node path/id or None")
+        if self.api_key is not None:
+            if (not isinstance(self.api_key, str) or not self.api_key.strip()
+                    or len(self.api_key) > 8192 or "\0" in self.api_key):
+                raise AgentConfigurationError("api_key must be non-empty text without NUL")
         mode = str(self.intent_mode or "auto").strip().lower()
         if mode not in MODES:
             raise AgentConfigurationError(f"intent_mode must be one of {', '.join(MODES)}")
@@ -209,8 +214,14 @@ def create_model(config):
     if not key_env.isidentifier():
         raise AgentConfigurationError("--api-key-env must name an environment variable")
     key = os.environ.get(key_env, "")
+    # The environment wins so a key can be rotated without editing the file;
+    # a literal api_key in config.toml is the single-user fallback.
+    if not key.strip() and config.api_key:
+        key = config.api_key
     if not key.strip():
-        raise AgentConfigurationError(f"Missing API key environment variable: {key_env}")
+        raise AgentConfigurationError(
+            f"Missing API key environment variable: {key_env} "
+            "(export it, or set [agent] api_key in config.toml)")
     # SDKs append "/path" to the base, so extra trailing slashes become "//" that servers may not route.
     custom_url = config.base_url.rstrip("/") if config.base_url else None
     # Never let redirects forward prompts or credentials beyond the validated endpoint.
@@ -1467,7 +1478,9 @@ async def run_cli_agent(args, stop):
                       else getattr(args, "mcp_config", None) if role is None else None)
         config = AgentConfig(model=args.model or os.environ.get("MYBOT_MODEL", ""),
                              base_url=args.base_url or os.environ.get("MYBOT_BASE_URL"),
-                             api_key_env=args.api_key_env, timeout=args.timeout,
+                             api_key_env=args.api_key_env,
+                             api_key=getattr(args, "api_key", None),
+                             timeout=args.timeout,
                              request_limit=args.max_requests, tool_calls_limit=args.max_tool_calls,
                              history_turns=getattr(args, "history_turns", 6),
                              history_bytes=args.max_history_bytes,

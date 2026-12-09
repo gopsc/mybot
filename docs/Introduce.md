@@ -52,6 +52,8 @@ python -m venv .venv
 
 Windows 使用 `.venv\Scripts\pip` 和 `.venv\Scripts\python`。
 
+换一台机器只需要配一次：`pymybot config init` 在 `~/.mybot/config.toml` 生成带注释的模板，模型、端点、工作区、模块/脚本路径、每个机器人的默认机器人和设备绑定都写在这里，CLI、GUI、`serve`、MCP 四个入口共用。密钥仍然只放环境变量，文件里写变量名（`api_key_env`）；设备路径可以用 `MYBOT_DEVICE_<NAME>` 按机器覆盖。详见 [CLI 的操作员配置](cli.md#operator-configuration)。
+
 不想分组装、怕漏掉某部分的话，一条命令装齐全部可选依赖（GUI、测试、摄像头、web、MCP、Agent、Linux 硬件、打包）：
 
 ```sh

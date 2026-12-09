@@ -61,6 +61,27 @@ tree is trusted as the operator's own content. 0/100 stay non-editable, edits
 take effect in memory immediately and flush back to the remote tree on clean
 exit; see the dnfs-mode exceptions in [security.md](security.md).
 
+## I moved the project to a new computer; what do I configure?
+
+Start with `pymybot config init` and put everything machine-independent in
+`~/.mybot/config.toml`: model/endpoint, `api_key_env` (the variable name, never
+the key), workspace and module/script roots, a preset per robot, and `[devices]`
+bindings for the ports. The CLI, GUI, `serve` and `mcp` read that one file, so
+you no longer repeat flags or re-export variables per entry point.
+
+Keep the secrets in the environment and override only what differs on the new
+host:
+
+```sh
+export DEEPSEEK_API_KEY=sk-...
+MYBOT_DEVICE_UART_ARM=/dev/ttyUSB2 pymybot run
+```
+
+`pymybot doctor` reports the config path, warnings and whether a plaintext key
+is present; `pymybot discover` prints paste-ready structure rows for the new
+machine. `pymybot config export --path portable.toml` writes a copy without the API key
+and with home paths shortened to `~`.
+
 ## Hardware is not detected
 
 - UART: check the port name (`COMn`, `/dev/tty*`) and permissions.

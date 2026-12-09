@@ -192,15 +192,28 @@ asks for each tool call unless the matching auto-approval is on.
 
 ## Settings file
 
+The GUI reads and writes the same operator configuration file as the CLI,
+`serve` and `mcp`:
+
 | OS | Location |
 | --- | --- |
-| Windows | `%APPDATA%\pymybot-gui\settings.json` |
-| macOS | `~/Library/Application Support/pymybot-gui/settings.json` |
-| Linux | `$XDG_CONFIG_HOME/pymybot-gui/settings.json` or `~/.config/pymybot-gui/settings.json` |
+| All | `$MYBOT_HOME/config.toml` (default `~/.mybot/config.toml`) |
+| Override | `MYBOT_CONFIG` or `pymybot gui --config FILE` |
+
+Model, endpoint, key-variable name, workspace, module/script roots, per-robot
+presets, device bindings and every budget live in that one file (see
+[cli.md](cli.md#operator-configuration) for the schema and precedence). The GUI
+edits its own keys in place, so comments and `[robots.*]`/`[devices]` sections
+written by hand survive a settings save.
+
+A pre-0.6.1 `settings.json` under `%APPDATA%\pymybot-gui`,
+`~/Library/Application Support/pymybot-gui` or `~/.config/pymybot-gui` is read
+once when `config.toml` does not exist yet and rewritten into `config.toml` on
+the next save.
 
 Only preferences are stored. API keys, variable override values, approval
-decisions and hardware permissions are never written. A failed write is reported in the log and status
-bar instead of failing silently.
+decisions and hardware permissions are never written by the GUI. A failed write
+is reported in the log and status bar instead of failing silently.
 
 ## Architecture
 

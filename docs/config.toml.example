@@ -1,0 +1,82 @@
+# Example config.toml -- one operator-owned configuration for every entry point.
+#
+# The CLI, GUI, `serve` and `mcp` all read this file, so a new machine needs one
+# setup instead of repeated flags and re-exported variables.
+#
+# Default location: ~/.mybot/config.toml   ($MYBOT_HOME/config.toml)
+#   override path with:  --config FILE   or env MYBOT_CONFIG
+#
+# Precedence, highest first:
+#   CLI flag  >  environment variable  >  this file  >  built-in default
+#
+# MYBOT_HOME and MYBOT_CONFIG cannot live here: they locate this file. Every
+# other MYBOT_* variable keeps working as an override, e.g. MYBOT_MODEL.
+#
+# Relative paths resolve against [paths].workspace when it is set, otherwise
+# against the directory holding this file; ~ expands to the home directory.
+#
+# Secrets: store the NAME of the API-key variable (api_key_env) and export the
+# value. `api_key` is an explicit opt-in for single-user machines -- the file is
+# created 0600, `pymybot config show` prints ***, `pymybot config export`
+# strips it, and `doctor` warns when the file is readable by other users.
+# Approval grants (--allow-hardware, ...) and action-variable values are never
+# stored here.
+
+# --- Model and agent budgets -------------------------------------------------
+[agent]
+model       = "deepseek:deepseek-chat"
+# base_url  = ""                     # HTTPS, or HTTP only for loopback endpoints
+api_key_env = "DEEPSEEK_API_KEY"     # the variable name, never the key itself
+# api_key   = "sk-..."               # optional plaintext fallback; prefer the env
+timeout     = 180                    # per-task budget, seconds
+max_requests    = 20
+max_tool_calls  = 40
+history_turns   = 6
+intent      = "auto"                 # auto | off | chat | inspect | control | author | diagnose
+sandbox     = "auto"                 # auto | off | bwrap
+# web       = false                  # needs pymybot[web]
+# search_endpoint = "https://searx.example"   # requires web = true
+# session_log = true                 # transcripts under $MYBOT_HOME/sessions
+
+# --- Paths -------------------------------------------------------------------
+[paths]
+workspace   = "~/mybot-work"         # base for every relative path below
+module_path = ["~/mybot-work/modules"]
+scripts_dir = "~/mybot-work/scripts"
+# skills_dir = "~/mybot-work/skills"
+# camera_src_dir = "~/mybot-work/images"
+# mcp_config = "~/mybot-work/mcp.json"
+# python     = ""                    # GUI interpreter override; empty = auto
+
+# --- Defaults used when no [robots.<name>] preset matches ---------------------
+[defaults]
+robot    = "spider"                  # preset name; also the dnfs robot name
+source   = "filesystem"              # filesystem | dnfs
+# dnfs_config = ""                   # default: ~/.mybot/dnfs.toml
+# dnfs_robot  = ""
+timeout  = 180
+# read_var   = ["battery"]
+# camera_var = []
+# vars      = { mode = "demo" }      # same effect as --var mode=demo
+
+# --- One preset per robot ----------------------------------------------------
+# `defaults.robot` selects the preset. Under [robots.<name>], `robot` is the
+# structure SQL path for source = "filesystem" and the robot name in dnfs.toml
+# for source = "dnfs". These values fill --robot/--input/--module-path, so
+# `pymybot run` works without flags; explicit flags always win.
+[robots.spider]
+robot       = "~/mybot-work/robots/spider.sql"
+input       = "~/mybot-work/scripts/walk-fl.mt"
+module_path = ["~/mybot-work/modules"]
+read_var    = ["battery"]
+# vars      = { mode = "demo" }
+
+# --- Per-machine device bindings ---------------------------------------------
+# Each entry becomes a session alias, referenced from structure SQL as $name
+# (an Alias/Vars row), so a port that moves between machines is one line here.
+# Override per machine without editing this file:
+#   MYBOT_DEVICE_UART_ARM=/dev/ttyUSB2 pymybot run
+# A '-' in the name becomes '_' in the variable.
+# [devices]
+# uart_arm = "/dev/ttyUSB0"
+# i2c_bus  = "/dev/i2c-1"

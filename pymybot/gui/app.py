@@ -28,7 +28,8 @@ from ..roles import create_role as create_role_profile, list_roles, role_path
 from ..session_log import session_root
 from . import GuiUnavailable
 from .branding import logo_icon, logo_pixmap
-from .config import GuiConfig, config_home, default_workspace, merge_args
+from ..config import ConfigError as UserConfigError, default_path as user_config_path
+from .config import GuiConfig, default_workspace, merge_args
 from .dialogs import (AboutDialog, CommandDialog, DoctorDialog, McpConfigDialog,
                       PromptPanel, ResourcePanel, SessionsDialog)
 from .editor import ScriptEditorPanel
@@ -931,6 +932,9 @@ class App(QMainWindow):
         serve_args = ["-m", "pymybot", "serve"]
         if not self.cfg.session_log:
             serve_args.append("--no-session-log")
+        config_file = Path(self.config_path)
+        if config_file.suffix.lower() == ".toml":
+            serve_args.append(f"--config={config_file}")
 
         def work():
             client = ServeClient(
@@ -1660,7 +1664,7 @@ class App(QMainWindow):
         self._sync_config()
         try:
             self.cfg.store(self.config_path)
-        except OSError as exc:
+        except (OSError, UserConfigError) as exc:
             reason = f"设置保存失败（{self.config_path}）：{exc}"
             print(f"pymybot gui: {reason}", file=sys.stderr)
             self._log(f"[gui] {reason}\n")
@@ -2130,7 +2134,7 @@ def _fade_in(window):
 
 def run_gui(args):
     _check_display()
-    path = config_home() / "settings.json"
+    path = Path(getattr(args, "config_path", "") or user_config_path())
     config = merge_args(GuiConfig.load(path), args).sanitized()
     application = QApplication.instance()
     owns_application = application is None
