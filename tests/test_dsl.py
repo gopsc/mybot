@@ -655,7 +655,7 @@ def test_legacy_reflex_table_is_rejected_even_when_unreachable(parent):
 
 @pytest.mark.parametrize(("cell", "expression", "expected"), [
     ("4", "$(x+1)", 5.0), ("$(2+3)", "$(x*2)", 10.0),
-    ('$("你好")', '$(x+"!")', "你好!"), ('$("4")', '$(x+"!")', "4!"),
+    ('$("浣犲ソ")', '$(x+"!")', "浣犲ソ!"), ('$("4")', '$(x+"!")', "4!"),
 ])
 def test_reflex_action_typed_arguments_and_literal_parameter_names(cell, expression, expected):
     dev = Driver()
@@ -1033,6 +1033,47 @@ def test_reflex_typed_parameters_override_local_default_type(declaration, argume
     assert dev.calls == [{"p": expected}]
     assert type(dev.calls[0]["p"]) is type(expected)
     assert registry.get("x") is original
+
+
+def test_vars_round_column_rounds_values_and_reflex_arguments():
+    dev = Driver()
+    script = (body("Reflex(outer)", block("Vars", "name value round",
+                                          "x 2.3456 2", "y 2.5 0", "z 2.675 2"),
+                   block("Action", "dev.p dev.q dev.r", "$(x) $(y) $(z)"))
+              + block("Action", "outer.unused", "0"))
+    registry, outputs = run(script, dev)
+    # Half away from zero on the shortest decimal form, not banker's rounding.
+    assert dev.calls[0] == {"p": 2.35, "q": 3.0, "r": 2.68}
+    assert len(outputs) == 1
+
+    script = (body("Reflex(outer)", block("Vars", "name value round", "x 2.3456 2"),
+                   block("Action", "inner.v", "$(x)"))
+              + block("Reflex(inner)", "dev.p", "$(v)")
+              + block("Action", "outer.unused", "0"))
+    _, _ = run(script, dev)
+    # A Reflex argument stays a number; it is rounded, never stringified.
+    assert dev.calls[1] == {"p": 2.35} and isinstance(dev.calls[1]["p"], float)
+
+
+def test_vars_round_and_precision_are_independent():
+    dev = Driver()
+    script = (body("Reflex(outer)", block("Vars", "name value precision round", "a 2.3456 2 0"),
+                   block("Action", "dev.p", "$(a)"),
+                   block("Action", "inner.v", "$(a)"))
+              + block("Reflex(inner)", "dev.p", "$(v)")
+              + block("Action", "outer.unused", "0"))
+    run(script, dev)
+    assert dev.calls[0] == {"p": "2.00"}   # precision renders the device argument
+    assert dev.calls[1] == {"p": 2.0}      # round changed the value itself
+
+
+@pytest.mark.parametrize("raw", ["16", "-1", "1.5", "abc", "true"])
+def test_vars_round_column_rejects_invalid_values(raw):
+    script = (body("Reflex(f)", block("Vars", "name value round", f"x 1 {raw}"),
+                   block("Action", "dev.p", "$(x)"))
+              + block("Action", "f.unused", "0"))
+    with pytest.raises(ScriptError, match="round must be an integer from 0 to 15"):
+        run(script, Driver())
 
 
 def test_reflex_local_vars_precision_formats_driver_but_not_nested_typed_argument():
@@ -1835,7 +1876,7 @@ def test_expression_select_member_rejects_invalid_keys_and_containers(value, key
         select_member(value, key)
 
 
-@pytest.mark.parametrize("value", [None, True, False, 12, 1.5, "# ; @ \n中文", [], {},
+@pytest.mark.parametrize("value", [None, True, False, 12, 1.5, "# ; @ \n涓枃", [], {},
                                        {"points": [{"x": 1}], "text": 'a b # ; @ " \\'}])
 def test_struct_raw_json_parsing(value):
     import json

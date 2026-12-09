@@ -6,7 +6,7 @@ import re
 
 from .errors import ScriptError
 from .expr import Expression, Reference, evaluation_guard, expr_body, parse_number, render
-from .hardware import Alias, Number, Struct, depth_guard
+from .hardware import Alias, Number, Struct, depth_guard, parse_digits
 from .matrix import MAX_BLOCK_DEPTH, Matrix, is_control, is_parallel, reflex_name, split_action_column, struct_name
 from .security import MAX_BODY, dumps
 
@@ -111,15 +111,14 @@ class ActionRunner:
                 if matrix.name == "Alias":
                     variable = Alias(name, value)
                 else:
-                    precision = None
-                    if "precision" in matrix.header:
-                        raw = matrix.inherited(i, matrix.header.index("precision"))
-                        if raw.strip() not in {"-", ""}:
-                            try:
-                                precision = int(raw)
-                            except ValueError:
-                                raise ScriptError(f"@Vars '{name}' precision must be an integer from 0 to 15") from None
-                    variable = Number(name, value, self.registry.resolve_number, precision=precision)
+                    precision = parse_digits(
+                        matrix.inherited(i, matrix.header.index("precision")) if "precision" in matrix.header else None,
+                        name=name, column="precision")
+                    round_to = parse_digits(
+                        matrix.inherited(i, matrix.header.index("round")) if "round" in matrix.header else None,
+                        name=name, column="round")
+                    variable = Number(name, value, self.registry.resolve_number,
+                                      precision=precision, round_to=round_to)
                 prepared.append((name, variable))
         return prepared
 
@@ -216,7 +215,8 @@ class ActionRunner:
                 if not numeric:
                     raise ScriptError(f"Capture target @Vars '{var}' requires a numeric field")
                 render(value)
-                variable = Number(var, float(value), precision=getattr(existing, "precision", None))
+                variable = Number(var, float(value), precision=getattr(existing, "precision", None),
+                                  round_to=getattr(existing, "round_to", None))
             elif existing.kind == "alias":
                 variable = Alias(var, render(value))
             else:

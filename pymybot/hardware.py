@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Callable
 
 from .errors import BudgetExceeded, DriverError, DriverNotReady, ScriptError
@@ -24,6 +25,34 @@ def safe_ident(name: str) -> str:
     if not isinstance(name, str) or not IDENT.fullmatch(name):
         raise ScriptError(f"Unsafe identifier: {name!r}")
     return name
+
+
+def parse_digits(raw, *, name, column):
+    """Parse the optional 0..15 digit columns shared by @Vars (``-`` means unset)."""
+    if raw is None:
+        return None
+    raw = str(raw).strip()
+    if raw in {"-", ""}:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ScriptError(f"@Vars '{name}' {column} must be an integer from 0 to 15") from None
+    if not 0 <= value <= 15:
+        raise ScriptError(f"@Vars '{name}' {column} must be an integer from 0 to 15")
+    return value
+
+
+def round_half_up(value: float, digits: int) -> float:
+    """Round half away from zero on the shortest decimal form: 2.675 -> 2.68, not 2.67."""
+    try:
+        quantum = Decimal(1).scaleb(-digits)
+        return float(Decimal(repr(value)).quantize(quantum, rounding=ROUND_HALF_UP))
+    except (InvalidOperation, ValueError, OverflowError):
+        scaled = value * 10.0 ** digits
+        if not math.isfinite(scaled):
+            return value
+        return math.copysign(math.floor(abs(scaled) + 0.5), value) / 10.0 ** digits
 
 
 class Budget:
@@ -101,13 +130,11 @@ class Alias(Variable):
 class Number(Variable):
     kind = "vars"
 
-    def __init__(self, name, value, resolver: Callable | None = None, precision=None):
+    def __init__(self, name, value, resolver: Callable | None = None, precision=None, round_to=None):
         super().__init__(name)
-        if precision is not None and (isinstance(precision, bool) or not isinstance(precision, int)
-                                      or not 0 <= precision <= 15):
-            raise ScriptError(f"@Vars '{name}' precision must be an integer from 0 to 15")
+        self.precision = parse_digits(precision, name=name, column="precision")
+        self.round_to = parse_digits(round_to, name=name, column="round")
         self.value = str(value)
-        self.precision = precision
         body = expr_body(self.value)
         self.expression = Expression(body) if body is not None else None
         self.resolver = resolver
@@ -122,7 +149,10 @@ class Number(Variable):
                 raise ScriptError(f"@Vars '{self.name}' is not numeric: {self.value}") from exc
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ScriptError(f"@Vars '{self.name}' must be a finite number")
-            return float(value)
+            number = float(value)
+            # round_to changes the value itself (expressions, Reflex and driver
+            # arguments); precision stays the display-only column.
+            return round_half_up(number, self.round_to) if self.round_to is not None else number
 
     def format(self, value=None):
         number = self.numeric() if value is None else float(value)

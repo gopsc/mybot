@@ -11,7 +11,7 @@ from pathlib import Path
 from .actions import ActionRunner
 from .errors import DriverError, ScriptError
 from .expr import Expression, expr_body
-from .hardware import Alias, Budget, DriverVariable, FLOW, Metadata, Number, Registry, safe_ident
+from .hardware import Alias, Budget, DriverVariable, FLOW, Metadata, Number, Registry, parse_digits, safe_ident
 from .include import expand_includes
 from .matrix import Matrix, parse_matrices
 from .paths import asset_path
@@ -176,7 +176,8 @@ class Robot:
                 if "value" not in values:
                     raise ScriptError("Vars matrix has no 'value' column")
                 Number(name, self._bound(name, values["value"]), self.registry.resolve_number,
-                       precision=self._precision(table, row, name))
+                       precision=parse_digits(values.get("precision"), name=name, column="precision"),
+                       round_to=parse_digits(values.get("round"), name=name, column="round"))
             seen = {"controller": set(), "trigger": set()}
             for col, value in values.items():
                 flow = FLOW.fullmatch(col)
@@ -241,21 +242,6 @@ class Robot:
             earlier.add(name)
         return rows
 
-    @staticmethod
-    def _precision(table, row, name):
-        if "precision" not in table.header:
-            return None
-        raw = table.inherited(row, table.header.index("precision"))
-        if raw.strip() in {"-", ""}:
-            return None
-        try:
-            value = int(raw)
-        except ValueError:
-            raise ScriptError(f"@Vars '{name}' precision must be an integer from 0 to 15") from None
-        if not 0 <= value <= 15:
-            raise ScriptError(f"@Vars '{name}' precision must be an integer from 0 to 15")
-        return value
-
     def _new_runtime(self, **kwargs):
         from .runtime import LuaState
         return LuaState(self.module_paths, self.hal, self.stop_event, allow_hardware=self.allow_hardware, **kwargs)
@@ -274,7 +260,8 @@ class Robot:
                 var = Alias(name, self._bound(name, values["alias"]))
             elif table.name == "Vars":
                 var = Number(name, self._bound(name, values["value"]), self.registry.resolve_number,
-                             precision=self._precision(table, row, name))
+                             precision=parse_digits(values.get("precision"), name=name, column="precision"),
+                             round_to=parse_digits(values.get("round"), name=name, column="round"))
             elif table.name == "Daemon":
                 from .daemon import DaemonVariable
                 var = DaemonVariable(name, {k: v for k, v in values.items() if v != "-"}, self.registry, self._new_runtime, self.stop_event)
@@ -450,9 +437,11 @@ class Robot:
                 runner.declare_scalars(matrices)
                 for name, value in (vars or {}).items():
                     existing = self.registry.get(name)
-                    precision = existing.precision if existing is not None and existing.kind == "vars" else None
+                    scalar = existing is not None and existing.kind == "vars"
                     try:
-                        var = Number(name, str(value), self.registry.resolve_number, precision=precision)
+                        var = Number(name, str(value), self.registry.resolve_number,
+                                     precision=existing.precision if scalar else None,
+                                     round_to=existing.round_to if scalar else None)
                     except ScriptError:
                         var = Alias(name, value)
                     self.registry.override(name, var)

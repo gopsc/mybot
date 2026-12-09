@@ -24,6 +24,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   plaintext-key status.
 - `AgentConfig.api_key` as an explicit opt-in: the environment still wins, the
   file is created `0600`, `config show` redacts it and `config export` strips it.
+- An optional `round` column (0..15) on `@Vars` and structure `Vars` rows rounds
+  the variable's value itself to that many decimals (0 rounds to a whole number),
+  so expressions, Reflex arguments and driver arguments all see the rounded
+  number. It is independent of `precision`, which still only affects rendering,
+  and an invalid value is rejected at declaration time like `precision`.
 
 ### Changed
 

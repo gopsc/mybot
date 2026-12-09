@@ -214,6 +214,21 @@ function destroy(d) return {result="OK"} end
         assert robot.registry["dev"].read()["calls"] == 1
 
 
+def test_structure_vars_round_column_rounds_values(tmp_path):
+    """A structure Vars row can fix the value's decimals, not just its rendering."""
+    (tmp_path / "Probe.lua").write_text('''
+function build(d) return {result="OK"} end
+function call(d) return {result="OK", value=d.value or 0} end
+function destroy(d) return {result="OK"} end
+''', encoding="utf-8")
+    sql = ("CREATE TABLE Probe(name String); INSERT INTO Probe(name) VALUES('dev');"
+           "CREATE TABLE Vars(name String, value String, round Number);"
+           "INSERT INTO Vars(name,value,round) VALUES('x','2.675',2);")
+    with Robot(sql, module_paths=[tmp_path]) as robot:
+        assert robot.run("@Action\ndev.value;\n$(x);\n@")[-1]["value"] == 2.68
+        assert robot.run("@Action\ndev.value;\n$(x*2);\n@")[-1]["value"] == 5.36
+
+
 @pytest.mark.parametrize("kind", ["lua", "python", "daemon"])
 @pytest.mark.parametrize("binding", [False, True])
 def test_session_scalars_cannot_redirect_devices(modules, kind, binding):
