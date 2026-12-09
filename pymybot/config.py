@@ -456,8 +456,12 @@ def redacted(settings: Settings) -> dict:
 def _portable(value):
     if not isinstance(value, str):
         return value
-    prefix = str(Path.home()) + os.sep
-    return "~" + value[len(str(Path.home())):] if value.startswith(prefix) else value
+    home = str(Path.home())
+    if value.startswith(home + os.sep):
+        # Forward slashes keep an exported file usable on another OS; pathlib
+        # expands "~/" the same way on Windows.
+        return "~/" + value[len(home) + 1:].replace(os.sep, "/")
+    return value
 
 
 def canonical(settings: Settings) -> str:

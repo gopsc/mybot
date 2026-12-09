@@ -6,7 +6,9 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added- One operator-owned configuration file, `$MYBOT_HOME/config.toml`, shared by
+### Added
+
+- One operator-owned configuration file, `$MYBOT_HOME/config.toml`, shared by
   the CLI, GUI, `serve` and `mcp`, so moving to a new machine no longer means
   repeating flags or re-exporting variables per entry point. It holds the model,
   endpoint, key *variable name*, workspace/module/script paths, per-robot
@@ -89,6 +91,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - dnfs `raw` reads (`get_captcha`) skipped the `MAX_RESPONSE_BYTES` check and
   returned a truncated body without an error; the ceiling now applies to that
   branch too.
+- `pymybot config export` shortened home paths with native separators, so a
+  Windows export emitted escaped backslashes (`~\\robot-work\\spider.sql`) and
+  could not be reused on another OS. Home paths now become `~/...` with forward
+  slashes on every platform, and the export test builds its TOML input with
+  proper string escaping instead of interpolating a raw Windows path.
 
 ### Changed
 

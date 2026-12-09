@@ -1,4 +1,5 @@
 """The operator configuration file: parsing, precedence, secrets and CLI wiring."""
+import json
 import os
 import sys
 import threading
@@ -122,7 +123,9 @@ def test_plaintext_key_is_redacted_exported_and_flagged(tmp_path):
 
 def test_canonical_rewrites_home_paths(tmp_path):
     home_path = str(Path.home() / "robot-work" / "spider.sql")
-    settings = config.load(write(tmp_path, f'[paths]\nworkspace = "{home_path}"\n'))
+    # A Windows path contains backslashes, which are escapes inside a TOML basic
+    # string; JSON string escaping is TOML-compatible for the values we accept.
+    settings = config.load(write(tmp_path, f'[paths]\nworkspace = {json.dumps(home_path)}\n'))
     assert 'workspace = "~/robot-work/spider.sql"' in config.canonical(settings)
 
 
