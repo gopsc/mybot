@@ -919,8 +919,17 @@ def _reader(fd, queue, loop):
             return
         if len(line) > MAX_LINE:
             put(ValueError("Message exceeds the line limit"))
-        elif line.strip():
-            put(line.decode("utf-8"))
+            return
+        if not line.strip():
+            return
+        try:
+            text = line.decode("utf-8")
+        except UnicodeDecodeError:
+            # One bad byte must answer PARSE_ERROR, not end the reader thread
+            # (which would shut the server down without any JSON-RPC reply).
+            put(ValueError("Message is not valid UTF-8"))
+            return
+        put(text)
 
     try:
         while True:

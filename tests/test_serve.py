@@ -358,6 +358,17 @@ def test_eof_without_newline_processes_final_line(workspace, client_factory):
     assert "Fatal Python error" not in "".join(client.stderr)
 
 
+def test_invalid_utf8_line_is_reported_and_the_server_keeps_reading(workspace, client_factory):
+    client = client_factory(workspace, "--no-agent")
+    client.proc.stdin.buffer.write(b"\xff\xfe{bad}\n")
+    client.proc.stdin.buffer.flush()
+    error = client.next(timeout=5)
+    assert error["id"] is None and error["error"]["code"] == serve.PARSE_ERROR
+    info = client.call("initialize", timeout=5)
+    assert info["protocol"] == serve.PROTOCOL
+    assert client.close() == 0
+
+
 def test_role_management_over_json_rpc(workspace, client_factory, monkeypatch):
     monkeypatch.setenv("MYBOT_HOME", str(workspace / "home"))
     client = client_factory(workspace)
