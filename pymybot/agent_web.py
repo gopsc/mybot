@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import ipaddress
+import json
 import socket
 from urllib.parse import urljoin, urlsplit
 
@@ -191,17 +192,30 @@ def search(query, *, endpoint, policy=None):
     addresses = _validate_target(url, policy)
     client = httpx.Client(follow_redirects=False, timeout=policy.timeout, trust_env=False,
                           headers={"User-Agent": f"pymybot/{__version__} (agent web tool)"})
+    body = bytearray()
     try:
-        response = _pinned_send(client, "GET", url, addresses,
+        response = _pinned_send(client, "GET", url, addresses, stream=True,
                                 params={"q": query, "format": "json", "safesearch": "1"})
+        try:
+            if response.status_code >= 400:
+                raise WebError(f"Search endpoint returned HTTP {response.status_code}")
+            # Same ceiling as fetch(): read the stream incrementally instead of
+            # letting the client buffer an arbitrary body before extraction.
+            for chunk in response.iter_bytes():
+                room = policy.max_bytes - len(body)
+                if room <= 0 or len(chunk) > room:
+                    raise WebError("Search response exceeds the size ceiling; refusing to buffer it")
+                body.extend(chunk)
+        finally:
+            response.close()
     finally:
         client.close()
-    if response.status_code >= 400:
-        raise WebError(f"Search endpoint returned HTTP {response.status_code}")
     try:
-        payload = response.json()
-    except ValueError:
+        payload = json.loads(bytes(body))
+    except (UnicodeDecodeError, ValueError):
         raise WebError("Search endpoint did not return JSON") from None
+    if not isinstance(payload, dict):
+        raise WebError("Search endpoint did not return a JSON object")
     results = []
     for item in (payload.get("results") or [])[:MAX_RESULTS]:
         if not isinstance(item, dict):

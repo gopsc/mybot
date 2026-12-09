@@ -193,6 +193,50 @@ def test_search_uses_configured_endpoint_and_skips_invalid_urls(base_url):
         search("robot", endpoint="", policy=_loopback())
 
 
+def _with_json_server(payload, call):
+    """Serve one fixed JSON body at /search and hand its base URL to ``call``."""
+    body = json.dumps(payload).encode("utf-8")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return None
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        return call(f"http://127.0.0.1:{server.server_port}")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_search_enforces_the_response_ceiling():
+    payload = {"results": [{"title": "A", "url": "https://example.com/a", "content": "x" * 4000}]}
+
+    def call(base):
+        return search("robot", endpoint=base, policy=WebPolicy(allow_loopback=True, max_bytes=512))
+
+    with pytest.raises(WebError, match="size ceiling"):
+        _with_json_server(payload, call)
+
+
+def test_search_rejects_a_non_object_payload():
+    def call(base):
+        return search("robot", endpoint=base, policy=WebPolicy(allow_loopback=True))
+
+    with pytest.raises(WebError, match="JSON object"):
+        _with_json_server(["not", "an", "object"], call)
+
+
 def test_agent_registers_web_tools_only_when_enabled():
     pytest.importorskip("pydantic_ai")
     from pydantic_ai.models.test import TestModel
