@@ -65,7 +65,7 @@ def _absolute(path, root):
     text = str(path or "").strip()
     if not text:
         return ""
-    candidate = Path(text)
+    candidate = Path(text).expanduser()
     return str(candidate if candidate.is_absolute() else Path(root or ".").absolute() / candidate)
 
 
@@ -928,6 +928,16 @@ class App(QMainWindow):
         self.serve_state = "启动中…"
         self._refresh_status()
         workspace = self.cfg.workspace or default_workspace()
+        workspace = str(Path(workspace).expanduser())
+        if not Path(workspace).is_dir():
+            self.starting = False
+            self.serve_state = f"工作区不存在：{workspace}"
+            self._log(f"[gui] 工作区不存在或不是目录：{workspace}\n")
+            self._chat_line(f"工作区不存在或不是目录：{workspace}", "error")
+            self._chat_line("在「设置 → 通用 → 工作区」选择已存在的目录，"
+                            "或修改 config.toml 的 paths.workspace。", "system")
+            self._refresh_status()
+            return
         python = resolve_python(workspace, self.cfg.python)
         serve_args = ["-m", "pymybot", "serve"]
         if not self.cfg.session_log:

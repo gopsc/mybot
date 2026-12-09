@@ -405,3 +405,31 @@ def test_flag_beats_environment_and_file(monkeypatch, tmp_path):
     args = cli.parse_args(["agent", "--config", str(path), "--robot", str(tmp_path / "r.sql"),
                            "--task", "hi", "--model", "openai:from-flag"])
     assert args.model == "openai:from-flag"
+
+
+def test_gui_resolves_tilde_and_relative_paths_from_the_file(tmp_path, monkeypatch):
+    from pymybot.gui.config import GuiConfig
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    path = write(tmp_path, '[paths]\nworkspace = "~/w"\nmodule_path = ["~/w/modules"]\n'
+                           'scripts_dir = "scripts"\n[defaults]\nrobot = "robots/a.sql"\n')
+    cfg = GuiConfig.load(path)
+    assert cfg.workspace == str(home / "w")
+    assert cfg.module_paths == [str(home / "w" / "modules")]
+    assert cfg.scripts_dir == str(home / "w" / "scripts")
+    assert cfg.robot == str(home / "w" / "robots" / "a.sql")
+
+
+def test_merge_args_expands_tilde_from_cli(tmp_path):
+    from types import SimpleNamespace
+    from pymybot.gui.config import GuiConfig, merge_args
+    merged = merge_args(GuiConfig(), SimpleNamespace(workspace_dir="~/here"))
+    assert merged.workspace == str(Path("~/here").expanduser())
+
+
+def test_cli_expands_tilde_in_explicit_paths():
+    args = cli.parse_args(["check", "--robot", "~/r.sql", "--module-path", "~/m"])
+    assert args.robot == str(Path("~/r.sql").expanduser())
+    assert args.module_path == [str(Path("~/m").expanduser())]

@@ -461,11 +461,12 @@ class ServeClient:
 def resolve_python(workspace, configured=""):
     """Explicit setting, frozen sibling CLI, workspace venv, this interpreter."""
     if str(configured).strip():
-        return str(configured).strip()
+        text = str(configured).strip()
+        return str(Path(text).expanduser()) if text.startswith("~") else text
     sibling = _frozen_sibling()
     if sibling is not None:
         return str(sibling)
-    root = Path(workspace) if str(workspace).strip() else None
+    root = Path(workspace).expanduser() if str(workspace).strip() else None
     if root is not None:
         for parts in (
             (".venv", "bin", "python"),

@@ -40,7 +40,9 @@ sandbox     = "auto"                 # auto | off | bwrap
 
 # --- Paths -------------------------------------------------------------------
 [paths]
-workspace   = "~/mybot-work"         # base for every relative path below
+# The GUI uses workspace as its working directory and as the base for relative
+# paths below; create the directories first, pymybot does not create them.
+workspace   = "~/mybot-work"         # e.g. mkdir -p ~/mybot-work
 module_path = ["~/mybot-work/modules"]
 scripts_dir = "~/mybot-work/scripts"
 # skills_dir = "~/mybot-work/skills"

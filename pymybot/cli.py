@@ -569,6 +569,19 @@ def _seed_defaults(settings, command, preset, dnfs, with_input, agent_options=Tr
     return seed
 
 
+def _expand_user_paths(args):
+    """Expand a quoted ``~`` once: the shell does not do it for ``'~/x'``."""
+    for name in ("robot", "input", "camera_src_dir", "scripts_dir", "skills_dir",
+                 "mcp_config", "workspace_dir", "prompt_file", "dnfs_config", "python"):
+        value = getattr(args, name, None)
+        if isinstance(value, str) and value.startswith("~"):
+            setattr(args, name, str(Path(value).expanduser()))
+    paths = getattr(args, "module_path", None)
+    if isinstance(paths, list):
+        args.module_path = [str(Path(item).expanduser()) if isinstance(item, str) else item
+                            for item in paths]
+
+
 def parse_args(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
     arguments, config_path = _extract_config_option(arguments)
@@ -620,6 +633,7 @@ def parse_args(argv=None):
     args = build.parse_args(arguments)
     if module_path and not getattr(args, "module_path", None):
         args.module_path = module_path
+    _expand_user_paths(args)
     args.config_path = str(settings.path)
     try:
         args.config_bindings = settings.bindings(preset) if command in BINDING_COMMANDS else {}

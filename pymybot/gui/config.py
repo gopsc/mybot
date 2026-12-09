@@ -267,12 +267,34 @@ class GuiConfig:
         values = {}
         for name, dotted in _TO_CONFIG.items():
             value = settings.get(dotted)
-            if value is not None:
-                values[name] = value
+            if value is None:
+                continue
+            values[name] = cls._expand_toml_value(settings, name, value)
         try:
             return cls(**values).sanitized()
         except TypeError:
             return cls()
+
+    @staticmethod
+    def _expand_toml_value(settings, name, value):
+        """Resolve paths on load: a GUI cwd must never stay ``~/work`` verbatim."""
+        if name == "workspace":
+            path = Path(str(value)).expanduser()
+            return str(path if path.is_absolute() else settings.path.parent / path)
+        if name == "module_paths":
+            return [settings.resolve(item) for item in value]
+        if name == "python":
+            text = str(value).strip()
+            # A bare command name is looked up on PATH; only expand real paths.
+            if text.startswith(("~", "/", "./", "../")) or "/" in text or "\\" in text:
+                return settings.resolve(text)
+            return text
+        if name in {"scripts_dir", "skills_dir", "camera_src_dir", "mcp_config",
+                    "prompt_file", "dnfs_config"}:
+            return settings.resolve(str(value)) if str(value).strip() else value
+        if name == "robot":
+            return settings.resolve_or_keep(str(value)) if str(value).strip() else value
+        return value
 
     @classmethod
     def _load_json(cls, path):
@@ -331,6 +353,13 @@ def merge_args(cfg, args):
     for name, value in overrides.items():
         if value not in (None, "", []):
             setattr(cfg, name, value)
+    for name in ("workspace", "python", "robot", "scripts_dir", "skills_dir",
+                 "camera_src_dir", "mcp_config", "dnfs_config", "prompt_file"):
+        value = getattr(cfg, name, "")
+        if isinstance(value, str) and value.startswith("~"):
+            setattr(cfg, name, str(Path(value).expanduser()))
+    cfg.module_paths = [str(Path(item).expanduser()) if isinstance(item, str) else item
+                        for item in cfg.module_paths]
     if getattr(args, "module_path", None):
         cfg.module_paths = list(args.module_path)
     if getattr(args, "read_var", None):

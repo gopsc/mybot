@@ -231,6 +231,7 @@ the GUI executable itself has no console. See
 | Symptom | Fix |
 | --- | --- |
 | “智能体不可用” | Install `.[agent]`; check the interpreter selected in settings. |
+| 工作区不存在或不是目录 | `config.toml` 的 `paths.workspace` 指向一个还没创建的目录。先 `mkdir -p`，或在设置 → 通用 → 工作区里选一个已存在的目录；`~` 会展开。 |
 | Window opens but no model | Set `MYBOT_MODEL`/API key or configure them in settings. |
 | Camera fails on Windows | Close other apps using the camera; some devices require running the app as administrator. |
 | “启动中…” forever | Fixed in 0.2.0. On older builds, restart the window. |

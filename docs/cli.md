@@ -219,7 +219,9 @@ i2c_bus = "/dev/i2c-1"
 ```
 
 Relative paths resolve against `paths.workspace` when it is set, otherwise
-against the directory holding `config.toml`; `~` expands. Under
+against the directory holding `config.toml`; `~` expands. The directories a
+path points at must already exist: `pymybot` does not create a workspace, so a
+missing one is reported instead of silently started in the launch directory. Under
 `[robots.<name>]`, `robot` is the structure path for `--source filesystem` and
 the robot name for `--source dnfs`; `[defaults].robot` names the preset and is
 used as the robot name when no preset matches.

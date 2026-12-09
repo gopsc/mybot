@@ -6,8 +6,7 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
-- One operator-owned configuration file, `$MYBOT_HOME/config.toml`, shared by
+### Added- One operator-owned configuration file, `$MYBOT_HOME/config.toml`, shared by
   the CLI, GUI, `serve` and `mcp`, so moving to a new machine no longer means
   repeating flags or re-exporting variables per entry point. It holds the model,
   endpoint, key *variable name*, workspace/module/script paths, per-robot
@@ -26,6 +25,12 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The GUI failed to start `pymybot serve` with `[Errno 2] ... '~/mybot-work'`
+  when a path in `config.toml` (typically `paths.workspace`) used `~`: the raw
+  value was passed to the child process as its working directory. Config paths
+  are now expanded when the file is loaded, a quoted `~` from the CLI is
+  expanded too, and a missing workspace is reported with the setting to fix
+  instead of an interpreter hint.
 - A `@Reflex` body that referenced a parameter under a different case than the
   call site failed with a bare `Hardware variable 'ST' is not defined`, which
   read like a missing SQL declaration. Reflex parameters bind by the name
