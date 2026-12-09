@@ -2225,3 +2225,24 @@ def test_parallel_reflex_loops_keep_the_full_depth_budget(clean_depth_guards):
     assert len(outputs) == 80
     assert registry.resolve("i") == 40 and registry.resolve("j") == 40
     assert hardware._local.reflex == 0
+
+
+def test_reflex_parameter_name_mismatch_names_the_reflex_and_call_site():
+    from pymybot.hardware import Registry
+
+    registry = Registry()
+    registry.add(Driver("dev"))
+    runner = ActionRunner(registry, FakeBudget())
+    script = (body("Reflex(Move)", block("Action", "$(ST).x", "1"))
+              + block("Action", "Move.st", '$("dev")'))
+    with pytest.raises(ScriptError) as caught:
+        runner.run(parse_matrices(script))
+    message = str(caught.value)
+    assert "reflex 'Move'" in message and "call bound 'st'" in message
+    assert "case-sensitive" in message and "Move.ST" in message
+    registry = Registry()
+    registry.add(Driver("dev"))
+    outputs = ActionRunner(registry, FakeBudget()).run(
+        parse_matrices(body("Reflex(Move)", block("Action", "$(ST).x", "1"))
+                       + block("Action", "Move.ST", '$("dev")')))
+    assert outputs == [{"result": "OK", "reading": 1}]

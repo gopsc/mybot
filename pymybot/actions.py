@@ -11,6 +11,7 @@ from .matrix import MAX_BLOCK_DEPTH, Matrix, is_control, is_parallel, reflex_nam
 from .security import MAX_BODY, dumps
 
 _SAFE_IDENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_MISSING_VARIABLE = re.compile(r"Hardware variable '([^']+)' is not defined")
 _SCALARS = {"alias", "vars", "struct"}
 MAX_OUTPUT_BYTES = MAX_BODY
 MAX_OUTPUTS = 10_000
@@ -486,8 +487,41 @@ class ActionRunner:
                 self.declare_scalars(action.children, local=True)
                 for key, variable in bindings.items():
                     self.registry.override(key, variable, shadow_struct=True)
-                yield from self._steps(action.children, sink)
+                try:
+                    yield from self._steps(action.children, sink)
+                except ScriptError as exc:
+                    wrapped = self._reflex_error(exc, action, bindings)
+                    if wrapped is exc:
+                        raise
+                    raise wrapped from exc
             return sink.last if sink.last is not None else {"result": "OK"}
+
+    @staticmethod
+    def _reflex_error(exc, action, bindings):
+        """Name the reflex and call-site parameters behind an undefined variable.
+
+        Reflex parameters bind by the name written at the call site, so
+        ``Move.st`` does not satisfy ``$(ST)`` in the body. Without the reflex
+        name and the bound names, the bare "Hardware variable 'ST' is not
+        defined" looks like a missing SQL declaration.
+        """
+        match = _MISSING_VARIABLE.match(str(exc))
+        if match is None or getattr(exc, "reflex_context", False):
+            return exc
+        name = reflex_name(action.name) or "?"
+        missing = match.group(1)
+        suggestion = {key.lower(): key for key in bindings}.get(missing.lower())
+        if suggestion is not None:
+            detail = (f"its body references $({missing}) but the call bound '{suggestion}' "
+                      f"(reflex parameter names are case-sensitive); pass '{name}.{missing}', "
+                      f"or change the body to $({suggestion})")
+        else:
+            bound = ", ".join(sorted(bindings)) or "no parameters"
+            detail = (f"its body references $({missing}) but parameter names are case-sensitive; "
+                      f"this call bound: {bound}")
+        wrapped = ScriptError(f"{exc}; reflex '{name}': {detail}")
+        wrapped.reflex_context = True
+        return wrapped
 
     def run(self, matrices: list[Matrix]) -> list[dict]:
         """Execute registered matrices; caller owns the enclosing run session."""

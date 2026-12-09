@@ -7,7 +7,6 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
-
 - One operator-owned configuration file, `$MYBOT_HOME/config.toml`, shared by
   the CLI, GUI, `serve` and `mcp`, so moving to a new machine no longer means
   repeating flags or re-exporting variables per entry point. It holds the model,
@@ -27,6 +26,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A `@Reflex` body that referenced a parameter under a different case than the
+  call site failed with a bare `Hardware variable 'ST' is not defined`, which
+  read like a missing SQL declaration. Reflex parameters bind by the name
+  written at the call site (`Move.st` does not define `$(ST)`), so the error now
+  names the reflex, the parameters that call actually bound, and both fixes;
+  the grammar reference documents the case-sensitive contract. The shipped
+  dnfs `_up-hand.mt` still calls `MoveServo.st` while `_MoveServo.mt` reads
+  `$(ST)`; change those two call sites to `MoveServo.ST`.
 - The GUI's 上下文摘要压缩 settings never took effect: `serve`'s `agent.ask`
   parameter whitelist omitted `summarizeContext`, `summaryTargetTokens` and
   `summaryKeepRecentTurns`, so every GUI conversation ran with summarization
