@@ -26,6 +26,15 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Chat Completions profile: a relay serving a `gpt-6.2-*` label had tools
   rejected client-side because the profile described OpenAI's own API. On a
   custom endpoint the model name is now treated as a label.
+- `@Parallel` branches that call a Reflex no longer leak the reflex nesting
+  counter: the guard restored the depth it saw on entry, but a branch suspended
+  inside a Reflex call is not LIFO with a sibling entering its own, so every
+  interleaved round left one level behind. Two independent 40-iteration Reflex
+  loops then failed at round ~32 with "Circular reflex reference or nesting
+  exceeds 32 levels" although the script contains no recursion, and the leak
+  survived across runs on the same thread (for example the `serve` worker). The
+  guard now counts the layers that are still open: sibling branches count
+  toward the same 32-level budget, but the count returns to zero.
 
 ### Changed
 

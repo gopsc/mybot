@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from conftest import usable_symlink
+from pymybot import hardware
 from pymybot.actions import ActionRunner
 from pymybot.errors import BudgetExceeded, ScriptError
 from pymybot.expr import Expression, expr_body, render
@@ -2174,3 +2175,53 @@ def test_parallel_branches_do_not_share_writes_mid_run():
     runner.run(matrices)
     assert [call["p"] for call in dev.calls] == [1.0, 0.0, 1.0]
     assert registry.get("x").numeric() == 1.0
+
+
+@pytest.fixture
+def clean_depth_guards():
+    """Reset the thread-local nesting counters around a test.
+
+    They live in a thread-local, so a leaked counter from one test would eat
+    into the budget of the tests that run after it on the same thread.
+    """
+    labels = ("reflex", "numeric", "metadata", "call")
+    for label in labels:
+        setattr(hardware._local, label, 0)
+    yield
+    for label in labels:
+        setattr(hardware._local, label, 0)
+
+
+def test_parallel_reflex_calls_restore_the_reflex_depth_counter(clean_depth_guards):
+    # @Parallel advances one branch at a time, so a branch suspended inside a
+    # Reflex call is not LIFO with a sibling entering its own. Restoring the
+    # entry depth leaked one level per round; enough rounds then failed a
+    # recursion-free script with the circular-reference message.
+    dev = Driver()
+    script = (body("Reflex(inner)", block("Action", "dev.p", "$(x)"))
+              + body("Reflex(outer)", block("Action", "inner.x", "$(x)"))
+              + body("Parallel",
+                     block("Action", "outer.x", "1"),
+                     block("Action", "outer.x", "2")))
+    run(script, dev)
+    assert len(dev.calls) == 2
+    assert hardware._local.reflex == 0
+
+
+def test_parallel_reflex_loops_keep_the_full_depth_budget(clean_depth_guards):
+    # Two independent 40-iteration loops used to exhaust the 32-level budget at
+    # round ~32 even though neither loop is recursive.
+    left, right = Driver("left"), Driver("right")
+    script = (body("Reflex(step_left)", block("Action", "left.p", "$(x)"))
+              + body("Reflex(step_right)", block("Action", "right.p", "$(x)"))
+              + body("Parallel",
+                     body("while(i<40)",
+                          block("Action", "step_left.x step_left.capture", "$(i) $i=reading")),
+                     body("while(j<40)",
+                          block("Action", "step_right.x step_right.capture", "$(j) $j=reading"))))
+    registry, outputs = run(script, left, right, Number("i", 0), Number("j", 0))
+    assert [call["p"] for call in left.calls] == [float(n) for n in range(40)]
+    assert [call["p"] for call in right.calls] == [float(n) for n in range(40)]
+    assert len(outputs) == 80
+    assert registry.resolve("i") == 40 and registry.resolve("j") == 40
+    assert hardware._local.reflex == 0

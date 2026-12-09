@@ -49,7 +49,12 @@ def depth_guard(label):
     try:
         yield depth
     finally:
-        setattr(_local, label, depth)
+        # Count open guards instead of restoring the entry depth: @Parallel
+        # suspends a branch inside a reflex call while a sibling enters its own,
+        # so exits are not LIFO and the entry value leaked a level per round (a
+        # recursion-free script then failed with the circular-reference error).
+        # Sibling branches count toward the same limit, like the block depth.
+        setattr(_local, label, max(0, getattr(_local, label, 1) - 1))
 
 
 def ensure_ok(result, context="driver"):
