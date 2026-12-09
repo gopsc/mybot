@@ -267,8 +267,11 @@ class DnfsSource:
                 except SourceError:
                     pass  # incomplete cache: fall through and re-download
             self._download(root_id, spec, build)
-            self._install(build, cache)
-            marker.write_text(fingerprint, encoding="utf-8")
+            # The marker travels with the build so the cache is complete the
+            # instant it is renamed into place; a concurrent prepare can then
+            # recognise an identical snapshot instead of replacing it again.
+            (build / ".fingerprint").write_text(fingerprint, encoding="utf-8")
+            self._install(build, cache, fingerprint)
         except QsontNotesError as exc:
             shutil.rmtree(build, ignore_errors=True)
             if marker.is_file():
@@ -321,17 +324,24 @@ class DnfsSource:
 
     # -- cache helpers ----------------------------------------------------
     @staticmethod
-    def _install(build: Path, cache: Path) -> None:
+    def _install(build: Path, cache: Path, fingerprint: str = "") -> None:
         # Windows keeps a deleted name in delete-pending while other processes
         # (AV, indexer, a concurrent prepare) hold handles; replacing onto it
-        # then raises WinError 5. Retry briefly instead of failing the download.
+        # then raises WinError 5. A concurrent POSIX prepare can also rename
+        # between our rmtree and our replace, raising ENOTEMPTY. Both are
+        # retried, and an identical snapshot is adopted instead of overwritten.
+        marker = cache / ".fingerprint"
         for attempt in range(10):
             try:
+                if fingerprint and marker.is_file():
+                    if marker.read_text(encoding="utf-8") == fingerprint:
+                        shutil.rmtree(build, ignore_errors=True)
+                        return
                 if cache.exists():
                     shutil.rmtree(cache)
                 os.replace(build, cache)
                 return
-            except (PermissionError, FileExistsError, FileNotFoundError):
+            except OSError:
                 if attempt == 9:
                     raise
                 time.sleep(0.1 * (attempt + 1))

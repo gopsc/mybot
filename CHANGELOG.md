@@ -25,6 +25,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Two concurrent dnfs prepares of the same robot could fail with
+  `ENOTEMPTY`: one process renamed its build between the other's `rmtree` and
+  `replace`, and the loser could also delete the winner's already installed
+  identical cache. The fingerprint now travels inside the build, an identical
+  snapshot is adopted instead of overwritten, and a replace race is retried.
 - The GUI failed to start `pymybot serve` with `[Errno 2] ... '~/mybot-work'`
   when a path in `config.toml` (typically `paths.workspace`) used `~`: the raw
   value was passed to the child process as its working directory. Config paths

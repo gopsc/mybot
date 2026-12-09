@@ -375,3 +375,29 @@ def test_dnfs_command_groups_reads_remote(dnfs_server):
     result = dnfs_command(argparse.Namespace(dnfs_action="groups", pid=100, base_url=base, dnfs_config=None))
     titles = {c["title"] for c in result["children"]}
     assert {"A2", "basic", "spider", "PTU_2"} <= titles
+
+
+def test_install_adopts_a_winning_identical_snapshot(tmp_path):
+    from pymybot.source import DnfsSource
+
+    cache = tmp_path / "demo"
+    (cache / "robots").mkdir(parents=True)
+    (cache / ".fingerprint").write_text("same", encoding="utf-8")
+    (cache / "robots" / "x.sql").write_text("winner", encoding="utf-8")
+    build = tmp_path / "demo.1.tmp"
+    (build / "robots").mkdir(parents=True)
+    (build / ".fingerprint").write_text("same", encoding="utf-8")
+    (build / "robots" / "x.sql").write_text("loser", encoding="utf-8")
+
+    DnfsSource._install(build, cache, "same")
+    assert not build.exists()
+    assert (cache / "robots" / "x.sql").read_text(encoding="utf-8") == "winner"
+
+    other = tmp_path / "demo.2.tmp"
+    other.mkdir()
+    (other / ".fingerprint").write_text("new", encoding="utf-8")
+    (other / "robots").mkdir()
+    (other / "robots" / "x.sql").write_text("newer", encoding="utf-8")
+    DnfsSource._install(other, cache, "new")
+    assert (cache / ".fingerprint").read_text(encoding="utf-8") == "new"
+    assert (cache / "robots" / "x.sql").read_text(encoding="utf-8") == "newer"
