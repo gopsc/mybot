@@ -128,7 +128,8 @@ INSERT INTO Alias (name, alias) VALUES ('out', 'relay0');
 - `Vars`：数字标量，值可为数字字面量或 `$(...)`（引用其他 `@Vars` 数字）；
   供表达式与 Number 列引用。可选 `precision` 列（0..15）只影响渲染到动作参数
   的小数位，不影响表达式内部的浮点计算；`-` 表示使用缺省的 `.15g` 格式。
-- `Alias`：文本别名，把设备名间接化（动作表头 `out.test` 实际派发给 `relay0`，一层间接），
+- `Alias`：文本别名，把设备名间接化（动作表头 `$(out).test` 实际派发给 `relay0`，一层间接；
+  裸写 `out.test` 会被当成名为 `out` 的器件并报错），
   也可被普通列用 `$name` 引用填入文本（例如账号/密码）。
 - 同名 `--var`/`--var-env` 会在**激活前**覆盖 Alias/Vars 行，所以 `build()` 就要
   登录的驱动也能拿到注入值；表内仍保留声明缺省值，`query`/`hardware` 不会回显覆盖值。

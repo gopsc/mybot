@@ -13,6 +13,7 @@ from .security import MAX_BODY, dumps
 _SAFE_IDENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 _MISSING_VARIABLE = re.compile(r"Hardware variable '([^']+)' is not defined")
 _SCALARS = {"alias", "vars", "struct"}
+_SCALAR_LABELS = {"alias": "@Alias", "vars": "@Vars", "struct": "@Struct"}
 MAX_OUTPUT_BYTES = MAX_BODY
 MAX_OUTPUTS = 10_000
 
@@ -149,28 +150,30 @@ class ActionRunner:
         return value
 
     def _device(self, text: str) -> str:
+        """Resolve the ``<device>`` half of an action column.
+
+        A bare name is always the literal hardware or Reflex name; a scalar in
+        that position is refused instead of being followed, so a declaration
+        that happens to share a device's name can never retarget the column.
+        Write ``$(alias)`` to resolve a device through an ``@Alias``.
+        """
         if expr_body(text) is None:
-            name = text
-        else:
-            value = self._parameter_value(text)
-            if isinstance(value, (dict, list)):
-                raise ScriptError("Action device expression must be text, not a Struct/object/array")
-            name = render(value)
+            variable = self.registry.get(text)
+            if variable is None or variable.kind not in _SCALARS:
+                return text
+            hint = (f"write $({text}).<parameter>" if variable.kind == "alias"
+                    else "use a literal device name or a $(...) expression")
+            raise ScriptError(f"{_SCALAR_LABELS[variable.kind]} '{text}' cannot name an @Action device "
+                              f"directly; {hint}")
+        value = self._parameter_value(text)
+        if isinstance(value, (dict, list)):
+            raise ScriptError("Action device expression must be text, not a Struct/object/array")
+        name = render(value)
         variable = self.registry.get(name)
-        if variable is None or variable.kind not in _SCALARS:
-            return name
-        if variable.kind in {"vars", "struct"}:
-            raise ScriptError(f"Variable '{name}' cannot name an @Action device directly; use an expression or @Alias")
-        target = variable.read()
-        if not isinstance(target, str):
-            raise ScriptError(f"@Alias '{name}' must contain text")
-        resolved = self.registry.get(target)
-        if resolved is None:
-            if self._reflex_action(target) is None:
-                raise ScriptError(f"@Action device alias '{name}' targets undefined hardware or reflex '{target}'")
-        elif resolved.kind in _SCALARS:
-            raise ScriptError("@Action device aliases support only one level of indirection, not scalar targets")
-        return target
+        if variable is not None and variable.kind in _SCALARS:
+            raise ScriptError(f"Action device expression resolved to scalar '{name}'; "
+                              "aliases support only one level of indirection")
+        return name
 
     def _param(self, text: str) -> str:
         if expr_body(text) is not None:

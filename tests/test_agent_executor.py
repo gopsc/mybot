@@ -492,19 +492,19 @@ target sensor;
 name value precision;
 x 2.3456 2;
 @
-target.test;
+$(target).test;
 1;
 @Action
-target.test;
+$(target).test;
 2;
 @if(x>0)
-target.test;
+$(target).test;
 3;
 @
-target.test;
+$(target).test;
 4;
 @
-target.test;
+$(target).test;
 5;
 @
 @Reflex(other)
@@ -1339,7 +1339,7 @@ delay 99;
 @
 @Action
 @if(delay>=0)
-target.test;
+$(target).test;
 $(delay+delta);
 @
 @

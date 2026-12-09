@@ -25,6 +25,17 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `AgentConfig.api_key` as an explicit opt-in: the environment still wins, the
   file is created `0600`, `config show` redacts it and `config export` strips it.
 
+### Changed
+
+- An `@Alias` no longer retargets an `@Action` device or Reflex call written as a
+  bare name: `out.test` now fails at header parsing with the required rewrite in
+  the message, and the indirection must be written `$(out).test`. A scalar that
+  happens to share a device's name can no longer redirect that column silently.
+  The device position accepts a literal hardware/Reflex name or a `$(...)`
+  expression, and an expression that resolves to a scalar is refused as a second
+  hop. Scripts that used the bare form must add the parentheses; aliases in
+  expressions, captures and parameter names are unchanged.
+
 ### Fixed
 
 - Two concurrent dnfs prepares of the same robot could fail with

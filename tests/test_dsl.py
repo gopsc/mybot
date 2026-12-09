@@ -422,7 +422,7 @@ def test_dispatch_aliases_expression_headers_and_group_order():
     trace = []
     a, b = Driver("relay-2", trace=trace), Driver("b", trace=trace)
     registry, outputs = run(
-        block("Action", "$(prefix+n).$(key) b.p alias.q", "$(n+1) 4 $(text+n)", "- - -"),
+        block("Action", "$(prefix+n).$(key) b.p $(alias).q", "$(n+1) 4 $(text+n)", "- - -"),
         a, b, Alias("prefix", "relay-"), Number("n", 2), Alias("key", "angle"),
         Alias("alias", "relay-2"), Alias("text", "v="),
     )
@@ -585,8 +585,9 @@ def test_nested_control_budget_stops_before_later_actions(outer, empty):
     ("dev.$(1>0)", "1", []), ("dev.p", "garbage", []), ("dev.p", "$(1>0)", []),
     ("dev.p", "nan", []), ("dev.p", "inf", []), ("dev.p", "1_000", []),
     ("dev.p", "$(1+", []), ("n.p", "1", [Number("n", 2)]),
-    ("a.p", "1", [Alias("a", "b"), Alias("b", "dev")]),
-    ("a.p", "1", [Alias("a", "missing")]),
+    ("$(a).p", "1", [Alias("a", "b"), Alias("b", "dev")]),
+    ("a.p", "1", [Alias("a", "dev")]),
+    ("$(a).p", "1", [Alias("a", "missing")]),
     ("missing.p", "-", []),
 ])
 def test_invalid_dispatch(header, cell, extras):
@@ -597,7 +598,7 @@ def test_invalid_dispatch(header, cell, extras):
 def test_duplicate_resolved_columns_reject_before_play():
     dev = Driver()
     with pytest.raises(ScriptError, match="duplicates"):
-        run(block("Action", "a.p dev.$(key)", "1 2"), dev, Alias("a", "dev"), Alias("key", "p"))
+        run(block("Action", "$(a).p dev.$(key)", "1 2"), dev, Alias("a", "dev"), Alias("key", "p"))
     assert dev.calls == []
 
 
@@ -718,11 +719,11 @@ def test_executable_blocks_run_same_mixed_nested_body_in_order(name):
 def test_reflex_action_alias_dynamic_headers_and_duplicate_targets():
     dev = Driver()
     definitions = block("Reflex(f)", "dev.p", "$(x)")
-    run(definitions + block("Action", "target.x $(name).$(key)", "2 3"),
+    run(definitions + block("Action", "$(target).x $(name).$(key)", "2 3"),
         dev, Alias("target", "f"), Alias("name", "f"), Alias("key", "y"))
     assert dev.calls == [{"p": 2.0}]
     with pytest.raises(ScriptError, match="duplicates"):
-        run(definitions + block("Action", "target.x f.$(key)", "2 3"),
+        run(definitions + block("Action", "$(target).x f.$(key)", "2 3"),
             dev, Alias("target", "f"), Alias("key", "x"))
     assert len(dev.calls) == 1
 
@@ -784,7 +785,7 @@ def test_reflex_action_failure_restores_all_captures_without_undoing_calls(neste
                    "$(missing) - -")
     if nested:
         script += (body("Reflex(outer)", block("Alias", "name alias", "target inner"),
-                        block("Action", "target.x target.capture", "$(x) $count=reading"))
+                        block("Action", "$(target).x $(target).capture", "$(x) $count=reading"))
                    + block("Action", "outer.x outer.capture", "4 $returned=reading"))
     else:
         script += block("Action", "inner.x inner.capture", "4 $returned=reading")
@@ -932,7 +933,7 @@ def test_reflex_action_cancel_restores_scope_and_stops_later_calls():
     registry = FakeRegistry(dev, other, original)
     script = (body("Reflex(f)", block("Alias", "name alias", "target dev"),
                    block("Vars", "name value", "local 5"),
-                   block("Action", "target.p other.p", "$(x+local) 1"))
+                   block("Action", "$(target).p other.p", "$(x+local) 1"))
               + block("Action", "f.x", "2"))
     with pytest.raises(BudgetExceeded):
         ActionRunner(registry, budget).run(parse_matrices(script))
@@ -958,7 +959,7 @@ def test_reflex_action_does_not_shadow_existing_hardware_or_alias():
     dev, other = Driver("f"), Driver("other")
     script = (block("Reflex(f)", "absent.p", "9")
               + block("Reflex(target)", "absent.p", "9")
-              + block("Action", "f.x target.p", "1 2"))
+              + block("Action", "f.x $(target).p", "1 2"))
     run(script, dev, other, Alias("target", "other"))
     assert dev.calls == [{"x": 1.0}] and other.calls == [{"p": 2.0}]
 
@@ -1007,7 +1008,7 @@ def test_unused_reflex_body_is_still_checked_for_syntax_errors():
 def test_reflex_local_declarations_are_registered_on_call_with_parameter_precedence():
     dev = Driver()
     base, word, target = Number("base", 100), Alias("word", "parent"), Alias("target", "absent")
-    script = (body("Reflex(f)", "target.p target.q;$(scaled) $(word);\n",
+    script = (body("Reflex(f)", "$(target).p $(target).q;$(scaled) $(word);\n",
                    block("Vars", "name value", "scaled $(base*2)", "base 2"),
                    block("Alias", "name alias", "target dev", "word default"))
               + block("Action", "f.base f.word", '5 $("passed")')
@@ -1090,7 +1091,7 @@ def test_top_level_scalars_are_pre_registered_by_caller_not_action_runner():
     dev = Driver()
     original = Number("x", 8)
     script = (block("Vars", "name value", "x 1") + block("Alias", "name alias", "target absent")
-              + block("Action", "target.p", "$(x)"))
+              + block("Action", "$(target).p", "$(x)"))
     registry, _ = run(script, dev, original, Alias("target", "dev"))
     assert dev.calls == [{"p": 8.0}]
     assert registry.get("x") is original
@@ -1112,9 +1113,9 @@ def test_reflex_definitions_alone_do_not_execute_the_body():
 
 def test_include_preserves_multiple_reflex_definitions_and_mixed_action_order(tmp_path):
     definitions = (body("Reflex(f)", block("Alias", "name alias", "target dev"),
-                        block("Vars", "name value", "next $(x+1)"), "target.p;$(x);\n",
+                        block("Vars", "name value", "next $(x+1)"), "$(target).p;$(x);\n",
                         body("Action", body("if(x>0)", block("Action", "g.x", "$(next)"))),
-                        "target.p;$(x);\n")
+                        "$(target).p;$(x);\n")
                    + block("Reflex(g)", "dev.p", "$(x)"))
     (tmp_path / "definitions.mt").write_text(definitions, encoding="utf-8")
     script = (block("Action", "dev.p", "0") + block("Include", "path", "definitions.mt")
@@ -1495,13 +1496,13 @@ def test_generic_script_fixture(tmp_path):
         "# Scalars, an alias, and inherited expression cells.\n"
         "@Vars\nname value;\nlevel 2;\n@\n"
         "@Alias\nname alias;\noutput relay0;\n@\n"
-        "@Action\noutput.test timer-0.delay;\n$(level+1) 10;\n- -;\n@\n",
+        "@Action\n$(output).test timer-0.delay;\n$(level+1) 10;\n- -;\n@\n",
         encoding="utf-8",
     )
     assert parse_matrices(path.read_text(encoding="utf-8")) == [
         Matrix("Vars", [["name", "value"], ["level", "2"]]),
         Matrix("Alias", [["name", "alias"], ["output", "relay0"]]),
-        Matrix("Action", [["output.test", "timer-0.delay"], ["$(level+1)", "10"], ["-", "-"]]),
+        Matrix("Action", [["$(output).test", "timer-0.delay"], ["$(level+1)", "10"], ["-", "-"]]),
     ]
 
 

@@ -190,6 +190,30 @@ def test_injected_alias_and_scope_on_failure(modules):
         assert "x" not in robot.registry
 
 
+def test_action_device_alias_requires_an_explicit_expression(tmp_path):
+    """A bare @Alias name no longer retargets a column; it must be written $(alias)."""
+    (tmp_path / "Probe.lua").write_text('''
+local calls = 0
+function build(d) return {result="OK"} end
+function call(d) calls = calls + 1; return {result="OK", calls=calls, value=d.value or 0} end
+function read(d) return {result="OK", calls=calls} end
+function destroy(d) return {result="OK"} end
+''', encoding="utf-8")
+    sql = ("CREATE TABLE Probe(name String); INSERT INTO Probe(name) VALUES('dev');"
+           "CREATE TABLE Alias(name String, alias String);"
+           "INSERT INTO Alias(name,alias) VALUES('out','dev');")
+    with Robot(sql, module_paths=[tmp_path]) as robot:
+        with pytest.raises(ScriptError, match=r"write \$\(out\)\.<parameter>"):
+            robot.run("@Action\nout.value;\n1;\n@")
+        assert robot.registry["dev"].read()["calls"] == 0
+        assert robot.run("@Action\n$(out).value;\n2;\n@")[-1]["value"] == 2
+        assert robot.registry["dev"].read()["calls"] == 1
+        # The expression may produce a device name, but never a second alias hop.
+        with pytest.raises(ScriptError, match="one level of indirection"):
+            robot.run("@Alias\nname alias;\nhop out;\n@\n@Action\n$(hop).value;\n3;\n@")
+        assert robot.registry["dev"].read()["calls"] == 1
+
+
 @pytest.mark.parametrize("kind", ["lua", "python", "daemon"])
 @pytest.mark.parametrize("binding", [False, True])
 def test_session_scalars_cannot_redirect_devices(modules, kind, binding):
@@ -1119,15 +1143,15 @@ ratio 2.3456 2;
 name alias;
 label default;
 @
-target.value;
+$(target).value;
 $(x);
 @Action
 @if(x>0)
-target.value;
+$(target).value;
 $(label);
 @
 @
-target.value;
+$(target).value;
 $(ratio);
 @
 @Action
