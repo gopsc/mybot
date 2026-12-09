@@ -234,6 +234,14 @@ def test_login_whoami_captcha(notes_server):
     assert client.whoami()["login"] is True
 
 
+def test_raw_responses_obey_the_size_ceiling(notes_server, monkeypatch):
+    """get_captcha() uses raw=True; that branch must not skip the bounded read."""
+    base, _ = notes_server
+    monkeypatch.setattr("pymybot.qsont_notes.MAX_RESPONSE_BYTES", 4)
+    with pytest.raises(QsontNotesError, match="size ceiling"):
+        client_for(base).get_captcha()
+
+
 def test_login_bad_password_raises(notes_server):
     base, _ = notes_server
     with pytest.raises(QsontAuthError, match="bad credentials"):

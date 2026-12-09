@@ -182,11 +182,13 @@ class QsontNotesClient:
         with response:
             self._absorb_cookies(response.headers)
             body = response.read(MAX_RESPONSE_BYTES + 1)
+            # The ceiling applies to raw reads too (for example captcha images);
+            # returning a silently truncated body would hide the failure.
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise QsontNotesError("response exceeds the size ceiling")
             if raw:
                 headers = {key.lower(): value for key, value in response.headers.items()}
                 return body, headers
-        if len(body) > MAX_RESPONSE_BYTES:
-            raise QsontNotesError("response exceeds the size ceiling")
         return self._parse_json(body)
 
     def _handle_error(self, status: int, body: bytes):
