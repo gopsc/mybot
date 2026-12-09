@@ -35,6 +35,24 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   survived across runs on the same thread (for example the `serve` worker). The
   guard now counts the layers that are still open: sibling branches count
   toward the same 32-level budget, but the count returns to zero.
+- Reactivating a `Robot` after `deactivate()` dropped the injected simulation
+  rig: the replacement `HALManager` was built without `sim=`, so every
+  `sim://` bus fell back to a fresh `default_rig()` whose 0x40 device is a
+  read-only `PoseSensor`. Servo writes were then swallowed as success while the
+  shared world and the GUI view never moved. Agent/MCP sessions that deactivate
+  and execute again were affected (`serve` recreates the `Robot` instead).
+- Agent `web_search` buffered the whole response before extraction, so the
+  512 KiB ceiling that `web_fetch` enforces did not apply; a misbehaving
+  SearXNG endpoint could exhaust memory. The body is now streamed under the
+  same ceiling, and a non-object JSON payload is reported as a search error
+  instead of an `AttributeError`.
+- `serve` ended its stdin reader on a single non-UTF-8 byte, shutting the
+  backend down without any JSON-RPC reply. The line now answers `-32700` and
+  reading continues, matching the parse-error path the receive handler already
+  documented.
+- dnfs `raw` reads (`get_captcha`) skipped the `MAX_RESPONSE_BYTES` check and
+  returned a truncated body without an error; the ceiling now applies to that
+  branch too.
 
 ### Changed
 
