@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import ctypes
 import json
 import math
 import re
@@ -55,9 +56,28 @@ def round_half_up(value: float, digits: int) -> float:
         return math.copysign(math.floor(abs(scaled) + 0.5), value) / 10.0 ** digits
 
 
+class NativeStopEvent(threading.Event):
+    """A threading.Event whose aligned stop word can also be read by native code."""
+
+    def __init__(self):
+        super().__init__()
+        self.native_flag = ctypes.c_uint32()
+        self._writers = threading.RLock()
+
+    def set(self):
+        with self._writers:
+            self.native_flag.value = 1
+            super().set()
+
+    def clear(self):
+        with self._writers:
+            super().clear()
+            self.native_flag.value = 0
+
+
 class Budget:
     def __init__(self, stop_event=None, timeout=None, cancel=None):
-        self.stop_event = stop_event if stop_event is not None else threading.Event()
+        self.stop_event = stop_event if stop_event is not None else NativeStopEvent()
         # Per-request cancellation; unlike stop_event it does not stop daemons.
         self.cancel = cancel
         self.deadline = time.monotonic() + timeout if timeout and timeout > 0 else None
@@ -67,6 +87,10 @@ class Budget:
             raise BudgetExceeded("Stop requested; halting hardware dispatch")
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise BudgetExceeded("Action script execution timed out")
+
+
+_NATIVE_BUDGET_CHECK = Budget.check
+_NATIVE_EVENT_CHECK = NativeStopEvent.is_set
 
 
 @contextmanager
@@ -134,24 +158,68 @@ class Number(Variable):
         super().__init__(name)
         self.precision = parse_digits(precision, name=name, column="precision")
         self.round_to = parse_digits(round_to, name=name, column="round")
-        self.value = str(value)
-        body = expr_body(self.value)
-        self.expression = Expression(body) if body is not None else None
         self.resolver = resolver
-        if self.expression is None:
+        self.expression = None
+        self._raw = value
+        self._text = _MISSING
+        self._literal = None
+        if type(value) is float and math.isfinite(value):
+            self._literal = value
+        elif type(value) is int and value.bit_length() <= 1023:
+            self._literal = float(value)
+        else:
+            self.value = str(value)
+            body = expr_body(self.value)
+            self.expression = Expression(body) if body is not None else None
+        self._cached_digits = None
+        self._rounded = self._literal
+        if self.expression is None and (self._literal is None or self.round_to is not None
+                                        or type(self) is not Number or getattr(_local, "numeric", 0) >= 32):
             self.numeric()
 
+    @property
+    def value(self):
+        if self._text is _MISSING:
+            self._text = str(self._raw)
+        return self._text
+
+    @value.setter
+    def value(self, text):
+        self._text = text
+        self._raw = text
+        self._literal = None
+        self._rounded = None
+
+    def _literal_number(self):
+        # Assignment to value clears both caches. A round column edit only
+        # invalidates the rounded result, leaving the parsed Float64 available.
+        if self._rounded is not None and self._cached_digits == self.round_to:
+            return self._rounded
+        if self._literal is None:
+            self._literal = parse_number(self.value)
+        number = self._literal
+        self._rounded = round_half_up(number, self.round_to) if self.round_to is not None else number
+        self._cached_digits = self.round_to
+        return self._rounded
+
     def numeric(self):
+        return self._numeric(None)
+
+    def _numeric(self, evaluate):
+        """An optional native evaluator inherits this binding's resolver and depth guard."""
         with depth_guard("numeric"):
             try:
-                value = self.expression.evaluate(self.resolver) if self.expression else parse_number(self.value)
+                if self.expression is None:
+                    return self._literal_number()
+                if evaluate is None:
+                    value = self.expression.evaluate(self.resolver)
+                else:
+                    value = evaluate(self.expression, self.resolver)
             except (TypeError, ValueError) as exc:
                 raise ScriptError(f"@Vars '{self.name}' is not numeric: {self.value}") from exc
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ScriptError(f"@Vars '{self.name}' must be a finite number")
             number = float(value)
-            # round_to changes the value itself (expressions, Reflex and driver
-            # arguments); precision stays the display-only column.
             return round_half_up(number, self.round_to) if self.round_to is not None else number
 
     def format(self, value=None):
@@ -163,6 +231,10 @@ class Number(Variable):
 
     def play(self, params):
         return self.format()
+
+
+_NATIVE_NUMBER_READ = Number.numeric
+_NATIVE_NUMBER_READ_IMPL = Number._numeric
 
 
 class Struct(Variable):
@@ -201,10 +273,19 @@ def _claim_override(get, flow_refs, name, variable, shadow_struct):
         raise ScriptError(f"Cannot replace Struct '{name}' with another variable type")
 
 
-class Registry:
+class _BindingVersions:
+    # A fork reads its parent live. Share one monotonic mutation counter across
+    # that tree so a cached target can check all ancestors in constant time.
+    @property
+    def binding_version(self):
+        return self._clock[0]
+
+
+class Registry(_BindingVersions):
     def __init__(self):
         self._base = {}
         self._overrides = {}
+        self._clock = [0]
         self.flow_refs = set()
 
     def get(self, name, default=None):
@@ -238,14 +319,17 @@ class Registry:
         if variable.name in self:
             raise ScriptError(f"Duplicate hardware variable name '{variable.name}'")
         self._base[variable.name] = variable
+        self._clock[0] += 1
 
     def remove(self, name):
+        self._clock[0] += 1
         self._overrides.pop(name, None)
         return self._base.pop(name)
 
     def override(self, name, variable, *, shadow_struct=False):
         _claim_override(self.get, self.flow_refs, name, variable, shadow_struct)
         self._overrides[name] = variable
+        self._clock[0] += 1
 
     def fork(self):
         """A branch-local view for @Parallel: reads fall back, writes stay local."""
@@ -254,6 +338,7 @@ class Registry:
     def absorb(self, fork):
         """Merge a finished branch's writes back into this scope."""
         self._overrides.update(fork._overrides)
+        self._clock[0] += 1
 
     @contextmanager
     def scope(self, names):
@@ -266,6 +351,7 @@ class Registry:
         try:
             yield self
         finally:
+            self._clock[0] += 1
             for name, value in saved.items():
                 if value is _MISSING:
                     self._overrides.pop(name, None)
@@ -279,6 +365,7 @@ class Registry:
             yield self
         finally:
             self._overrides = previous
+            self._clock[0] += 1
 
     def resolve(self, name):
         var = self.require(name)
@@ -297,7 +384,7 @@ class Registry:
         return var.numeric()
 
 
-class _Fork:
+class _Fork(_BindingVersions):
     """Branch-local registry view used by @Parallel.
 
     Reads fall through to the parent and writes stay here until the branch
@@ -309,6 +396,7 @@ class _Fork:
     def __init__(self, parent):
         self._parent = parent
         self._overrides = {}
+        self._clock = parent._clock
         self.flow_refs = parent.flow_refs
 
     def get(self, name, default=None):
@@ -351,6 +439,7 @@ class _Fork:
         try:
             yield self
         finally:
+            self._clock[0] += 1
             for name, value in saved.items():
                 if value is _MISSING:
                     self._overrides.pop(name, None)
@@ -364,16 +453,19 @@ class _Fork:
             yield self
         finally:
             self._overrides = previous
+            self._clock[0] += 1
 
     def override(self, name, variable, *, shadow_struct=False):
         _claim_override(self.get, self.flow_refs, name, variable, shadow_struct)
         self._overrides[name] = variable
+        self._clock[0] += 1
 
     def fork(self):
         return _Fork(self)
 
     def absorb(self, fork):
         self._overrides.update(fork._overrides)
+        self._clock[0] += 1
 
     def resolve(self, name):
         var = self.require(name)

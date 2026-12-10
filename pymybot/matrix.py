@@ -6,13 +6,13 @@ import json
 import math
 import re
 
+from .compiler.lexer import Lexeme, scan
 from .errors import ScriptError
 
 MAX_BLOCK_DEPTH = 32
 MAX_SCRIPT_BYTES = 8 * 1024 * 1024
 _STRUCT = re.compile(r"Struct\(([A-Za-z_][A-Za-z_0-9]*)\)\Z")
 _REFLEX = re.compile(r"Reflex\(([A-Za-z_][A-Za-z_0-9-]*)\)\Z")
-_STRUCT_END = re.compile(r"@[ \t]*(?:#[^\n]*)?(?=\n|$)")
 
 
 def reflex_name(name: str) -> str | None:
@@ -160,181 +160,85 @@ def split_action_column(text: str) -> tuple[str, str]:
 @dataclass
 class _Frame:
     matrix: Matrix
+    header_token: Lexeme
     pending: list[list[str]] = field(default_factory=list)
     cells: list[str] = field(default_factory=list)
-    token: list[str] = field(default_factory=list)
-    json_chars: list[str] = field(default_factory=list)
-    json_header_line: int = 0
+    row_tokens: list[list[Lexeme]] = field(default_factory=list)
+    cell_tokens: list[Lexeme] = field(default_factory=list)
+    json_token: Lexeme | None = None
 
-    def item(self) -> None:
-        if self.token:
-            self.cells.append("".join(self.token))
-            self.token.clear()
-
-    def line(self, line: int) -> None:
-        self.item()
+    def line(self, token: Lexeme, track: bool) -> None:
         if not self.cells:
             return
-        compound = is_control(self.matrix.name) or reflex_name(self.matrix.name) is not None or self.matrix.children
-        rows = self.pending if compound else self.matrix.rows
-        if rows and len(rows[0]) != len(self.cells):
-            raise ScriptError(f"Matrix line {line}: got {len(self.cells)} cells, expected "
-                              f"{len(rows[0])} (header column count)")
-        rows.append(self.cells)
+        if is_parallel(self.matrix.name):
+            raise ScriptError("@Parallel takes child blocks such as @Action, not its own matrix rows")
+        if self.pending and len(self.pending[0]) != len(self.cells):
+            raise ScriptError(f"Matrix line {token.line}: got {len(self.cells)} cells, expected "
+                              f"{len(self.pending[0])} (header column count)")
+        self.pending.append(self.cells)
         self.cells = []
+        if track:
+            self.row_tokens.append(self.cell_tokens)
+            self.cell_tokens = []
 
-    def flush(self) -> None:
-        if self.cells or self.token:
+    def flush(self, annotations, *, nested: bool) -> None:
+        if self.cells:
             raise ScriptError("Data row must end with ';' before an @ block boundary")
-        if self.pending:
-            self.matrix.children.append(Matrix("Action", self.pending))
-            self.pending = []
+        if not self.pending:
+            return
+        if nested or self.matrix.children or is_control(self.matrix.name) or reflex_name(self.matrix.name) is not None:
+            implicit = Matrix("Action", self.pending)
+            self.matrix.children.append(implicit)
+            if annotations is not None:
+                annotations[id(implicit)] = (None, self.row_tokens, None, None)
+            self.row_tokens = []
+        else:
+            self.matrix.rows = self.pending
+        self.pending = []
 
 
-def parse_matrices(text: str) -> list[Matrix]:
-    """Parse all top-level blocks.
-
-    Whitespace, ``;`` and ``#`` delimit cells only outside a double-quoted
-    segment. A quoted segment is kept verbatim (quotes included) and must close
-    on the same line; use ``\\n`` inside an expression string for a newline.
-    """
-    if len(text.encode("utf-8")) > MAX_SCRIPT_BYTES:
-        raise ScriptError(f"Script exceeds the {MAX_SCRIPT_BYTES} byte limit")
-    # CRLF and LF have identical semantics on every host.
-    text = text.replace("\r\n", "\n")
+def parse_matrices(text: str, *, _annotations: dict | None = None) -> list[Matrix]:
+    """Parse .mt source. Pass through the same scanner for source-mapped and runtime parsing."""
     stack: list[_Frame] = []
     out: list[Matrix] = []
-    scratch = _Frame(Matrix(""))
-    header: list[str] = []
-    line = 1
-    at_start, comment, naming = True, False, False
-    quoted, escaped = False, False
-
-    def builder() -> _Frame:
-        return stack[-1] if stack else scratch
-
-    def commit_header() -> None:
-        name = "".join(header)
-        header.clear()
-        if not name:
-            if not stack:
-                raise ScriptError(f"Line {line}: extra '@', no block to close")
-            frame = stack.pop()
-            frame.flush()
-            (stack[-1].matrix.children if stack else out).append(frame.matrix)
-        else:
+    for token in scan(text):
+        if token.kind == "header":
+            name = token.text
             if name == "Trigger" or name.startswith("Trigger("):
                 raise ScriptError("@Trigger is not supported; call @Reflex(name) from @Action")
             if reflex_name(name) is not None and stack:
                 raise ScriptError("@Reflex definitions may only appear at the top level")
-            is_struct = struct_name(name) is not None
             if stack:
                 parent = stack[-1]
                 if not (parent.matrix.name == "Action" or is_control(parent.matrix.name)
-                        or is_parallel(parent.matrix.name)
-                        or reflex_name(parent.matrix.name) is not None):
-                    raise ScriptError(f"Line {line}: leaf @{parent.matrix.name} "
+                        or is_parallel(parent.matrix.name) or reflex_name(parent.matrix.name) is not None):
+                    raise ScriptError(f"Line {token.line}: leaf @{parent.matrix.name} "
                                       f"cannot contain nested @{name[:160]}")
-                if parent.matrix.name == "Action" and parent.matrix.rows:
-                    parent.pending, parent.matrix.rows = parent.matrix.rows, []
-                parent.flush()
+                parent.flush(_annotations, nested=True)
             if len(stack) >= MAX_BLOCK_DEPTH:
                 raise ScriptError(f"Block nesting depth exceeds {MAX_BLOCK_DEPTH}")
-            if is_struct:
-                stack.append(_Frame(Matrix(name, json_text=""), json_header_line=line))
-            else:
-                stack.append(_Frame(Matrix(name)))
-
-    line_prefix = True
-    for index, char in enumerate(text):
-        at_line_prefix = line_prefix
-        if char == "\n":
-            line_prefix = True
-        elif char not in " \t\r":
-            line_prefix = False
-        if stack and stack[-1].matrix.json_text is not None and not naming and not comment:
-            frame = stack[-1]
-            if line == frame.json_header_line:
-                if char == "#":
-                    comment = True
-                elif char == "\n":
-                    line += 1
-                elif char not in " \t\r":
-                    raise ScriptError("Struct JSON must start on the line after its declaration")
-                continue
-            if char == "@" and at_line_prefix and _STRUCT_END.match(text, index):
-                frame = stack.pop()
-                frame.matrix.json_text = parse_struct_json("".join(frame.json_chars))
-                (stack[-1].matrix.children if stack else out).append(frame.matrix)
-                at_start = True
-            else:
-                frame.json_chars.append(char)
-                if char == "\n":
-                    line += 1
-            continue
-        if quoted:
-            if char == "\n":
-                raise ScriptError(
-                    f"Line {line}: unterminated quoted string; close it before the "
-                    "line ends (use \\n inside an expression string for a newline)")
-            target = header if naming else builder().token
-            target.append(char)
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                quoted = False
-            continue
-        if not comment and char == "#":
-            comment = True
-            if naming:
-                commit_header()
-                naming = False
-            else:
-                builder().item()
-        elif comment:
-            if char == "\n":
-                at_start, comment = True, False
-                line += 1
-        elif char == '"':
-            at_start = False
-            quoted, escaped = True, False
-            (header if naming else builder().token).append(char)
-        elif at_start and char in " \t\r":
-            continue
-        elif at_start and char == "\n":
-            line += 1
-        elif at_start and char == "@":
-            at_start, naming = False, True
-            header.clear()
-        elif at_start:
-            at_start = False
-            if char == ";":
-                builder().line(line)
-                at_start = True
-            else:
-                builder().token.append(char)
-        elif naming and char in " \t\r\n":
-            commit_header()
-            naming, at_start = False, True
-            if char == "\n":
-                line += 1
-        elif naming:
-            header.append(char)
-        elif char in " \t\r\n":
-            builder().item()
-            if char == "\n":
-                line += 1
-        elif char == ";":
-            builder().line(line)
-            at_start = True
+            stack.append(_Frame(Matrix(name), token))
+        elif not stack:
+            if token.kind == "close":
+                raise ScriptError(f"Line {token.line}: extra '@', no block to close")
+            raise ScriptError(f"Line {token.line}: token outside an @ block")
+        elif token.kind == "close":
+            frame = stack.pop()
+            frame.flush(_annotations, nested=False)
+            if _annotations is not None:
+                _annotations[id(frame.matrix)] = (frame.header_token, frame.row_tokens, frame.json_token, token)
+            (stack[-1].matrix.children if stack else out).append(frame.matrix)
+        elif token.kind == "json":
+            stack[-1].matrix.json_text = parse_struct_json(token.text)
+            if _annotations is not None:
+                stack[-1].json_token = token
+        elif token.kind == "row_end":
+            stack[-1].line(token, _annotations is not None)
         else:
-            builder().token.append(char)
-    if quoted:
-        raise ScriptError(f"EOF at line {line}: unterminated quoted string")
-    if naming:
-        commit_header()
+            stack[-1].cells.append(token.text)
+            if _annotations is not None:
+                stack[-1].cell_tokens.append(token)
     if stack:
+        line = text.count("\n") + 1
         raise ScriptError(f"EOF at line {line}: unclosed block @{stack[-1].matrix.name[:160]}")
     return out

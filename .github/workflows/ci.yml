@@ -32,7 +32,7 @@ jobs:
       - name: Install
         run: python -m pip install "ruff>=0.17,<1"
       - name: Ruff
-        run: ruff check pymybot tests tools build_support.py
+        run: ruff check pymybot formal tests tools build_support.py
       - name: Docs/skill sync
         run: python -I tools/check_docs_skill_sync.py
       - name: Release metadata
@@ -61,6 +61,14 @@ jobs:
         run: python -I tools/ci_smoke.py base
       - name: Tests
         run: python -m pytest -q
+
+      - name: Verify MT compiler, SMT obligations and native DSL replay
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install -e ".[compiler,formal]"
+          python -m formal.run_proofs
+          MT_EDGE_SANITIZERS=1 python -m pytest -q tests/test_compiler_*.py tests/test_formal_z3.py
+          PYTHONPATH=tests python -m pytest -q -p compiler_oracle tests/test_dsl.py
 
   windows:
     name: pytest / Windows

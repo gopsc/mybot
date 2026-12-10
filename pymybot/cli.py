@@ -19,7 +19,7 @@ import time
 from . import __version__
 from . import config as userconfig
 from .errors import AgentInterrupted, ScriptError
-from .hardware import Budget, ensure_ok, safe_ident
+from .hardware import Budget, NativeStopEvent, ensure_ok, safe_ident
 from .include import expand_includes
 from .matrix import parse_matrices
 from .paths import asset_path, frozen
@@ -124,7 +124,8 @@ def parser():
                         " accepted before or after the command, and shared by every entry point")
     commands = p.add_subparsers(dest="command", required=True)
     descriptions = {
-        "check": "Statically validate structure SQL, modules/references and optional action Includes",
+        "check": "Statically validate structure SQL and action syntax, types and references",
+        "compile": "Compile an action script for an edge controller without activating hardware",
         "discover": "Enumerate host UART/FTDI/I2C/SPI devices read-only and suggest structure SQL",
         "hardware": "List declared hardware without probing or activating it",
         "scripts": "List relative .mt script paths without executing Lua",
@@ -366,9 +367,18 @@ def parser():
                              help="robot name in dnfs.toml (default: the --robot value)")
         command.add_argument("--refresh", action="store_true",
                              help="force re-download of the dnfs cache instead of reusing a matching fingerprint")
-        if name in {"check", "run", "agent"}:
+        if name in {"check", "run", "compile", "agent"}:
             command.add_argument("--input", metavar="MT", help="direct action script (agent entry requires --no-agent);"
                                  " defaults to the config file for run")
+        if name == "compile":
+            command.add_argument("--emit", choices=("cir", "ll", "bc", "obj", "so"), required=True)
+            command.add_argument("--target", help="LLVM target triple (defaults to host)")
+            command.add_argument("--opt", type=bounded_int(0, 3), default=2)
+            command.add_argument("--verify-z3", action="store_true", help="run SMT and per-program checks")
+            command.add_argument("--stats", action="store_true", help="include lowering counts and proof names in stdout JSON")
+            command.add_argument("-o", "--output", help="output file (defaults to input with format suffix)")
+        if name == "run":
+            command.add_argument("--backend", choices=("auto", "interpreter", "llvm"), default="auto")
         if name in {"query", "apply-sql"}:
             command.add_argument("--sql", required=True, metavar="TEXT", help="SQL text (at most 8 MiB)")
         if name in {"run", "sample", "apply-sql", "agent"}:
@@ -460,7 +470,7 @@ def parser():
     return p
 
 
-ROBOT_COMMANDS = {"check", "hardware", "query", "run", "sample", "apply-sql", "agent", "mcp"}
+ROBOT_COMMANDS = {"compile", "check", "hardware", "query", "run", "sample", "apply-sql", "agent", "mcp"}
 BINDING_COMMANDS = ROBOT_COMMANDS | {"scripts"}
 
 
@@ -588,7 +598,7 @@ def parse_args(argv=None):
     if arguments in (["--version"], ["-V"]):
         print(f"pymybot {__version__}")
         raise SystemExit(0)
-    commands = {"check", "hardware", "scripts", "query", "run", "sample", "apply-sql",
+    commands = {"compile", "check", "hardware", "scripts", "query", "run", "sample", "apply-sql",
                  "agent", "gui", "serve", "mcp", "doctor", "sessions", "prompts", "roles", "new",
                  "discover", "assets", "dnfs", "config"}
     # --no-gui is a top-level switch: the GUI is the default entry, so drop it
@@ -623,7 +633,7 @@ def parse_args(argv=None):
     preset = settings.preset(defaults.get("robot", "")) if command in ROBOT_COMMANDS else {}
     build = parser()
     seed = _seed_defaults(settings, command, preset, _requests_dnfs(arguments),
-                          with_input=command in {"run", "check"} or "--no-agent" in arguments,
+                          with_input=command in {"run", "check", "compile"} or "--no-agent" in arguments,
                           agent_options="--no-agent" not in arguments)
     # --module-path replaces the search path, so a config default must not be
     # appended to; apply it after parsing only when the flag is absent.
@@ -641,11 +651,12 @@ def parse_args(argv=None):
         raise UsageError(str(exc)) from None
     args.api_key = (userconfig.agent_fallbacks(settings)["api_key"]
                     if command == "agent" and not getattr(args, "no_agent", False) else None)
-    if command in ROBOT_COMMANDS and not getattr(args, "robot", None):
+    if (command in ROBOT_COMMANDS and not getattr(args, "robot", None)
+            and not (command == "check" and args.input)):
         raise UsageError(f"--robot is required; pass it or set [defaults] robot / [robots.<name>] robot in "
                          f"{settings.path}")
-    if command == "run" and not getattr(args, "input", None):
-        raise UsageError(f"--input is required for run; pass it or set robots.<name>.input in {settings.path}")
+    if command in {"compile", "run"} and not getattr(args, "input", None):
+        raise UsageError(f"--input is required for {command}; pass it or set robots.<name>.input in {settings.path}")
     # --robot/--input default to the bundled asset roots: an absolute path or a
     # path that already exists relative to CWD wins, otherwise a bare or relative
     # name resolves under the bundled robots/scripts root. With --source dnfs the
@@ -1244,7 +1255,25 @@ def execute(args, stop):
     if getattr(args, "input", None):
         path = Path(args.input).absolute()
         action, base_dir = read_file(path), path.parent
-        matrices = expand_includes(parse_matrices(action), base_dir, bindings)
+        if args.command in {"check", "compile"}:
+            from .compiler.ast import parse_source
+            parsed = parse_source(action).to_matrices()
+        else:
+            parsed = parse_matrices(action)
+        matrices = expand_includes(parsed, base_dir, bindings)
+        if args.command == "compile":
+            from .compiler.backend import emit
+            from .sql import load_structure
+            suffix = {"cir": ".cir.json", "obj": ".o"}.get(args.emit, "." + args.emit)
+            output = Path(args.output).expanduser() if args.output else path.with_suffix(suffix)
+            if output.resolve() in {path.resolve(), Path(args.robot).resolve()}:
+                raise UsageError("Compiler output would overwrite an input")
+            return emit(matrices, load_structure(read_file(args.robot)), bindings, output=output,
+                        kind=args.emit, target=args.target, opt=args.opt, verify_z3=args.verify_z3, stats=args.stats)
+        if args.command == "check" and not args.robot:
+            from .compiler.sema import check_matrices
+            check_matrices(matrices, bindings=bindings)
+            return {"valid": True, "activated": False, "tables": [], "action_blocks": [m.name for m in matrices]}
     if hasattr(args, "sql"):
         checked_text(args.sql)
     if args.command == "sample":
@@ -1256,6 +1285,9 @@ def execute(args, stop):
                   allow_hardware=getattr(args, "allow_hardware", False), vars=bindings)
     robot._validate(robot.tables)
     if args.command == "check":
+        if matrices is not None:
+            from .compiler.sema import check_matrices
+            check_matrices(matrices, robot.tables, bindings)
         return {"valid": True, "activated": False, "tables": list(robot.tables),
                 "action_blocks": [matrix.name for matrix in matrices] if matrices is not None else None}
     if args.command == "hardware":
@@ -1271,7 +1303,8 @@ def execute(args, stop):
     try:
         robot.active()
         if args.command == "run":
-            return {"outputs": robot.run(action, base_dir=str(base_dir), vars=bindings, timeout=args.timeout)}
+            return {"outputs": robot.run(action, base_dir=str(base_dir), vars=bindings, timeout=args.timeout,
+                                         backend=getattr(args, "backend", "auto"))}
         if args.command == "sample":
             return sample(robot, args, stop)
         return {"output": robot.apply_sql(args.sql)}
@@ -1339,7 +1372,7 @@ def utf8_streams():
 def main(argv=None):
     utf8_streams()
     disable_windows_faulthandler()
-    stop = threading.Event()
+    stop = NativeStopEvent()
     handlers = {}
     args = None
     # Detect the protocol command before parsing: even usage errors must not

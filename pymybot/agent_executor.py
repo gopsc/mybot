@@ -26,7 +26,8 @@ from .errors import BudgetExceeded, ScriptError
 from .hal import HALManager
 from .hardware import Budget, ensure_ok, safe_ident
 from .include import MAX_INCLUDE_BYTES, _Expander, expand_includes
-from .matrix import is_control, parse_matrices, reflex_name
+from .compiler.canonical import freeze_matrices
+from .matrix import parse_matrices
 from .robot import MAX_BINDING_BYTES, Robot
 from .security import MAX_BODY, SecurityError, checked_text, dumps
 from .sql import parse_sql
@@ -295,29 +296,7 @@ class _Scripts:
             pending.extend(matrix.children)
         matrices = (_PinnedExpander(path.parent, self, check, bindings).run(matrices) if directives
                     else expand_includes(matrices, path.parent, bindings))
-        lines = []
-
-        def render(seq, *, implicit=False):
-            if (implicit and len(seq) == 1 and seq[0].name == "Action"
-                    and seq[0].rows and not seq[0].children):
-                # An explicit wrapper would consume an extra level of the block-depth budget.
-                lines.extend(" ".join(row) + ";\n" for row in seq[0].rows)
-                return
-            for matrix in seq:
-                if matrix.name.strip() in {"Include", "Merge"}:
-                    raise SecurityError("Unexpanded file directive")
-                lines.append("@" + matrix.name + "\n")
-                if matrix.json_text is not None:
-                    lines.append(matrix.json_text + "\n")
-                else:
-                    lines.extend(" ".join(row) + ";\n" for row in matrix.rows)
-                render(matrix.children, implicit=is_control(matrix.name) or reflex_name(matrix.name) is not None)
-                lines.append("@\n")
-
-        render(matrices)
-        frozen = checked_text("".join(lines))
-        if parse_matrices(frozen) != matrices:
-            raise SecurityError("Cannot losslessly freeze action script")
+        frozen = freeze_matrices(matrices)
         self.check(path)
         check()
         # Robot.run receives only this immutable, expanded snapshot. In particular,

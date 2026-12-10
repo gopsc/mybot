@@ -7,7 +7,9 @@ recursive-include scripts *.mt
 recursive-include skills *.md
 recursive-include prompts *.md *.json
 recursive-include docs *.md *.png
+recursive-include docs/benchmarks *.json
 recursive-include tools *.py *.spec *.ps1 *.ico
+include tools/bench_dsl_edge.c
 recursive-include tests *.py
 include pymybot/py.typed
 include .github/CONTRIBUTING.md

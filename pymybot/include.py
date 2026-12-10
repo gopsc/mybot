@@ -221,7 +221,7 @@ class _Expander:
         except (OSError, RuntimeError, ValueError):
             raise ScriptError(f"Cannot open include file {str(path)[-180:]!r}") from None
 
-    def read(self, path: Path) -> list[Matrix]:
+    def read_bytes(self, path: Path) -> bytes:
         # Read at most the remaining budget plus one byte, never an unbounded
         # read followed by a size check. No O_NOFOLLOW or other POSIX dependency.
         remaining = min(MAX_INCLUDE_BYTES, MAX_INCLUDE_BYTES - self.total_bytes)
@@ -239,6 +239,10 @@ class _Expander:
         if len(data) > remaining:
             raise ScriptError("Included scripts exceed the byte limit")
         self.total_bytes += len(data)
+        return data
+
+    def read(self, path: Path) -> list[Matrix]:
+        data = self.read_bytes(path)
         try:
             return parse_matrices(data.decode("utf-8"))
         except (UnicodeError, ScriptError) as exc:
@@ -388,12 +392,12 @@ class _Expander:
         return out
 
 
-def expand_includes(matrices: list[Matrix], base_dir: Path, bindings=None) -> list[Matrix]:
+def expand_includes(matrices: list[Matrix], base_dir: Path, bindings=None, *, expander=_Expander) -> list[Matrix]:
     """Expand Include copies, local nested Merges, then top-level Merge trees."""
     pending = list(matrices)
     while pending:
         matrix = pending.pop()
         if matrix.name.strip() in {"Include", "Merge"}:
-            return _Expander(Path(base_dir), bindings).run(matrices)
+            return expander(Path(base_dir), bindings).run(matrices)
         pending.extend(matrix.children)
     return matrices  # No file directives: no filesystem access or reordering.

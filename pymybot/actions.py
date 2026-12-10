@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 
 from .errors import ScriptError
 from .expr import Expression, Reference, evaluation_guard, expr_body, parse_number, render
 from .hardware import Alias, Number, Struct, depth_guard, parse_digits
 from .matrix import MAX_BLOCK_DEPTH, Matrix, is_control, is_parallel, reflex_name, split_action_column, struct_name
+from .receipt_size import compact_json_size
 from .security import MAX_BODY, dumps
 
 _SAFE_IDENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
@@ -26,7 +28,7 @@ class _OutputCollector:
         self.size = 0
 
     def add(self, value):
-        size = len(dumps(value).encode("utf-8"))
+        size = compact_json_size(value)
         if len(self.items) >= self.max_items:
             raise ScriptError(f"Action output budget exceeded: more than {self.max_items} "
                               "results; remaining actions were not run")
@@ -141,7 +143,10 @@ class ActionRunner:
             return expression.evaluate_value(self.registry.resolve)
 
     def _parameter_value(self, text: str):
-        value = self._value_json(Expression(expr_body(text)))
+        return self._parameter_result(self._value_json(Expression(expr_body(text))))
+
+    @staticmethod
+    def _parameter_result(value):
         if value is None:
             raise ScriptError("@Action $(...) cannot produce null; select a non-null field")
         if isinstance(value, bool):
@@ -164,7 +169,9 @@ class ActionRunner:
                     else "use a literal device name or a $(...) expression")
             raise ScriptError(f"{_SCALAR_LABELS[variable.kind]} '{text}' cannot name an @Action device "
                               f"directly; {hint}")
-        value = self._parameter_value(text)
+        return self._device_result(self._parameter_value(text))
+
+    def _device_result(self, value):
         if isinstance(value, (dict, list)):
             raise ScriptError("Action device expression must be text, not a Struct/object/array")
         name = render(value)
@@ -197,8 +204,6 @@ class ActionRunner:
         return reference.name, keys, path
 
     def _apply_capture(self, result: dict, var: str, keys: tuple, path: str) -> None:
-        from .hardware import Alias, Number
-
         value = result
         for segment in path.split("."):
             if not isinstance(value, dict) or segment not in value:
@@ -214,7 +219,8 @@ class ActionRunner:
             elif existing.kind == "vars":
                 if not numeric:
                     raise ScriptError(f"Capture target @Vars '{var}' requires a numeric field")
-                render(value)
+                if type(value) is not float or not math.isfinite(value):
+                    render(value)
                 variable = Number(var, float(value), precision=getattr(existing, "precision", None),
                                   round_to=getattr(existing, "round_to", None))
             elif existing.kind == "alias":
@@ -222,7 +228,8 @@ class ActionRunner:
             else:
                 raise ScriptError(f"Cannot capture into driver/daemon '{var}'; target must be @Vars/@Alias")
         elif numeric:
-            render(value)
+            if type(value) is not float or not math.isfinite(value):
+                render(value)
             variable = Number(var, float(value))
         elif isinstance(value, str):
             variable = Alias(var, value)
