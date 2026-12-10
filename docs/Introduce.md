@@ -276,7 +276,9 @@ class Driver:
 {"ok":true,"command":"run","outputs":[{"result":"OK","ping":1.0}]}
 ```
 
-想看更完整的 Python 驱动写法，读 `demos/sim_spider`：`Servo.py` 把角度换算成 PCA9685 寄存器帧，整条链路跑在 `sim://` 仿真总线上，同样不碰硬件。
+想看更完整的驱动链路，读 `demos/sim_spider`：它的结构直接复用 dnfs `basic` 的真实 `Servo.lua`
+与 `PCA9685.lua`（角度 → 限位/反向 → PCA9685 寄存器帧），整条链路跑在 `sim://` 仿真总线上，
+同样不碰硬件，且动作脚本可与真实蜘蛛共用。
 
 TCP 可直接由 MT 控制：结构只配置 `name`、`host`、`port`，动作用 `connect`、`close`、
 `timeout`、`num_recv`、`send_hex`、`send_str`、`recv_hex`、`recv_str`（操作表见

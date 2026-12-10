@@ -9,6 +9,7 @@ from pymybot.runtime import DriverRuntime
 from pymybot.sim import default_spider_rig
 
 DEMO = Path(__file__).resolve().parents[1] / "demos" / "sim_spider"
+BASIC = Path(__file__).resolve().parent / "fixtures" / "basic"
 
 
 def test_hal_sim_camera_renders_png():
@@ -48,7 +49,7 @@ def test_runtime_allows_sim_camera_without_hardware(tmp_path):
 def test_demo_camera_driver_reads_a_frame():
     rig = default_spider_rig()
     robot = Robot((DEMO / "spider_sim.sql").read_text(encoding="utf-8"),
-                  module_paths=[DEMO / "modules"], sim=rig)
+                  module_paths=[DEMO / "modules", BASIC], sim=rig)
     robot.active()
     try:
         result = robot.registry.require("spider_cam").read()
