@@ -75,3 +75,17 @@ def test_physics_is_deterministic():
     snapshot = first.snapshot()
     assert {"roll", "pitch"} <= set(snapshot["pose"])
     assert "velocity" in snapshot and "contact" in snapshot
+
+
+def test_thigh_angle_lifts_the_limb():
+    """Physical thigh 180 deg is the vertical stand; lowering it lifts the limb.
+
+    Servo.lua reverses the thigh servos, so the action angle s*.A rising drives the
+    physical angle down from 180 -- the leg must rise, not sink.
+    """
+    world = _world()
+    world.joints[1] = 180.0
+    standing = world._leg_support(0)
+    world.joints[1] = 150.0
+    lifted = world._leg_support(0)
+    assert lifted < standing - 0.005
