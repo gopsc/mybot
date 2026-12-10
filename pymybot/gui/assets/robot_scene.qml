@@ -9,7 +9,7 @@ View3D {
     id: view
     property var legAngles: [0, 0, 0, 0]
     property var legHip: [90, 90, 90, 90]
-    property var legThigh: [60, 60, 60, 60]
+    property var legThigh: [180, 180, 180, 180]
     property var legClaw: [25, 25, 25, 25]
     property real gimbalYaw: 0
     property real gimbalPitch: -5
@@ -275,7 +275,9 @@ View3D {
                         }
                         Node {
                             position: Qt.vector3d(80, -10, 0)
-                            eulerRotation.z: 10 + (60 - view.legThigh[index])
+                            // Servo.lua reverses the thigh servos (max<0): physical
+                            // 180 deg is vertical/standing; smaller angles lift it.
+                            eulerRotation.z: 10 + (180 - view.legThigh[index])
 
                             Model {
                                 source: "#Cylinder"
