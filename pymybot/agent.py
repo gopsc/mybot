@@ -332,7 +332,14 @@ def make_agent(model, *, read_vars=(), camera_vars=(), skills=None, workspace=Fa
         return await ctx.deps.dispatch("read_variables", {"names": names})
 
     async def capture_image(ctx: RunContext[AgentSession], name: str) -> ToolReturn:
-        """Capture the operator-selected camera and attach the image, after host approval."""
+        """Capture one operator-allowlisted camera and attach the image, after host approval.
+
+        `name` is the Camera table's variable name (for example "spider_cam"), NOT a free-form
+        label for the photo. Query the structure first ("SELECT * FROM Camera;") to find the
+        names, and the operator must have enabled that camera in the allowlist. A name that is
+        not an allowed Camera variable returns "Camera is not allowed"; do not retry a denied
+        capture or try to bypass it.
+        """
         result = await ctx.deps.dispatch("capture_image", {"name": name})
         image = result.pop("image", None)
         return ToolReturn(return_value=result, content=_attachments([image] if image else None))
