@@ -8,10 +8,13 @@ Read-only by default (``--dry-run``). Writing needs:
 
 The tree mirrors what ``DnfsSource`` expects::
 
-    869/sim_spider/spider_sim.sql
-    869/sim_spider/modules/{I2C.py,Servo.py,Timer.py}
-    869/sim_spider/scripts/wave.mt
+    869/sim_spider/spider_sim.sql      # spider1.sql-isomorphic (14x Servo + PCA9685)
+    869/sim_spider/scripts/snap.mt
     869/sim_spider/README.md
+
+Drivers are NOT published here: the ``sim-spider`` robot loads them from the
+dnfs ``basic`` group (``Servo.lua``/``PCA9685.lua``/``Timer.lua``/``I2C.py``/
+``Camera.py``), as configured in ``~/.mybot/dnfs.toml``.
 
 Exit code 0 means the plan matched or writes succeeded; 2 means the remote
 tree differs while ``--dry-run`` was requested.
@@ -36,17 +39,8 @@ DEMO = Path(__file__).resolve().parents[1] / "demos" / "sim_spider"
 # envelope; README stays a plain Markdown note.
 TREE = (
     ("spider_sim.sql", "code"),
-    ("modules", "group"),
-    ("modules/I2C.py", "code"),
-    ("modules/Servo.py", "code"),
-    ("modules/Timer.py", "code"),
-    ("modules/Camera.py", "code"),
     ("scripts", "group"),
-    ("scripts/wave.mt", "code"),
-    ("scripts/head.mt", "code"),
     ("scripts/snap.mt", "code"),
-    ("scripts/walk.mt", "code"),
-    ("scripts/turn.mt", "code"),
     ("README.md", "note"),
 )
 

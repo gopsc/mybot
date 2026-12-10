@@ -1,90 +1,75 @@
-"""End-to-end: demo MT -> PCA9685 frames -> HAL sim -> shared SimWorld."""
+"""End-to-end: spider-isomorphic structure -> real basic drivers -> HAL sim -> SimWorld.
+
+The demo structure is now a copy of dnfs ``A2/spider1.sql`` (14 Servo rows s1..s14
+hang off a PCA9685 controller); the drivers are the real ``basic`` Lua drivers
+(``Servo.lua`` / ``PCA9685.lua`` / ``Timer.lua``), not a sim-only Python shim.
+``tests/fixtures/basic`` holds a trimmed offline copy of those drivers so this
+module runs without a network or hardware; production uses the dnfs ``basic``
+group (see ``~/.mybot/dnfs.toml``).
+"""
 from pathlib import Path
 
-import pytest
-
 from pymybot.robot import Robot
-from pymybot.sim import default_spider_rig, spider_joint_args
+from pymybot.sim import default_spider_rig
 
 DEMO = Path(__file__).resolve().parents[1] / "demos" / "sim_spider"
+BASIC = Path(__file__).resolve().parent / "fixtures" / "basic"
+MODULE_PATHS = [DEMO / "modules", BASIC]
 
 
-def test_demo_wave_drives_shared_sim_world():
+def _active_robot():
     rig = default_spider_rig()
     robot = Robot((DEMO / "spider_sim.sql").read_text(encoding="utf-8"),
-                  module_paths=[DEMO / "modules"], sim=rig)
+                  module_paths=MODULE_PATHS, sim=rig)
     robot.active()
+    return robot, rig
+
+
+def test_structure_declares_spider_servo_rows():
+    robot, _rig = _active_robot()
     try:
-        outputs = robot.run((DEMO / "scripts" / "wave.mt").read_text(encoding="utf-8"),
-                            base_dir=str(DEMO / "scripts"), timeout=15)
+        names = {var.name for var in robot.registry.values()}
     finally:
         robot.deactivate()
-    assert outputs and not any(item.get("error") for item in outputs)
-    # 最终姿态：hip 90 / thigh 60 / claw 25，四条腿都应收到同一目标
-    assert abs(rig.world.targets[0] - 90) <= 1
-    assert abs(rig.world.targets[1] - 60) <= 1
-    assert abs(rig.world.targets[2] - 25) <= 1
-    assert abs(rig.world.targets[9] - 90) <= 1
-    rig.world.step(1.0)
-    args = spider_joint_args(rig.snapshot()["joints"])
-    assert args is not None
-    hip, thigh, claw, yaw, pitch = args
-    assert all(abs(value - 90) <= 1 for value in hip)
-    assert all(abs(value - 60) <= 1 for value in thigh)
-    assert all(abs(value - 25) <= 1 for value in claw)
-    assert abs(yaw - 90) <= 1 and abs(pitch - 90) <= 1
+    for index in range(1, 15):
+        assert f"s{index}" in names
+    assert {"pca9685-0", "i2c-sim", "spk", "spider_cam"} <= names
 
 
-def _run_phase(phase):
-    rig = default_spider_rig()
-    robot = Robot((DEMO / "spider_sim.sql").read_text(encoding="utf-8"),
-                  module_paths=[DEMO / "modules"], sim=rig)
-    robot.active()
+def test_servo_pipeline_and_channel_mapping():
+    """s*.A goes through Servo.lua (offset/limit/reverse) then PCA9685.lua frames.
+
+    s1 channel 11 -> joint 0, offset -5, max 90   -> 60-5 = 55
+    s2 channel 12 -> joint 1, offset 0,  max -180 -> 180-30 = 150
+    s3 channel 8  -> joint 3, offset 30, max -90  -> 180-(30+30) = 120
+    s4 channel 9  -> joint 4, offset 25, max 180  -> 30+25 = 55
+    """
+    robot, rig = _active_robot()
     try:
-        action = ("@Action\n"
-                  "spider.hip spider.thigh spider.claw spider.yaw spider.pitch spider.phase;\n"
-                  f"90 60 25 0 0 {phase};\n"
-                  "@\n")
-        robot.run(action, base_dir=str(DEMO / "scripts"), timeout=10)
+        robot.run(
+            "@Action\n"
+            "s1.A s2.A s3.A s4.A spk.F spk.delay;\n"
+            "60   30   30   30   10    20;\n"
+            "@\n",
+            base_dir=str(DEMO / "scripts"), timeout=15)
     finally:
         robot.deactivate()
-    return rig
+    targets = rig.world.targets
+    assert abs(targets[0] - 55) <= 2
+    assert abs(targets[1] - 150) <= 2
+    assert abs(targets[3] - 120) <= 2
+    assert abs(targets[4] - 55) <= 2
 
 
-def test_crawl_swings_one_leg_at_a_time():
-    # phase 0: rf (leg 3) is in the air; the other three are planted
-    rig = _run_phase(0)
-    assert rig.world.targets[10] < 55                     # rf thigh folded
-    assert rig.world.targets[9] < 70                      # rf hip at the back
-    assert all(abs(rig.world.targets[i * 3 + 1] - 60) <= 1 for i in (0, 1, 2))
-
-
-def test_crawl_hands_the_swing_to_the_next_leg():
-    # phase 90: lb (leg 1) takes over the swing and rf is planted again
-    rig = _run_phase(90)
-    assert rig.world.targets[4] < 55
-    assert abs(rig.world.targets[10] - 60) <= 1
-
-
-@pytest.mark.parametrize("bindings,yaw,pitch", [
-    ({}, 90, 90),                          # no injection: back to centre
-    ({"H": "30", "V": "-15"}, 120, 75),    # right + up
-    ({"H": "-45", "V": "45"}, 45, 135),    # left + down, at the limits
-])
-def test_head_mt_injects_horizontal_and_vertical_offsets(bindings, yaw, pitch):
-    """head.mt drives only the gimbal: joints 12/13 = 90 + H / 90 + V."""
-    rig = default_spider_rig()
-    robot = Robot((DEMO / "spider_sim.sql").read_text(encoding="utf-8"),
-                  module_paths=[DEMO / "modules"], sim=rig)
-    robot.active()
+def test_servo_limit_clamps():
+    robot, rig = _active_robot()
     try:
-        robot.run((DEMO / "scripts" / "head.mt").read_text(encoding="utf-8"),
-                  base_dir=str(DEMO / "scripts"), vars=bindings, timeout=10)
+        robot.run(
+            "@Action\n"
+            "s1.A spk.F spk.delay;\n"
+            "120  10    10;\n"
+            "@\n",
+            base_dir=str(DEMO / "scripts"), timeout=15)
     finally:
         robot.deactivate()
-    assert abs(rig.world.targets[12] - yaw) <= 1.0
-    assert abs(rig.world.targets[13] - pitch) <= 1.0
-    # the legs stay put: head.mt only moves the camera
-    assert all(abs(value - neutral) <= 1.0
-               for value, neutral in zip(rig.world.targets[:12],
-                                         [90, 60, 25] * 4))
+    assert abs(rig.world.targets[0] - 90) <= 2  # max=90 clamps the commanded 120
