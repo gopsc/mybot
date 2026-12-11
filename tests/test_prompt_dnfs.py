@@ -144,14 +144,29 @@ class _NodesStub:
         return {"success": True}
 
 
-def test_a_layer_slot_missing_from_the_node_does_not_break_compose():
-    """A library whose layers do not include every slot the order names must
-    still compose: the missing slots simply contribute nothing."""
-    stub = _NodesStub([[("30-notes.md", "not a known slot")],
-                       [("31-more.md", "nor this")]])
+def test_a_node_numbered_outside_the_order_composes_every_layer():
+    """A dnfs node owns its numbering, so 001..006 is a valid set of layers.
+
+    The order names the slots a bundled manifest uses; a node written against
+    its own numbering used to contribute nothing because none of its numbers
+    happened to be a slot name.
+    """
+    stub = _NodesStub([[("001-identity.md", "first")], [("002-attention.md", "second")]])
     lib = DnfsPromptLibrary(["shared", "own"], client=stub)
-    # Neither title matches a known slot, so the sections are the runtime ones.
-    assert lib.compose().sections == []
+    # The second node's copy is namespaced, as for any shared layer.
+    assert [layer["id"] for layer in lib.layers] == ["1", "1:2"]
+    out = lib.compose()
+    assert out.sections == ["1", "2"]
+    assert out.text.index("first") < out.text.index("second")
+
+
+def test_a_number_between_named_slots_lands_between_them():
+    """A number the order does not name sits by value among the ones it does,
+    so 11..13 follow 10 rather than trailing every named slot."""
+    stub = _NodesStub([[("10-core.md", "core"), ("11-extra.md", "extra"),
+                        ("97-style.md", "style")], [("12-more.md", "more")]])
+    lib = DnfsPromptLibrary(["shared", "own"], client=stub)
+    assert lib.compose().sections == ["10", "11", "12", "97"]
 
 
 def test_two_nodes_holding_the_same_layer_both_contribute():

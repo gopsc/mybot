@@ -136,7 +136,7 @@ class PromptPanel(QWidget):
     """
 
     def __init__(self, parent=None, *, auto_stats=True, home=None, operator_path=None,
-                 dnfs_node=None, dnfs_config=None, timeout=30.0):
+                 dnfs_node=None, dnfs_config=None, dnfs_robot=None, timeout=30.0):
         super().__init__(parent)
         self.library = None
         self.loaded = False
@@ -144,6 +144,8 @@ class PromptPanel(QWidget):
         self.operator_path = operator_path
         self.dnfs_node = dnfs_node
         self.dnfs_config = dnfs_config
+        # The robot whose root the prompt path is relative to.
+        self.dnfs_robot = dnfs_robot
         self.timeout = timeout
         self._dnfs_label = None
         self.layer = None

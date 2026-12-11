@@ -1924,6 +1924,7 @@ class SettingsDialog(QDialog):
         self.resize(760, 760)
         self.values = None
         self.entries = {}
+        self._cfg = cfg
         self._workspace = workspace
         layout = QVBoxLayout(self)
         self.tabs = tabs = QTabWidget()
@@ -2048,7 +2049,10 @@ class SettingsDialog(QDialog):
             operator_path=lambda: _absolute(self.entries["prompt_file"].text(),
                                             self.entries["workspace"].text() or self._workspace),
             dnfs_node=self._prompt_node,
-            dnfs_config=lambda: self.entries["dnfs_config"].text(),
+            # The dnfs manifest is not a field of this dialog: it is the one
+            # named in the settings the dialog was opened with.
+            dnfs_config=lambda: cfg.dnfs_config,
+            dnfs_robot=lambda: cfg.dnfs_robot,
             timeout=cfg.timeout)
         tabs.addTab(self.prompts, "提示词")
         tabs.currentChanged.connect(
@@ -2071,8 +2075,8 @@ class SettingsDialog(QDialog):
         dnfs.toml is the only place prompts are named. Offering a field here as
         well meant two sources for one fact, and the field silently won.
         """
-        config_path = self.entries["dnfs_config"].text().strip()
-        robot = self.entries["dnfs_robot"].text().strip()
+        config_path = (self._cfg.dnfs_config or "").strip()
+        robot = (self._cfg.dnfs_robot or "").strip()
         if not config_path or not robot:
             return ""
         try:

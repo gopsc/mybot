@@ -250,11 +250,30 @@ class DnfsPromptLibrary:
         for identity in self._order:
             entry = self._layers[identity]
             layers.setdefault(entry["number"], []).append((identity, entry["data"]))
-        # A slot is used when a layer fills it or the caller supplied text.
-        # ``optional`` covers only the five runtime slots, so a numbered slot
-        # with no layer must not be looked up there.
+        # A dnfs node owns its numbering, so any number it uses is a section.
+        # The named slots still order the layers a spec was written against,
+        # and a number the order does not name is placed among them by its
+        # value. A node written as 001..006 therefore composes all six, in
+        # order, instead of contributing nothing because none of its numbers
+        # happen to be a slot name.
         sections = [name for name in _ORDER
                     if name in layers or optional.get(name)]
+        for number in sorted(layers, key=int):
+            if number in sections:
+                continue
+            placed = False
+            if number.isdigit():
+                for position, name in enumerate(sections):
+                    if name.isdigit() and int(name) > int(number):
+                        sections.insert(position, number)
+                        placed = True
+                        break
+            if not placed:
+                # After the last numbered slot, before the runtime prose: a
+                # deployment's own layers read as part of the instructions.
+                anchor = max((i for i, name in enumerate(sections) if name.isdigit()),
+                             default=len(sections) - 1)
+                sections.insert(anchor + 1, number)
         frames = {}
         for name in sections:
             frames[name] = []

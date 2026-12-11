@@ -214,6 +214,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A dnfs prompt node keeps its own numbering. Every numbered note is a layer
+  and they compose in numeric order, so a node written as `001`..`006` supplies
+  all six; a number the built-in order does not name is placed among the named
+  slots by its value instead of being ignored. A bundled manifest, which has a
+  fixed set of layers with checksums, is unaffected.
 - A robot's `prompts` paths resolve from the robot's own dnfs `root`, as its
   structure and scripts already do. Writing `qing/spider_prompts` no longer
   depends on there being nothing of that name above the root, and a path that
