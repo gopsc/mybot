@@ -174,7 +174,36 @@ def test_the_qml_resolves_legs_by_id_not_by_position():
     assert "view.clawOf(conf.id)" in qml
 
 
-def test_the_qml_takes_its_link_lengths_from_the_world():
+def test_the_qml_yaw_reads_the_leg_not_an_index():
+    """``conf`` is already ``sceneLegs[index]``; ``conf[index]`` is undefined.
+
+    A numeric lookup on an object yields undefined, which silently becomes a
+    zero rotation, so every leg pointed the same way and the body looked
+    twisted. The yaw must be read straight off the leg.
+    """
+    from pathlib import Path
+    qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
+           / "robot_scene.qml").read_text(encoding="utf-8")
+    assert "eulerRotation.y: conf.yaw" in qml
+    assert "conf[index]" not in qml
+
+
+def test_each_leg_points_away_from_the_body():
+    """The legs must fan out, not share one direction."""
+    import math
+
+    rig = build_rig("spider")
+    scene = rig.snapshot()["scene"]
+    directions = []
+    for leg in scene["legs"]:
+        # Qt rotates (1,0,0) about +Y by yaw to (cos, 0, -sin).
+        yaw = math.radians(leg["yaw"])
+        dx, dz = math.cos(yaw), -math.sin(yaw)
+        # It must agree with the direction from the body centre to the mount.
+        dot = dx * leg["x"] + dz * leg["z"]
+        assert dot > 0, f"leg {leg['id']} points inward"
+        directions.append((round(dx, 3), round(dz, 3)))
+    assert len(set(directions)) == len(directions), "legs share a direction"
     """A hard-coded limb length puts the rendered feet in the wrong place."""
     from pathlib import Path
     qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"

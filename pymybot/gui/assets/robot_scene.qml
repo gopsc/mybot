@@ -315,7 +315,7 @@ View3D {
                         }
                     }
                     Node {
-                        eulerRotation.y: conf[index].yaw
+                        eulerRotation.y: conf.yaw
 
                         Model {
                             source: "#Cube"
