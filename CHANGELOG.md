@@ -214,6 +214,16 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A robot's `prompts` entry in `dnfs.toml` may name several nodes, and the
+  layers of all of them are used. Two nodes holding a `10-identity` both
+  contribute: they are read in the order the nodes are listed, so a shared set
+  of layers can come first and a deployment's own after it. Layer ids carry the
+  node's position (`1:10`), which is what keeps the second copy from being
+  dropped and tells a write-back which node it came from. One node is unchanged:
+  its ids stay the plain numbers.
+- The GUI no longer has a "dnfs 提示词节点" field. Prompts are named in
+  `dnfs.toml` only; the field was a second source for the same fact and it
+  silently won over the file.
 - A world spec may declare no joints at all, and a structure's `BME280` and
   `BH1750` tables now become simulation devices. The structure stays the
   authority for what hardware exists and where it sits; the world supplies what

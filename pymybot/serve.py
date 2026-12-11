@@ -77,6 +77,28 @@ class Params:
         except SecurityError as exc:
             raise RpcError(INVALID_PARAMS, f"'{key}': {exc}") from None
 
+    def text_or_strings(self, key, default=None, cap=MAX_BODY):
+        """A value that may arrive as one string or as a list of them.
+
+        ``prompts`` takes either: one dnfs node, or several to compose in order.
+        Keeping both shapes on the wire means an older client that sends a
+        single path still works.
+        """
+        value = self._get(key, (str, list), default, False)
+        if value is None:
+            return default
+        if isinstance(value, str):
+            try:
+                return checked_text(value, cap)
+            except SecurityError as exc:
+                raise RpcError(INVALID_PARAMS, f"'{key}': {exc}") from None
+        if len(value) > 32 or not all(isinstance(item, str) for item in value):
+            raise RpcError(INVALID_PARAMS, f"'{key}' must be a list of at most 32 strings")
+        try:
+            return [checked_text(item, cap) for item in value]
+        except SecurityError as exc:
+            raise RpcError(INVALID_PARAMS, f"'{key}': {exc}") from None
+
     def flag(self, key, default=False):
         return self._get(key, (bool,), default, False)
 
@@ -777,7 +799,7 @@ class Server:
             "enableShell": params.flag("enableShell"), "allowShell": params.flag("allowShell"),
             "allowFileWrites": params.flag("allowFileWrites"),
             "enableDnfs": params.flag("enableDnfs"), "dnfsConfig": params.text("dnfsConfig", cap=4096),
-            "dnfsPrompts": params.text("dnfsPrompts", cap=4096),
+            "dnfsPrompts": params.text_or_strings("dnfsPrompts", cap=4096),
             "world": params.text("world", cap=4096),
             "debugToolErrors": params.flag("debugToolErrors"),
         }

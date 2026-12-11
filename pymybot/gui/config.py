@@ -55,7 +55,6 @@ _TO_CONFIG = {
     "enable_web": "agent.web",
     "search_endpoint": "agent.search_endpoint",
     "enable_dnfs": "agent.enable_dnfs",
-    "dnfs_prompts": "agent.dnfs_prompts",
     "session_log": "agent.session_log",
     "enable_file_tools": "agent.enable_file_tools",
     "enable_shell": "agent.enable_shell",
@@ -147,7 +146,6 @@ class GuiConfig:
     sandbox_mode: str = "auto"
     enable_web: bool = False
     enable_dnfs: bool = False
-    dnfs_prompts: str = ""
     search_endpoint: str = ""
     session_log: bool = True
     # Tool availability is a preference; approval grants stay runtime-only.
@@ -210,7 +208,6 @@ class GuiConfig:
                           else "auto"),
             enable_web=bool(self.enable_web),
             enable_dnfs=bool(self.enable_dnfs),
-            dnfs_prompts=_text(self.dnfs_prompts),
             search_endpoint=_text(self.search_endpoint, 2048),
             allow_web=bool(self.allow_web and self.enable_web),
             session_log=self.session_log if isinstance(self.session_log, bool) else True,

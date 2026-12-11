@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -73,6 +74,19 @@ def _last_line(text, limit=240):
         return ""
     tail = " ".join(lines[-1].split())
     return tail if len(tail) <= limit else tail[:limit - 1] + "…"
+
+
+def _prompt_nodes(value):
+    """Read the prompt node setting into a list of node paths.
+
+    The setting accepts several nodes, one per line or separated by commas, and
+    they compose in the order written: a shared set of layers first, a
+    deployment's own added after it. A single node behaves exactly as before.
+    """
+    if not value:
+        return []
+    items = value if isinstance(value, (list, tuple)) else re.split(r"[\n,]", str(value))
+    return [item.strip() for item in items if str(item).strip()]
 
 
 def _absolute(path, root):
@@ -339,7 +353,9 @@ class App(QMainWindow):
             ("source", "内容源 (filesystem/dnfs)", None),
             ("dnfs_config", "dnfs.toml", None),
             ("dnfs_robot", "dnfs 机器人名", None),
-            ("dnfs_prompts", "dnfs 提示词节点", None),
+            # Prompts are not set here: the robot's own ``prompts`` entry in
+            # dnfs.toml already names them, and a second field could only
+            # disagree with it.
         )
         for name, label, mode in fields:
             row = QHBoxLayout()
@@ -1249,27 +1265,27 @@ class App(QMainWindow):
 
     def _prompt_library(self):
         """Pick the same prompt source the agent will use: dnfs when configured,
-        otherwise the local library. The dnfs node comes from ``dnfs_prompts`` or,
-        like serve, from the selected robot's ``prompts`` entry in dnfs.toml."""
-        node = (self.cfg.dnfs_prompts or "").strip()
+        otherwise the local library. The nodes come from the selected robot's
+        ``prompts`` entry in dnfs.toml, which may name several to compose."""
+        nodes = []
         workspace = self.cfg.workspace or default_workspace()
         config_path = _absolute(self.cfg.dnfs_config, workspace)
-        if not node and self._is_dnfs():
+        if self._is_dnfs():
             try:
                 from ..source import load_dnfs_config
                 config = load_dnfs_config(config_path) if config_path else None
                 robot = (self.cfg.dnfs_robot or self.cfg.robot or "").strip()
                 spec = config.robots.get(robot) if config is not None else None
                 if spec is not None and spec.prompts:
-                    node = spec.prompts
+                    nodes = _prompt_nodes(spec.prompts)
             except Exception:
-                node = None
-        if node:
+                nodes = []
+        if nodes:
             from types import SimpleNamespace
             from ..prompt_dnfs import DnfsPromptLibrary
             return DnfsPromptLibrary(
-                node, config=SimpleNamespace(dnfs_config=config_path or None,
-                                             timeout=self.cfg.timeout)), node
+                nodes, config=SimpleNamespace(dnfs_config=config_path or None,
+                                              timeout=self.cfg.timeout)), nodes
         from ..prompts import PromptLibrary
         return PromptLibrary(home=role_path(self.cfg.role) / "prompts" if self.cfg.role else None), None
 
@@ -1330,7 +1346,6 @@ class App(QMainWindow):
             "robot": self._robot_path(), "scriptsDir": self._scripts_root(),
             "source": self.cfg.source, "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
             "dnfsRobot": self.cfg.dnfs_robot, "enableDnfs": self.cfg.enable_dnfs,
-            "dnfsPrompts": self.cfg.dnfs_prompts,
             "cameraSrcDir": _absolute(self.cfg.camera_src_dir, workspace),
             "skillsDir": "" if self.cfg.role else self._skills_root(),
             "mcpConfig": "" if self.cfg.role else self._mcp_root(),
@@ -2040,11 +2055,11 @@ class SettingsDialog(QDialog):
         self._update_summary_enabled()
 
     def _prompt_node(self):
-        """dnfs prompt node for the settings panel: explicit field, else the
-        selected robot's ``prompts`` entry in the entered dnfs.toml."""
-        node = self.entries["dnfs_prompts"].text().strip()
-        if node:
-            return node
+        """dnfs prompt nodes for the settings panel, from the robot's entry.
+
+        dnfs.toml is the only place prompts are named. Offering a field here as
+        well meant two sources for one fact, and the field silently won.
+        """
         config_path = self.entries["dnfs_config"].text().strip()
         robot = self.entries["dnfs_robot"].text().strip()
         if not config_path or not robot:
@@ -2052,7 +2067,10 @@ class SettingsDialog(QDialog):
         try:
             from ..source import load_dnfs_config
             spec = load_dnfs_config(_absolute(config_path, self._workspace)).robots.get(robot)
-            return spec.prompts if spec is not None and spec.prompts else ""
+            if spec is None or not spec.prompts:
+                return ""
+            nodes = _prompt_nodes(spec.prompts)
+            return "\n".join(nodes)
         except Exception:
             return ""
 

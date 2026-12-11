@@ -125,7 +125,7 @@ class AgentConfig:
     auto_stats: bool = True
     enable_dnfs: bool = False
     dnfs_config: str | None = None
-    dnfs_prompts: str | None = None
+    dnfs_prompts: str | tuple[str, ...] | list[str] | None = None
     debug_tool_errors: bool = False
 
     def __post_init__(self):
@@ -162,9 +162,14 @@ class AgentConfig:
         if self.dnfs_config is not None and (not isinstance(self.dnfs_config, str)
                                              or not self.dnfs_config.strip()):
             raise AgentConfigurationError("dnfs_config must be a non-empty path or None")
-        if self.dnfs_prompts is not None and (not isinstance(self.dnfs_prompts, str)
-                                              or not self.dnfs_prompts.strip()):
-            raise AgentConfigurationError("dnfs_prompts must be a non-empty node path/id or None")
+        if self.dnfs_prompts is not None:
+            # One node path, or several composed in the order given.
+            items = ([self.dnfs_prompts] if isinstance(self.dnfs_prompts, str)
+                     else list(self.dnfs_prompts) if isinstance(self.dnfs_prompts, (list, tuple))
+                     else None)
+            if not items or not all(isinstance(item, str) and item.strip() for item in items):
+                raise AgentConfigurationError(
+                    "dnfs_prompts must be a non-empty node path/id, a list of them, or None")
         if self.api_key is not None:
             if (not isinstance(self.api_key, str) or not self.api_key.strip()
                     or len(self.api_key) > 8192 or "\0" in self.api_key):

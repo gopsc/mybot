@@ -150,7 +150,8 @@ class RobotSpec:
     structure: str
     modules: tuple[str, ...]
     scripts: tuple[ScriptSpec, ...]
-    prompts: str | None = None
+    # One dnfs node path, or several to compose in the order listed.
+    prompts: str | tuple[str, ...] | None = None
     world: str | None = None
 
 
@@ -194,6 +195,31 @@ def load_dnfs_config(path=None) -> DnfsConfig:
     )
 
 
+def _prompt_paths(name, raw):
+    """Read a robot's ``prompts``: one dnfs node path, or a list of them.
+
+    Several nodes let a deployment share one set of layers and add its own on
+    top, with the shared ones listed first. A single path stays a plain string
+    so existing configurations and callers see no change.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        if not raw.strip():
+            raise SourceError(f"robot {name!r} 'prompts' must be a non-empty dnfs node path")
+        return raw
+    if isinstance(raw, (list, tuple)):
+        if not raw:
+            raise SourceError(f"robot {name!r} 'prompts' must name at least one dnfs node")
+        for item in raw:
+            if not isinstance(item, str) or not item.strip():
+                raise SourceError(
+                    f"robot {name!r} 'prompts' entries must be non-empty dnfs node paths")
+        paths = tuple(item.strip() for item in raw)
+        return paths[0] if len(paths) == 1 else paths
+    raise SourceError(f"robot {name!r} 'prompts' must be a dnfs node path or a list of them")
+
+
 def _parse_robot(name, entry) -> RobotSpec:
     if not isinstance(entry, dict):
         raise SourceError(f"robot {name!r} must be a table")
@@ -214,9 +240,7 @@ def _parse_robot(name, entry) -> RobotSpec:
     if not isinstance(raw_scripts, list):
         raise SourceError(f"robot {name!r} 'scripts' must be a list")
     scripts = tuple(ScriptSpec.parse(item) for item in raw_scripts)
-    prompts = entry.get("prompts")
-    if prompts is not None and (not isinstance(prompts, str) or not prompts.strip()):
-        raise SourceError(f"robot {name!r} 'prompts' must be a non-empty dnfs node path")
+    prompts = _prompt_paths(name, entry.get("prompts"))
     world = entry.get("world")
     if world is not None and (not isinstance(world, str) or not world.strip()):
         raise SourceError(f"robot {name!r} 'world' must be a non-empty dnfs node path")
