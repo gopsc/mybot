@@ -77,13 +77,15 @@ View3D {
         if (primitive === "sphere") return "#Sphere"
         return "#Cube"
     }
-    // A primitive is 100 scene units across, and the scene counts one unit per
-    // millimetre, so a part that is 0.14 m wide is drawn at scale 1.4.
+    // A part states its position in metres and its size as a multiple of the
+    // primitive, which is 100 units across on the scene's millimetre grid. So
+    // the position scales by a thousand and the size not at all: 0.15 m above
+    // the floor is y = 150, and a 1.6 body is 160 units wide.
     function propPosition(px, py, pz) {
         return Qt.vector3d(px * 1000, py * 1000, pz * 1000)
     }
     function propScale(sx, sy, sz) {
-        return Qt.vector3d(sx * 10, sy * 10, sz * 10)
+        return Qt.vector3d(sx, sy, sz)
     }
     function propColor(name) {
         var palette = {

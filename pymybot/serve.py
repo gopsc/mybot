@@ -635,6 +635,13 @@ class Server:
         last = None
         try:
             while True:
+                # The rig can be replaced mid-stream: activating a session brings
+                # its own world, and that world is what the viewer must see. Read
+                # it every tick, and treat a swap as a change so the new scene is
+                # pushed at once instead of after the first differing pose.
+                current = self.sim or rig
+                if current is not rig:
+                    rig, last = current, None
                 rig.world.step(dt)
                 state = rig.snapshot()
                 # ``t`` advances every tick; only push when the pose changes so

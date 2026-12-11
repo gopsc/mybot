@@ -33,21 +33,33 @@ def _env_off(name: str) -> bool:
 _PART_ORDER = ("floor", "body", "pot", "pot_rim", "soil", "leaf_a", "leaf_b",
                "leaf_c", "sensor_pod", "sensor_bme", "sensor_bh1750", "gimbal")
 
+# The parts a legged scene draws with its own nodes, because they have to
+# follow the gimbal and the body tilt. They must not also come through the
+# part table, or the body is drawn twice and the second copy is what looked
+# like a robot that had grown.
+_BODY_PARTS = {"body", "sensor_pod", "gimbal"}
 
-def _scene_parts(parts):
+
+def _scene_parts(parts, *, has_legs=False):
     """Turn the scene's part table into the list the view draws.
 
     A triple is split into its three numbers here rather than being handed to
     QML as a list: what crosses into QML is a plain dict of scalars, which
     every renderer reads without knowing how vectors are wrapped.
+
+    A world with legs draws its body from the view's own nodes, because those
+    follow the gimbal and the body tilt. Drawing the part table as well would
+    put a second body in the same place, so the parts a legged body owns are
+    left out and only the extras -- props, a floor marker -- come through.
     """
     if not isinstance(parts, dict):
         return []
-    # ``floor`` describes the grid the view already draws, so drawing it as
-    # a primitive would only put a slab across the scene.
-    known = [name for name in _PART_ORDER if name in parts and name != "floor"]
+    skip = {"floor"}  # the view already draws the grid
+    if has_legs:
+        skip |= _BODY_PARTS
+    known = [name for name in _PART_ORDER if name in parts and name not in skip]
     rest = sorted(name for name in parts
-                  if name not in _PART_ORDER and name != "floor")
+                  if name not in _PART_ORDER and name not in skip)
     out = []
     for name in known + rest:
         part = parts[name]
@@ -169,7 +181,8 @@ class RobotScene3D(QWidget):
         values = scene_legs(state)
         ok = self._set("sceneLegs", legs)
         ok = self._set("sceneProps", scene.get("props") or []) and ok
-        ok = self._set("sceneParts", _scene_parts(scene.get("parts"))) and ok
+        ok = self._set("sceneParts",
+                           _scene_parts(scene.get("parts"), has_legs=bool(legs))) and ok
         if scene.get("cameraDistance") is not None:
             ok = self._set("cameraDistance",
                            float(scene["cameraDistance"]) * 1000.0) and ok
