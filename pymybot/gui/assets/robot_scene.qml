@@ -39,18 +39,14 @@ View3D {
         return fallback
     }
     function hipOf(slot) { return angleAt(legHip, slot, 90) }
-    function hipMirrorOf(slot) {
-        for (var i = 0; i < sceneLegs.length; i++) {
-            if (sceneLegs[i].id === slot) return sceneLegs[i].hipMirror === true
-        }
-        return false
-    }
-    // How far the hip has swung from its neutral, in the direction the servo
-    // turns it. Two of the four hips are mounted backwards, so the same
-    // commanded angle is a different swing on those legs.
+    // How far a joint has turned from its neutral, straight from the angle the
+    // servo reports. Servo.lua has already applied the calibration and the
+    // backwards mount, so the reading is the physical angle: subtracting the
+    // neutral gives the travel, and the joint is drawn at that travel. Undoing
+    // the same mount here would cancel it back out and send the leg the wrong
+    // way.
     function hipDelta(slot) {
-        var swing = view.hipOf(slot) - view.hipNeutralOf(slot)
-        return view.hipMirrorOf(slot) ? -swing : swing
+        return view.hipOf(slot) - view.hipNeutralOf(slot)
     }
     function hipNeutralOf(slot) {
         for (var i = 0; i < sceneLegs.length; i++) {
@@ -65,24 +61,12 @@ View3D {
         }
         return 0
     }
-    function thighOffsetOf(slot) {
-        for (var i = 0; i < sceneLegs.length; i++) {
-            if (sceneLegs[i].id === slot) return sceneLegs[i].thighOffset || 0
-        }
-        return 0
-    }
-    // How far a thigh has swung away from upright, in the command's own terms.
-    // The reported angle has been through the driver: the mechanical offset was
-    // added and a backwards-wired servo mirrored it. Undo both, then compare
-    // against the neutral, which is a command and needs no conversion. This is
-    // the same rule the body physics uses, so the view and the physics agree.
+    // Same rule as the hip: the reading is already the physical angle, so the
+    // travel is just the distance from neutral.
     function thighDelta(slot) {
-        var moved = view.mirrorOf(slot) ? (180 - view.thighOf(slot))
-                                        : view.thighOf(slot)
-        return moved - view.thighOffsetOf(slot) - view.thighNeutralOf(slot)
+        return view.thighOf(slot) - view.thighNeutralOf(slot)
     }
     function clawOf(slot) { return angleAt(legClaw, slot, 25) }
-    function mirrorOf(slot) { return angleAt(legThighMirror, slot, false) }
     property real gimbalYaw: 0
     property real gimbalPitch: -5
     property real bodyRoll: 0
@@ -330,7 +314,11 @@ View3D {
                 }
                 Node {
                     y: -12
-                    eulerRotation.x: view.hipDelta(conf.id)
+                    // The hip swings its whole leg around a vertical shaft, so
+                    // the foot travels in the floor plane. Turning it about a
+                    // horizontal axis would lift the leg instead, which reads
+                    // as the body collapsing onto a flattened stance.
+                    eulerRotation.y: view.hipDelta(conf.id)
 
                     Model {
                         source: "#Cylinder"

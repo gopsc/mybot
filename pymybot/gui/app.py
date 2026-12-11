@@ -61,6 +61,20 @@ def _brief(value, limit=160):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def _last_line(text, limit=240):
+    """The last non-empty line of a child's stderr, trimmed to ``limit``.
+
+    A command's stderr collects whatever the environment printed around it --
+    hooks and their prompts included -- so the tail is the only part that ever
+    describes the failure itself.
+    """
+    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    tail = " ".join(lines[-1].split())
+    return tail if len(tail) <= limit else tail[:limit - 1] + "…"
+
+
 def _absolute(path, root):
     text = str(path or "").strip()
     if not text:
@@ -1631,7 +1645,12 @@ class App(QMainWindow):
                 return
             payload = result.json or {}
             if not payload.get("ok"):
-                message = (payload.get("error") or {}).get("message") or result.stderr.strip() or "未知错误"
+                # The child's stderr carries anything the environment printed,
+                # hooks included, so it is only a last resort and only its last
+                # line is worth showing -- the structured error is the message.
+                message = ((payload.get("error") or {}).get("message")
+                           or _last_line(result.stderr)
+                           or "未知错误")
                 self.hardware_note.setText(f"读取失败：{message}")
                 return
             items = payload.get("hardware") or []

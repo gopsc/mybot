@@ -39,10 +39,13 @@ def test_structure_declares_spider_servo_rows():
 def test_servo_pipeline_and_channel_mapping():
     """s*.A goes through Servo.lua (offset/limit/reverse) then PCA9685.lua frames.
 
-    s1 channel 11 -> joint 0, offset -5, max  90 -> 60-5 = 55
-    s2 channel 12 -> joint 1, offset 0,  max  90 -> 30+0 = 30
-    s3 channel 8  -> joint 3, offset 30, max -90 -> 180-(30+30) = 120
-    s4 channel 9  -> joint 4, offset 25, max  90 -> 30+25 = 55
+    The demo robot is calibrated with no offset, so a command lands as written
+    or, on a backwards-mounted servo, mirrored about 180.
+
+    s1 channel 11 -> joint 0, offset 0, max  90 -> 60
+    s2 channel 12 -> joint 1, offset 0, max 180 -> 30
+    s3 channel 8  -> joint 3, offset 0, max -90 -> 180-30 = 150
+    s4 channel 9  -> joint 4, offset 0, max 180 -> 30
     """
     robot, rig = _active_robot()
     try:
@@ -55,10 +58,10 @@ def test_servo_pipeline_and_channel_mapping():
     finally:
         robot.deactivate()
     targets = rig.world.targets
-    assert abs(targets[0] - 55) <= 2
+    assert abs(targets[0] - 60) <= 2
     assert abs(targets[1] - 30) <= 2
-    assert abs(targets[3] - 120) <= 2
-    assert abs(targets[4] - 55) <= 2
+    assert abs(targets[3] - 150) <= 2
+    assert abs(targets[4] - 30) <= 2
 
 
 def test_servo_limit_clamps():
@@ -94,4 +97,4 @@ def test_demo_drives_the_joints_without_an_injected_world():
             base_dir=str(DEMO / "scripts"), timeout=15)
     finally:
         robot.deactivate()
-    assert abs(robot.hal.sim.world.targets[0] - 55) <= 2  # s1: 60 - offset 5
+    assert abs(robot.hal.sim.world.targets[0] - 60) <= 2  # s1: no calibration

@@ -259,13 +259,24 @@ def test_a_commanded_hip_swings_the_two_mounts_the_same_way():
     assert swings[0] == -swings[1]
 
 
-def test_the_qml_reads_the_hip_through_its_mount_direction():
+def test_the_qml_draws_the_angle_the_servo_reports():
+    """The view must not redo the mount, because Servo.lua has already done it.
+
+    The reading a joint reports is the physical angle: the driver added the
+    calibration and flipped the backwards-wired servos. Undoing either of those
+    in the view would cancel the driver out and send the leg the wrong way, so
+    the travel is just the reading minus the neutral.
+    """
     from pathlib import Path
     qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
            / "robot_scene.qml").read_text(encoding="utf-8")
-    assert "hipMirrorOf" in qml
     assert "view.hipDelta(conf.id)" in qml
-    assert "sceneLegs[i].hipMirror" in qml
+    assert "function hipDelta(slot) {\n        return view.hipOf(slot) - view.hipNeutralOf(slot)" in qml
+    assert "function thighDelta(slot) {\n        return view.thighOf(slot) - view.thighNeutralOf(slot)" in qml
+    # No second helping of the driver: no mirror lookups, no offset arithmetic.
+    assert "hipMirrorOf" not in qml
+    assert "hipOffsetOf" not in qml
+    assert "thighOffsetOf" not in qml
 
 
 def test_the_qml_parses():

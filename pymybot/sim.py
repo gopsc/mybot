@@ -53,9 +53,9 @@ HIP_MIRROR = (False, True, False, True)   # rb, lb, lf, rf
 # pass through the same path or a still robot and an acting one would be
 # measured in two different units.
 SPIDER_OFFSETS = {
-    "s1": -5.0, "s2": 0.0, "s3": 30.0, "s4": 25.0, "s5": 0.0, "s6": 0.0,
-    "s7": 30.0, "s8": 0.0, "s9": 0.0, "s10": 0.0, "s11": 0.0, "s12": 0.0,
-    "s13": 55.0, "s14": 0.0,
+    "s1": 0.0, "s2": 0.0, "s3": 0.0, "s4": 0.0, "s5": 0.0, "s6": 0.0,
+    "s7": 0.0, "s8": 0.0, "s9": 0.0, "s10": 0.0, "s11": 0.0, "s12": 0.0,
+    "s13": 0.0, "s14": 0.0,
 }
 
 

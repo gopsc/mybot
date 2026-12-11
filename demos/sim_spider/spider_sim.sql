@@ -51,19 +51,19 @@ CREATE TABLE Servo (
 	controller	String,
 	channel		String
 );
-INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s1,    90,   -, -5,  'pca9685-0', 11);	-- rb0 右后腿·髋
+INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s1,    90,   -,  0,  'pca9685-0', 11);	-- rb0 右后腿·髋
 INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s2,  180,   -,  0,  'pca9685-0', 12);	-- rb1 右后腿·大腿
-INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s3,   -90,   -,  30, 'pca9685-0', 8); 	-- lb0 左后腿·髋
-INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s4,   180,   -,  25, 'pca9685-0', 9); 	-- lb1 左后腿·大腿
+INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s3,   -90,   -,  0, 'pca9685-0', 8); 	-- lb0 左后腿·髋
+INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s4,   180,   -,  0, 'pca9685-0', 9); 	-- lb1 左后腿·大腿
 INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s5,    90,   -,  0,  'pca9685-0', 6);		-- lf0 左前腿·髋
 INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s6,  180,   -,  0,  'pca9685-0', 5);		-- lf1 左前腿·大腿
-INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s7,   -90,   -,  30,  'pca9685-0', 14);	-- rf0 右前腿·髋
+INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s7,   -90,   -,  0,  'pca9685-0', 14);	-- rf0 右前腿·髋
 INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s8,   180,   -,  0,  'pca9685-0', 15);	-- rf1 右前腿·大腿
 INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s9,   180,   -,  0,  'pca9685-0', 3);		-- cam0 云台水平
 INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s10,  180,   -,  0,  'pca9685-0', 2);		-- cam1 云台垂直
 INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s11,   180,   -,  0,  'pca9685-0', 13);	-- rb2 右后腿·爪夹
 INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s12,   180,   -,  0,  'pca9685-0', 10);	-- lb2 左后腿·爪夹
-INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s13, 180,   -,  55, 'pca9685-0', 4); 	-- lf2 左前腿·爪夹
+INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s13, 180,   -,  0, 'pca9685-0', 4); 	-- lf2 左前腿·爪夹
 INSERT INTO Servo (name, max, min, offset, controller, channel)  VALUES  (s14,  180,   -,  0,  'pca9685-0', 7); 	-- rf2 右前腿·爪夹
 
 /* 延时表：spk.F / spk.delay（F 仅占位，Timer.lua 用 delay） */
