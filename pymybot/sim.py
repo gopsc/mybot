@@ -215,6 +215,7 @@ class SimWorld:
     targets: list | None = None
     shape: BodyShape | None = None
     props: tuple = ()
+    view: ViewSpec | None = None
     max_objects: int = 64
     x: float = 0.0
     y: float = 0.120
@@ -440,6 +441,43 @@ class SimWorld:
                             "height": prop.height, "color": prop.color})
         return objects[:max(1, self.max_objects)]
 
+    def scene(self):
+        """Presentation data the 3D view renders, in view units (millimetres).
+
+        The view draws what this describes instead of hard-coding a quadruped:
+        the legs it carries, their mounting geometry, the neutral pose that
+        separates a leg's resting angle from the commanded one, and the static
+        props. A renderer that receives this needs to know nothing about the
+        robot.
+        """
+        view = self.view or ViewSpec()
+        legs = []
+        for index, leg in enumerate(self.shape.legs):
+            hip = self.shape.joint_by_id(leg.joints[0])
+            thigh = self.shape.joint_by_id(leg.joints[1])
+            claw = self.shape.joint_by_id(leg.joints[2])
+            legs.append({
+                "id": leg.id,
+                # +x is right, +z is back: the scene mirrors x so the robot
+                # faces the viewer the way the camera sees it.
+                "x": round(leg.hip_x * 1000.0, 1),
+                "z": round(leg.hip_z * 1000.0, 1),
+                "yaw": round(leg.yaw, 1),
+                "hipNeutral": hip.neutral,
+                "thighNeutral": thigh.neutral,
+                "clawNeutral": claw.neutral,
+                "thighMirror": bool(thigh.mirror),
+            })
+        props = [{"id": prop.id, "kind": prop.kind,
+                  "position": [round(prop.position[0] * 1000.0, 1),
+                               round(prop.position[1] * 1000.0, 1),
+                               round(prop.position[2] * 1000.0, 1)],
+                  "height": None if prop.height is None else round(prop.height * 1000.0, 1),
+                  "color": prop.color}
+                 for prop in self.props]
+        return {"legs": legs, "props": props, "order": list(view.order),
+                "clearColor": view.clear_color, "parts": view.parts}
+
     def snapshot(self):
         with self._lock:
             gimbal = {}
@@ -447,7 +485,7 @@ class SimWorld:
                 if joint.role in ("gimbal_yaw", "gimbal_pitch"):
                     gimbal[joint.role] = self._joint_value(joint)
             return {
-                "schema_version": 1,
+                "schema_version": 2,
                 "t": round(self.t, 4),
                 "pose": {"x": round(self.x, 4), "y": round(self.y, 4),
                          "z": round(self.z, 4), "yaw": round(self.yaw, 4),
@@ -459,6 +497,7 @@ class SimWorld:
                 "gimbal": {"yaw": gimbal.get("gimbal_yaw", 0.0),
                            "pitch": gimbal.get("gimbal_pitch", 0.0)},
                 "objects": self._objects(),
+                "scene": self.scene(),
             }
 
 
@@ -648,7 +687,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None):
     if spec.shape is None:
         raise WorldSpecError("world spec carries no body shape")
     if world is None:
-        world = SimWorld(shape=spec.shape, props=spec.props,
+        world = SimWorld(shape=spec.shape, props=spec.props, view=spec.view,
                          max_objects=spec.limits.get("max_objects", 64))
     rig = SimRig(world)
     for device in spec.devices:
@@ -705,10 +744,11 @@ def default_spider_rig():
 def spider_joint_args(joints):
     """Map 14 flat joint/servo values to ``set_spider`` arguments.
 
-    Joint values follow :data:`SPIDER_CHANNELS` (right-back, left-back,
-    left-front, right-front), but the 3D scene places its legs in the order
+    Legacy protocol: the 3D scene used to place its legs in the order
     right-back, right-front, left-back, left-front, so the per-leg triples are
-    reordered to match ``robot_scene.qml`` before rendering.
+    reordered to match ``robot_scene.qml``. A scene built from the world's own
+    ``scene.legs`` needs no reordering, so this remains only as the fallback for
+    a scene that predates it.
     Returns ``None`` when fewer than 14 values are available.
     """
     values = [float(value) for value in (joints or ())]
@@ -723,13 +763,67 @@ def spider_joint_args(joints):
     )
 
 
-def render_camera(world, width=640, height=480, *, device="sim://camera"):
+def scene_legs(state):
+    """Per-leg joint values in the scene's own leg order.
+
+    The scene places legs by id, so this returns one entry per leg with its
+    hip, thigh and claw angle -- no positional reordering, no assumption that
+    there are four legs.
+    """
+    scene = state.get("scene") or {}
+    legs = scene.get("legs") or []
+    objects = {item.get("id"): item for item in state.get("objects") or []
+               if item.get("type") == "leg"}
+    out = []
+    for leg in legs:
+        joints = (objects.get(leg.get("id")) or {}).get("joints") or {}
+        out.append({
+            "id": leg.get("id"),
+            "x": leg.get("x"), "z": leg.get("z"), "yaw": leg.get("yaw"),
+            "hip": joints.get("hip", leg.get("hipNeutral", 0.0)),
+            "thigh": joints.get("thigh", leg.get("thighNeutral", 0.0)),
+            "claw": joints.get("claw", leg.get("clawNeutral", 0.0)),
+            "hipNeutral": leg.get("hipNeutral", 90.0),
+            "thighNeutral": leg.get("thighNeutral", 180.0),
+            "clawNeutral": leg.get("clawNeutral", 25.0),
+            "thighMirror": bool(leg.get("thighMirror", False)),
+        })
+    return out
+
+
+# The named palette a world spec may pick from. A spec names a colour; the
+# value lives here so a remote world cannot inject arbitrary styling.
+PALETTE = {
+    "red": (255, 120, 120),
+    "green": (140, 230, 150),
+    "sky": (90, 200, 255),
+    "amber": (255, 190, 90),
+    "cyan": (110, 220, 230),
+    "slate": (148, 163, 184),
+    "white": (240, 244, 248),
+    "black": (10, 14, 20),
+    "blue_600": (37, 99, 235),
+    "cyan_400": (34, 211, 238),
+    "slate_400": (148, 163, 184),
+    "slate_500": (100, 116, 139),
+    "slate_700": (51, 65, 85),
+    "slate_800": (30, 41, 59),
+    "slate_950": (10, 14, 20),
+}
+
+
+def palette_rgb(name, fallback=(148, 163, 184)):
+    """Resolve a palette name to an RGB triple for an image renderer."""
+    return PALETTE.get(name, fallback)
+
+
+def render_camera(world, width=640, height=480, *, device="sim://camera", camera=None):
     """Render one deterministic first-person PNG from the gimbal camera.
 
     The virtual camera sits on the body at gimbal-mount height and looks along
     ``body yaw + (gimbal yaw - 90)`` with pitch ``(gimbal pitch - 90)``. The
-    scene is a metre-scale floor: perspective grid plus four coloured corner
-    pillars, so pans/tilts visibly change the frame. No Qt, no hardware.
+    scene is a metre-scale floor: perspective grid plus the props the world
+    declares, so a world spec decides what the camera sees. No Qt, no hardware.
     """
     try:
         from PIL import Image, ImageDraw
@@ -740,23 +834,31 @@ def render_camera(world, width=640, height=480, *, device="sim://camera"):
         h = max(64, min(4096, int(height)))
     except (TypeError, ValueError):
         raise ValueError("camera width/height must be integers") from None
+    settings = camera or CameraSpec()
     state = world.snapshot()
     pose = state.get("pose") or {}
-    joints = state.get("joints") or []
+    objects = state.get("objects") or []
+    gimbal = next((item.get("joints") or {} for item in objects
+                   if item.get("type") == "gimbal"), {})
 
-    def joint(index, fallback):
-        return float(joints[index]) if index < len(joints) else fallback
+    def gimbal_angle(role, fallback):
+        return float(gimbal.get(role, fallback))
 
-    yaw = math.radians(float(pose.get("yaw", 0.0))) + math.radians(joint(12, 90.0) - 90.0)
-    pitch = max(-1.35, min(1.35, math.radians(joint(13, 90.0) - 90.0) * 0.85 - 0.10))
+    yaw = (math.radians(float(pose.get("yaw", 0.0)))
+           + math.radians(gimbal_angle("gimbal_yaw", settings.yaw_neutral)
+                          - settings.yaw_neutral))
+    pitch = max(-settings.pitch_limit, min(
+        settings.pitch_limit,
+        math.radians(gimbal_angle("gimbal_pitch", settings.pitch_neutral)
+                     - settings.pitch_neutral) * settings.pitch_scale + settings.pitch_offset))
     cam_x = float(pose.get("x", 0.0))
-    cam_y = float(pose.get("y", 0.12)) + 0.10
+    cam_y = float(pose.get("y", 0.12)) + settings.eye_height
     cam_z = float(pose.get("z", 0.0))
-    focal = 0.9 * min(w, h)
+    focal = settings.focal_scale * min(w, h)
     cx, cy = w / 2.0, h / 2.0
     cos_y, sin_y = math.cos(yaw), math.sin(yaw)
     cos_p, sin_p = math.cos(pitch), math.sin(pitch)
-    near = 0.08
+    near = settings.near
 
     def to_camera(px, py, pz):
         dx, dy, dz = px - cam_x, py - cam_y, pz - cam_z
@@ -792,16 +894,21 @@ def render_camera(world, width=640, height=480, *, device="sim://camera"):
     draw.rectangle([0, top, w, h], fill=(34, 44, 58))
 
     grid = (72, 92, 112)
-    for offset in range(-12, 13):
-        segment((offset, 0, -12), (offset, 0, 12), grid, 1)
-        segment((-12, 0, offset), (12, 0, offset), grid, 1)
+    extent = settings.grid_extent
+    for offset in range(-extent, extent + 1):
+        segment((offset, 0, -extent), (offset, 0, extent), grid, 1)
+        segment((-extent, 0, offset), (extent, 0, offset), grid, 1)
     if 0 <= horizon <= h:
         draw.line([(0, horizon), (w, horizon)], fill=(88, 112, 136), width=2)
 
-    for pillar_x, pillar_z, color in ((2.2, 4.5, (255, 190, 90)), (-2.2, 4.5, (90, 200, 255)),
-                                      (2.2, 8.0, (140, 230, 150)), (-2.2, 8.0, (255, 120, 120))):
-        base, tip = project(to_camera(pillar_x, 0.0, pillar_z)), \
-            project(to_camera(pillar_x, 1.4, pillar_z))
+    # Props come from the world, so the operator decides what the camera sees.
+    for prop in world.props:
+        if prop.height is None:
+            continue
+        color = palette_rgb(prop.color)
+        prop_x, _, prop_z = prop.position
+        base = project(to_camera(prop_x, 0.0, prop_z))
+        tip = project(to_camera(prop_x, prop.height, prop_z))
         if base and tip:
             draw.line([base, tip], fill=color, width=max(2, w // 200))
             radius = max(2, w // 240)

@@ -7,15 +7,41 @@ import QtQuick3D.Helpers
 // follows the state feed: it never moves on its own.
 View3D {
     id: view
-    property var legAngles: [0, 0, 0, 0]
-    property var legHip: [90, 90, 90, 90]
-    // Vertical/standing thigh angle: 180 for reversed rb/lf, 0 for forward lb/rf.
-    property var legThigh: [180, 0, 0, 180]
-    // rb/lf thigh servos are reversed (max<0) but lb/rf are forward; their
-    // physical angle runs the other way, so those two legs use the mirrored
-    // branch of the thigh rotation (order: rb, rf, lb, lf).
-    property var legThighMirror: [false, true, true, false]
-    property var legClaw: [25, 25, 25, 25]
+    // Everything below is data the world sends: the legs it carries and where
+    // they mount, their neutral angles, and the static scene props. The view
+    // reads it instead of assuming a four-legged robot, so a world that
+    // declares six legs or none renders without touching this file.
+    property var sceneLegs: []
+    property var sceneProps: []
+    property var sceneOrder: []
+    // Values per leg, in sceneLegs order, refreshed by set_scene().
+    property var legAngles: []
+    property var legHip: []
+    property var legThigh: []
+    property var legThighMirror: []
+    property var legClaw: []
+    property var legX: []
+    property var legYaw: []
+    property var legZ: []
+
+    // Index of a leg id inside sceneOrder, or -1. The world's own leg order is
+    // not the scene's, so the view resolves by id instead of by position.
+    function orderIndex(id) {
+        for (var i = 0; i < sceneOrder.length; i++) {
+            if (sceneOrder[i] === id) return i
+        }
+        return -1
+    }
+    function angleAt(list, slot, fallback) {
+        for (var i = 0; i < sceneLegs.length; i++) {
+            if (sceneLegs[i].id === slot) return list[i]
+        }
+        return fallback
+    }
+    function hipOf(slot) { return angleAt(legHip, slot, 90) }
+    function thighOf(slot) { return angleAt(legThigh, slot, 180) }
+    function clawOf(slot) { return angleAt(legClaw, slot, 25) }
+    function mirrorOf(slot) { return angleAt(legThighMirror, slot, false) }
     property real gimbalYaw: 0
     property real gimbalPitch: -5
     property real bodyRoll: 0
@@ -230,15 +256,10 @@ View3D {
         // fixed outboard; the leg is one rigid limb ending in a claw (the third
         // servo opens/closes it).
         Repeater3D {
-            model: 4
+            model: view.sceneLegs.length
             delegate: Node {
-                property var conf: [
-                    { x: 72, z: 88, yaw: -50.7 },
-                    { x: 72, z: -88, yaw: 50.7 },
-                    { x: -72, z: 88, yaw: -129.3 },
-                    { x: -72, z: -88, yaw: 129.3 }
-                ]
-                position: Qt.vector3d(conf[index].x, 120, conf[index].z)
+                property var conf: view.sceneLegs[index]
+                position: Qt.vector3d(conf.x, 120, conf.z)
 
                 // hip servo body, fixed to the chassis, shaft along X
                 Model {
@@ -253,7 +274,7 @@ View3D {
                 }
                 Node {
                     y: -12
-                    eulerRotation.x: view.legHip[index] - 90
+                    eulerRotation.x: view.hipOf(conf.id) - conf.hipNeutral
 
                     Model {
                         source: "#Cylinder"
@@ -282,7 +303,7 @@ View3D {
                             position: Qt.vector3d(80, -10, 0)
                             // Servo.lua reverses the thigh servos (max<0): physical
                             // 180 deg is vertical/standing; smaller angles lift it.
-                            eulerRotation.z: 10 + (view.legThighMirror[index] ? view.legThigh[index] : (180 - view.legThigh[index]))
+                            eulerRotation.z: 10 + (view.mirrorOf(conf.id) ? view.thighOf(conf.id) : (180 - view.thighOf(conf.id)))
 
                             Model {
                                 source: "#Cylinder"
@@ -307,7 +328,7 @@ View3D {
                                     }
                                 }
                                 Node {
-                                    eulerRotation.z: view.legClaw[index] * 0.5
+                                    eulerRotation.z: view.clawOf(conf.id) * 0.5
                                     Model {
                                         source: "#Cube"
                                         position: Qt.vector3d(0, -13, 0)
@@ -320,7 +341,7 @@ View3D {
                                     }
                                 }
                                 Node {
-                                    eulerRotation.z: -view.legClaw[index] * 0.5
+                                    eulerRotation.z: -view.clawOf(conf.id) * 0.5
                                     Model {
                                         source: "#Cube"
                                         position: Qt.vector3d(0, -13, 0)

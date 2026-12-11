@@ -1,6 +1,6 @@
 # World spec schema 草案（DRAFT）
 
-> 状态：**设计 + 分阶段实施**。P0（回归基线 + 统一装配入口）、Q2（一个世界）、Q3（设备绑定总线）、P1（spec 数据层 + 几何数据化 + snapshot v2）已实施；P2（dnfs 加载）、P3（视图解耦）、P4（通用物理）待办。
+> 状态：**设计 + 分阶段实施**。P0（回归基线 + 统一装配入口）、Q2（一个世界）、Q3（设备绑定总线）、P1（spec 数据层 + 几何数据化 + snapshot v2）、P1.5（结构成为拓扑权威）、P2（spec 接入运行时）、P3（视图解耦）已实施；P4（通用物理）待办。
 > 目的：把 `sim://` 仿真世界从「一只写死的四足蜘蛛」变成「由声明式数据描述的可扩展物品集合」，并为后续 dnfs 分发留出接口。
 > 日期：2026-12-11 · 关联：[P3 仿真设计](p3-simulation-design.md) · [架构](architecture.md) · [CLI](cli.md)
 
@@ -362,6 +362,24 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 **缓存失效**：`_fingerprint` 哈希整棵子树，world 节点变化会自动触发重下，无需额外处理。
 
 **测试**：`tests/test_dnfs_source.py` +2（world 下载到缓存、坏 world 被拒且不进缓存）；`tests/test_world_spec.py` +2（Robot 用 spec 构建世界、无 spec 时保持默认 profile）。
+
+### 8.7 P3 实施记录（已完成，视图解耦）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 相机读世界道具 | `pymybot/sim.py`：`render_camera(world, ..., camera=...)` | 不再硬编码四根柱子；道具来自 `world.props`，颜色走命名调色板，网格范围/焦距/俯仰参数来自 `CameraSpec` |
+| 命名调色板 | `pymybot/sim.py`：`PALETTE` + `palette_rgb()` | spec 只给颜色名，RGB 值在仓库里，远端无法注入任意样式 |
+| 场景数据 | `pymybot/sim.py`：`snapshot()["scene"]` | legs（id/坐标/yaw/中立角/镜像）、props、order、clearColor、parts；坐标已换算成视图单位（毫米） |
+| 归一化腿角 | `pymybot/sim.py`：`scene_legs(state)` | 按 leg id 配对角度，**不再需要位置重排** |
+| QML 数据驱动 | `pymybot/gui/assets/robot_scene.qml` | `Repeater3D { model: view.sceneLegs.length }`，移除 `model: 4` 与内联 `conf` 数组；按 `conf.id` 解析角度 |
+| 前端接线 | `pymybot/gui/scene3d.py`：`set_scene()`；`app.py` | 优先用 `objects` 驱动；`spider_joint_args` 降级为旧协议回退 |
+| snapshot 版本 | `pymybot/sim.py` | `schema_version` 1 → 2 |
+
+**行为变化**：3D 场景不再假定四足。世界没有腿时（generic profile）场景就是空的；世界有几条腿就画几条。`spider_joint_args` 保留但只作为旧场景的回退路径。
+
+**测试**：新增 `tests/test_sim_scene.py`（12 项）：道具进入画面、无高度道具不画、相机参数生效、调色板解析、场景腿描述与角度、无腿世界、QML 不再硬编码、按 id 解析、QML 可解析。
+
+**基线**：`tests/fixtures/sim_baseline.json` 更新，比对改为结构化比较（键序与 tuple/list 等价），因为 `scene` 内嵌 dict 的构造顺序有意义。物理、姿态、关节、objects **逐项未变**。
 
 ---
 

@@ -60,6 +60,13 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it reaches the cache, and used to build the simulated body. The CLI takes
   `--world FILE`, and `session.activate` and `agent.ask` accept a `world`
   path. Without one, the built-in profile still applies.
+- The camera and the 3D view read the world instead of hard-coding it. The
+  simulated camera draws the props a world declares (a named palette resolves
+  the colours) and takes its grid, focal length and pitch limits from the camera
+  spec, so the operator decides what the camera sees. The scene receives
+  `snapshot()["scene"]` -- the legs, their mounting geometry, their neutral
+  angles and the props -- and draws exactly those, so a world with six legs or
+  none renders without editing the QML; `schema_version` is now 2.
 
 ### Changed
 
