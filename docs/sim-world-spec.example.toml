@@ -176,6 +176,21 @@ joints = ["rf.hip", "rf.thigh", "rf.claw"]
 # ---- HAL devices: 取代 default_spider_rig() 的 attach("i2c", 0x40, ...) ----
 
 [[devices]]
+id = "pose-0"
+type = "pose_sensor"
+bus = "i2c"
+path = "sim://imu"
+address = "0x40"
+base = "0x40"
+
+[[devices]]
+id = "servo-0"
+type = "servo_bank"
+bus = "i2c"
+path = "sim://servo"
+address = "0x20"
+
+[[devices]]
 id = "pca9685-0"
 type = "pca9685"
 bus = "i2c"

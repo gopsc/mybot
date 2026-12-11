@@ -599,9 +599,13 @@ class Server:
                 rig.world.step(dt)
                 state = rig.snapshot()
                 # ``t`` advances every tick; only push when the pose changes so
-                # an idle robot does not flood the GUI at the frame rate.
+                # an idle robot does not flood the GUI at the frame rate. The
+                # object list covers the props too, so a scene change reaches
+                # the client even when no joint moved.
                 key = (tuple(state["joints"]), tuple(state["pose"].values()),
-                       state["gimbal"]["yaw"], state["gimbal"]["pitch"])
+                       state["gimbal"]["yaw"], state["gimbal"]["pitch"],
+                       tuple((item["id"], tuple(item.get("position", ())))
+                             for item in state["objects"]))
                 if key != last:
                     last = key
                     try:

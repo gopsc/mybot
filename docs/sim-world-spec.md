@@ -1,6 +1,6 @@
 # World spec schema 草案（DRAFT）
 
-> 状态：**设计草案**。P0（回归基线 + 统一装配入口）已实施；P1–P4 待办。
+> 状态：**设计 + 分阶段实施**。P0（回归基线 + 统一装配入口）、Q2（一个世界）、Q3（设备绑定总线）、P1（spec 数据层 + 几何数据化 + snapshot v2）已实施；P2（dnfs 加载）、P3（视图解耦）、P4（通用物理）待办。
 > 目的：把 `sim://` 仿真世界从「一只写死的四足蜘蛛」变成「由声明式数据描述的可扩展物品集合」，并为后续 dnfs 分发留出接口。
 > 日期：2026-12-11 · 关联：[P3 仿真设计](p3-simulation-design.md) · [架构](architecture.md) · [CLI](cli.md)
 
@@ -96,6 +96,8 @@
 | `physics.stance_tolerance` | float | `0.003` | 落足判定 |
 | `physics.hip_arm/limb/body_drop` | float | `0.080/0.068/0.10` | 连杆尺寸（米） |
 | `physics.splay` | float | `10.0` | 中立姿态外倾角（deg） |
+| `physics.stand_height` | float | `0.12` | 站立高度基准（米） |
+| `physics.ground_height` | float | `0.02` | 无腿时身体贴地的高度（米） |
 | `physics.support_groups` | table | — | `left/right/front/back` 各为 leg id 数组，**取代 `_advance` 里写死的 `(1,2)/(0,3)` 索引** |
 
 ### 4.3 `[[joints]]`
@@ -172,7 +174,9 @@ v1 注册表：
 
 规则：`objects` 有序、`id` 唯一、长度 ≤ `limits.max_objects`、每项 ≤ 2 KiB；`type` 只允许注册表枚举。
 
-**必须同步修改 `serve.py:598-604`**：`_sim_stream()` 的变更检测 key 目前只含 `joints` / `pose` / `gimbal`，若 `objects` 不进 key，静态物品变化永远推送不到 GUI。
+已实施（§8.4）：`objects` 实际包含 `body`（带 `transform`）、每条 `leg`（带 `joints` 字典与 `foot` 坐标）、`gimbal`（带 `joints` 字典）与每个 `prop`（带 `position`/`height`/`color`）。顶层 `gimbal` 字段同时接线到真实关节，不再是没人写入的死值。
+
+**`serve.py` 的变更检测 key 必须纳入 `objects`**：否则静态物品变化永远推送不到 GUI。已改为把 `(id, position)` 一并纳入。
 
 ---
 
@@ -308,6 +312,25 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 **行为变化**：结构若访问 rig 未承载的总线（如 `sim://other`），transfer 失败并报出总线与地址，不再静默命中别的芯片。`sim://spider`、`sim://imu`、`sim://servo` 三条既有总线行为不变；真实 dnfs `sim-spider` 资产复验：`s1` → 54.76、`s2` → 149.68，与 Q2 一致。
 
 **与 P1 的衔接**：spec 的 `[[devices]]` 已有 `path` 字段，v1 校验器应把「`(bus,address)` 唯一」收紧为「`(bus,path,address)` 唯一」，正好匹配本阶段的绑定语义。
+
+### 8.4 P1 实施记录（已完成，数据化）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 新增数据层 | `pymybot/world_spec.py` | `JointSpec` / `LegSpec` / `PhysicsSpec` / `BodyShape` / `DeviceSpec` / `BindingSpec` / `PropSpec` / `CameraSpec` / `ViewSpec` / `WorldSpec`；`parse_world_spec()` / `load_world_spec()` |
+| 严格校验 | 同上 | 白名单键、类型与范围、id 唯一、引用完整、joint index 连续、`(bus,path,address)` 唯一、组件类型与颜色枚举、`path` 只允许 `sim://`；未知项一律 `WorldSpecError` |
+| 几何数据化 | `pymybot/sim.py` | `SimWorld` 由 `BodyShape` 驱动：`_leg_support` / `_foot` / `_planted` / `_support_height` / `_advance` 不再写死 4 腿 3 关节与 `LEG_GEOMETRY` / `THIGH_MIRROR` / `SPIDER_NEUTRAL` |
+| 组件注册表 | `pymybot/sim.py`：`COMPONENT_REGISTRY` | `pose_sensor` / `servo_bank` / `pca9685` 的行为留在仓库；spec 只能挑名字，不能引入新行为 |
+| 统一装配路径 | `pymybot/sim.py`：`build_rig_from_spec(spec)` | 内置 profile 与外部 spec 走同一条装配路径；`build_rig(profile, spec=...)` 亦可 |
+| snapshot v2 | `pymybot/sim.py`：`snapshot()` | 追加 `schema_version` 与 `objects`；`gimbal` 字段接线到真实关节 |
+| 推送与变更检测 | `pymybot/serve.py` | `sim.state` 的变更检测 key 纳入 `objects` 的 `(id, position)` |
+| 测试 | 新增 `tests/test_world_spec.py`（24 项） | 合法/非法 spec、悬空引用、重复 id、越界、设备冲突、未知枚举、示例与内置世界等价、加载后的 rig 与内置 rig 一致 |
+
+**物理行为零变化**：基线对比确认 `pose` / `velocity` / `joints` / `contact` / `t` 逐位一致，只有 `gimbal` 从死值 `{0, 0}` 变为真实关节值 `{90, 90}`，并新增 `schema_version` 与 `objects`。
+
+**内置世界与文档示例同源**：内置蜘蛛世界由 `_spider_spec()` 构造，`docs/sim-world-spec.example.toml` 是它的 TOML 等价物；测试断言二者的 joints / legs / devices / bindings / props / camera / view 完全一致，防止漂移。
+
+**仍未做**：spec 尚无接线入口（CLI `--world` 与 dnfs 加载属 P2）；QML 仍用硬编码几何渲染（属 P3）。
 
 ---
 

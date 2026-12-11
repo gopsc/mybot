@@ -1,0 +1,668 @@
+"""Declarative simulation world specs: data model, parsing and strict checks.
+
+A world spec describes everything the ``sim://`` backend simulates: the
+joints, the legs, the physics parameters, the HAL devices and the scene props.
+It is data, never code -- the component *behaviour* stays in
+``pymybot.sim`` as a registry, while this module only decides what a spec may
+say and whether it says it consistently.
+
+The parser is deliberately strict: an unknown key, a dangling reference, an
+out-of-range number or a duplicated id is an error, not a warning. A spec
+that half-loads would put the operator's robot in a world it did not ask for.
+
+See ``docs/sim-world-spec.md`` for the schema and the migration plan.
+"""
+from __future__ import annotations
+
+import math
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+SPEC_VERSION = 1
+
+# Component types the simulator implements. The behaviour lives in
+# ``pymybot.sim``; this list is the vocabulary a spec may use.
+COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685")
+
+# Scene prop kinds a spec may declare.
+PROP_KINDS = ("camera_pillar", "floor_marker")
+
+# Joint roles the kinematics understand.
+JOINT_ROLES = ("hip", "thigh", "claw", "gimbal_yaw", "gimbal_pitch", "aux")
+
+# Physics models. v1 keeps the quadruped kinematics only.
+PHYSICS_MODELS = ("quadruped_kinematic",)
+
+# Named colours. A spec may not carry a literal RGB value: the palette is
+# code, the choice of colour is data.
+COLOR_NAMES = (
+    "red", "green", "sky", "amber", "cyan", "slate", "white", "black",
+    "blue_600", "cyan_400", "slate_400", "slate_500", "slate_700",
+    "slate_800", "slate_950",
+)
+
+MAX_SPEC_BYTES = 64 * 1024
+_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_SIM_PATH_PATTERN = re.compile(r"^sim-[A-Za-z0-9_./-]+$")
+
+
+class WorldSpecError(ValueError):
+    """A world spec is malformed, inconsistent or uses something unknown."""
+
+
+def _require_table(value, where):
+    if not isinstance(value, dict):
+        raise WorldSpecError(f"{where} must be a table")
+    return value
+
+
+def _require_list(value, where):
+    if not isinstance(value, list):
+        raise WorldSpecError(f"{where} must be a list")
+    return value
+
+
+def _reject_unknown(table, allowed, where):
+    unknown = sorted(set(table) - set(allowed))
+    if unknown:
+        raise WorldSpecError(f"{where} has unknown key(s): {', '.join(unknown)}")
+
+
+def _number(value, where, *, minimum=None, maximum=None):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise WorldSpecError(f"{where} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise WorldSpecError(f"{where} must be finite")
+    if minimum is not None and number < minimum:
+        raise WorldSpecError(f"{where} must be >= {minimum}")
+    if maximum is not None and number > maximum:
+        raise WorldSpecError(f"{where} must be <= {maximum}")
+    return number
+
+
+def _integer(value, where, *, minimum=None, maximum=None):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise WorldSpecError(f"{where} must be an integer")
+    if minimum is not None and value < minimum:
+        raise WorldSpecError(f"{where} must be >= {minimum}")
+    if maximum is not None and value > maximum:
+        raise WorldSpecError(f"{where} must be <= {maximum}")
+    return value
+
+
+def _boolean(value, where):
+    if not isinstance(value, bool):
+        raise WorldSpecError(f"{where} must be true or false")
+    return value
+
+
+def _name(value, where):
+    if not isinstance(value, str) or not _NAME_PATTERN.match(value):
+        raise WorldSpecError(f"{where} must be a simple identifier")
+    return value
+
+
+def _enum(value, allowed, where):
+    if value not in allowed:
+        raise WorldSpecError(f"{where} must be one of: {', '.join(allowed)}")
+    return value
+
+
+def _vector(value, where, *, length=None):
+    items = _require_list(value, where)
+    if length is not None and len(items) != length:
+        raise WorldSpecError(f"{where} must have {length} numbers")
+    return tuple(_number(item, f"{where}[{index}]") for index, item in enumerate(items))
+
+
+@dataclass(frozen=True)
+class JointSpec:
+    """One actuated joint of the simulated body."""
+
+    id: str
+    index: int
+    neutral: float
+    role: str
+    mirror: bool = False
+    leg: str | None = None
+    limits: tuple[float, float] | None = None
+
+
+@dataclass(frozen=True)
+class LegSpec:
+    """One leg: where it mounts and which joints it carries."""
+
+    id: str
+    yaw: float
+    hip_x: float
+    hip_z: float
+    joints: tuple[str, str, str]
+
+
+@dataclass(frozen=True)
+class PhysicsSpec:
+    """The kinematic and contact parameters of the body."""
+
+    model: str = "quadruped_kinematic"
+    gravity: float = 9.81
+    friction: float = 2.5
+    substep_hz: float = 120.0
+    max_rate: float = 180.0
+    stance_tolerance: float = 0.003
+    hip_arm: float = 0.080
+    limb: float = 0.068
+    body_drop: float = 0.10
+    splay: float = 10.0
+    stand_height: float = 0.12
+    ground_height: float = 0.02
+    support_groups: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class BodyShape:
+    """The joints and legs of a body, plus the physics that move them."""
+
+    joints: tuple[JointSpec, ...]
+    legs: tuple[LegSpec, ...]
+    physics: PhysicsSpec
+
+    def joint_index(self, joint_id):
+        for joint in self.joints:
+            if joint.id == joint_id:
+                return joint.index
+        raise KeyError(joint_id)
+
+    def joint_by_id(self, joint_id):
+        for joint in self.joints:
+            if joint.id == joint_id:
+                return joint
+        raise KeyError(joint_id)
+
+    def leg_index(self, leg_id):
+        for index, leg in enumerate(self.legs):
+            if leg.id == leg_id:
+                return index
+        raise KeyError(leg_id)
+
+    @property
+    def neutrals(self):
+        """The joint angles the body rests at, in joint-index order."""
+        values = [0.0] * len(self.joints)
+        for joint in self.joints:
+            values[joint.index] = joint.neutral
+        return values
+
+
+@dataclass(frozen=True)
+class DeviceSpec:
+    """A HAL device the simulated world exposes on one bus."""
+
+    id: str
+    type: str
+    bus: str
+    path: str
+    address: int
+    params: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class BindingSpec:
+    """A device channel wired to a joint of the body."""
+
+    device: str
+    channel: int
+    joint: str
+
+
+@dataclass(frozen=True)
+class PropSpec:
+    """A static scene item the camera and the 3D view both draw."""
+
+    id: str
+    kind: str
+    position: tuple[float, float, float]
+    height: float | None = None
+    color: str | None = None
+
+
+@dataclass(frozen=True)
+class CameraSpec:
+    """The simulated first-person camera."""
+
+    id: str = "sim_camera"
+    yaw_joint: str | None = None
+    pitch_joint: str | None = None
+    width: int = 640
+    height: int = 480
+    eye_height: float = 0.10
+    focal_scale: float = 0.9
+    near: float = 0.08
+    grid_extent: int = 12
+    yaw_neutral: float = 90.0
+    pitch_neutral: float = 90.0
+    pitch_scale: float = 0.85
+    pitch_offset: float = -0.10
+    pitch_limit: float = 1.35
+
+
+@dataclass(frozen=True)
+class ViewSpec:
+    """Presentation data for the 3D scene; the delegates stay in the client."""
+
+    order: tuple[str, ...] = ()
+    clear_color: str = "slate_950"
+    parts: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class WorldSpec:
+    """A parsed world: the body it simulates and the devices it exposes."""
+
+    name: str
+    seed: int = 0
+    description: str = ""
+    dt: float = 1.0 / 60.0
+    limits: dict = field(default_factory=dict)
+    state: dict = field(default_factory=dict)
+    shape: BodyShape = None
+    devices: tuple[DeviceSpec, ...] = ()
+    bindings: tuple[BindingSpec, ...] = ()
+    props: tuple[PropSpec, ...] = ()
+    camera: CameraSpec | None = None
+    view: ViewSpec = field(default_factory=ViewSpec)
+
+
+# ---------------------------------------------------------------- parsing
+
+_TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
+                   "limits", "state", "physics", "joints", "legs", "devices",
+                   "bindings", "props", "camera", "view")
+_LIMIT_KEYS = ("max_objects", "max_joints", "max_props")
+_STATE_KEYS = ("x", "y", "z", "yaw", "roll", "pitch")
+_PHYSICS_KEYS = ("model", "gravity", "friction", "substep_hz", "max_rate",
+                 "stance_tolerance", "hip_arm", "limb", "body_drop", "splay",
+                 "stand_height", "ground_height", "support_groups")
+_JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits")
+_LEG_KEYS = ("id", "yaw", "hip_x", "hip_z", "joints")
+_DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base")
+_BINDING_KEYS = ("device", "channel", "joint")
+_PROP_KEYS = ("id", "kind", "position", "height", "color")
+_CAMERA_KEYS = ("id", "yaw_joint", "pitch_joint", "width", "height",
+                "eye_height", "focal_scale", "near", "grid_extent",
+                "yaw_neutral", "pitch_neutral", "pitch_scale", "pitch_offset",
+                "pitch_limit")
+_VIEW_KEYS = ("order", "clear_color", "body", "sensor_pod", "gimbal", "floor")
+_VIEW_PART_KEYS = ("primitive", "position", "scale", "color")
+_VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step")
+
+
+def _parse_physics(raw, where):
+    table = _require_table(raw, where)
+    _reject_unknown(table, _PHYSICS_KEYS, where)
+    physics = PhysicsSpec()
+    if "model" in table:
+        physics = PhysicsSpec(model=_enum(table["model"], PHYSICS_MODELS, f"{where}.model"))
+    values = {"gravity": 9.81, "friction": 2.5, "substep_hz": 120.0,
+              "max_rate": 180.0, "stance_tolerance": 0.003, "hip_arm": 0.080,
+              "limb": 0.068, "body_drop": 0.10, "splay": 10.0,
+              "stand_height": 0.12, "ground_height": 0.02}
+    bounds = {"gravity": (0.0, 100.0), "friction": (0.0, 100.0),
+              "substep_hz": (1.0, 1000.0), "max_rate": (0.0, 100000.0),
+              "stance_tolerance": (0.0, 1.0), "hip_arm": (0.0, 10.0),
+              "limb": (0.0, 10.0), "body_drop": (0.0, 10.0),
+              "splay": (-360.0, 360.0), "stand_height": (0.0, 10.0),
+              "ground_height": (0.0, 10.0)}
+    for key, value in values.items():
+        if key in table:
+            minimum, maximum = bounds[key]
+            values[key] = _number(table[key], f"{where}.{key}", minimum=minimum, maximum=maximum)
+    groups = {}
+    raw_groups = table.get("support_groups", {})
+    if raw_groups:
+        groups_table = _require_table(raw_groups, f"{where}.support_groups")
+        _reject_unknown(groups_table, ("left", "right", "front", "back"),
+                         f"{where}.support_groups")
+        for name, members in groups_table.items():
+            items = _require_list(members, f"{where}.support_groups.{name}")
+            groups[name] = tuple(_name(item, f"{where}.support_groups.{name}[]") for item in items)
+    return PhysicsSpec(model=physics.model, support_groups=groups, **values)
+
+
+def _parse_joints(raw, limits, where):
+    entries = _require_list(raw, where)
+    if not entries:
+        raise WorldSpecError(f"{where} must declare at least one joint")
+    if len(entries) > limits.get("max_joints", 16):
+        raise WorldSpecError(f"{where} declares {len(entries)} joints, over the limit")
+    joints = []
+    seen_ids = set()
+    seen_indexes = set()
+    for position, entry in enumerate(entries):
+        item = _require_table(entry, f"{where}[{position}]")
+        _reject_unknown(item, _JOINT_KEYS, f"{where}[{position}]")
+        for key in ("id", "index", "neutral", "role"):
+            if key not in item:
+                raise WorldSpecError(f"{where}[{position}] requires {key!r}")
+        joint_id = _name(item["id"], f"{where}[{position}].id")
+        if joint_id in seen_ids:
+            raise WorldSpecError(f"{where}[{position}].id duplicates {joint_id!r}")
+        seen_ids.add(joint_id)
+        index = _integer(item["index"], f"{where}[{position}].index", minimum=0)
+        if index in seen_indexes:
+            raise WorldSpecError(f"{where}[{position}].index duplicates {index}")
+        seen_indexes.add(index)
+        neutral = _number(item["neutral"], f"{where}[{position}].neutral", minimum=-360.0, maximum=360.0)
+        role = _enum(item["role"], JOINT_ROLES, f"{where}[{position}].role")
+        mirror = _boolean(item.get("mirror", False), f"{where}[{position}].mirror")
+        leg = item.get("leg")
+        if leg is not None:
+            leg = _name(leg, f"{where}[{position}].leg")
+        limits_pair = item.get("limits")
+        if limits_pair is not None:
+            values = _vector(limits_pair, f"{where}[{position}].limits", length=2)
+            if values[0] > values[1]:
+                raise WorldSpecError(f"{where}[{position}].limits must be ordered low, high")
+            limits_pair = values
+        joints.append(JointSpec(id=joint_id, index=index, neutral=neutral, role=role,
+                                mirror=mirror, leg=leg, limits=limits_pair))
+    if sorted(seen_indexes) != list(range(len(joints))):
+        raise WorldSpecError(f"{where} indexes must be unique and cover 0..{len(joints) - 1}")
+    return tuple(joints)
+
+
+def _parse_legs(raw, joints, where):
+    entries = _require_list(raw, where)
+    legs = []
+    seen = set()
+    known = {joint.id: joint for joint in joints}
+    for position, entry in enumerate(entries):
+        item = _require_table(entry, f"{where}[{position}]")
+        _reject_unknown(item, _LEG_KEYS, f"{where}[{position}]")
+        for key in ("id", "yaw", "hip_x", "hip_z", "joints"):
+            if key not in item:
+                raise WorldSpecError(f"{where}[{position}] requires {key!r}")
+        leg_id = _name(item["id"], f"{where}[{position}].id")
+        if leg_id in seen:
+            raise WorldSpecError(f"{where}[{position}].id duplicates {leg_id!r}")
+        seen.add(leg_id)
+        yaw = _number(item["yaw"], f"{where}[{position}].yaw", minimum=-360.0, maximum=360.0)
+        hip_x = _number(item["hip_x"], f"{where}[{position}].hip_x", minimum=-10.0, maximum=10.0)
+        hip_z = _number(item["hip_z"], f"{where}[{position}].hip_z", minimum=-10.0, maximum=10.0)
+        members = _require_list(item["joints"], f"{where}[{position}].joints")
+        if len(members) != 3:
+            raise WorldSpecError(f"{where}[{position}].joints must name hip, thigh and claw")
+        names = []
+        for slot, member in enumerate(members):
+            joint_id = _name(member, f"{where}[{position}].joints[{slot}]")
+            joint = known.get(joint_id)
+            if joint is None:
+                raise WorldSpecError(f"{where}[{position}].joints[{slot}] references unknown joint {joint_id!r}")
+            if joint.leg is not None and joint.leg != leg_id:
+                raise WorldSpecError(f"{where}[{position}].joints[{slot}] belongs to leg {joint.leg!r}")
+            names.append(joint_id)
+        legs.append(LegSpec(id=leg_id, yaw=yaw, hip_x=hip_x, hip_z=hip_z, joints=tuple(names)))
+    return tuple(legs)
+
+
+def _parse_devices(raw, where):
+    entries = _require_list(raw, where)
+    devices = []
+    seen_ids = set()
+    seen_slots = set()
+    for position, entry in enumerate(entries):
+        item = _require_table(entry, f"{where}[{position}]")
+        _reject_unknown(item, _DEVICE_KEYS, f"{where}[{position}]")
+        for key in ("id", "type", "bus", "path", "address"):
+            if key not in item:
+                raise WorldSpecError(f"{where}[{position}] requires {key!r}")
+        device_id = _name(item["id"], f"{where}[{position}].id")
+        if device_id in seen_ids:
+            raise WorldSpecError(f"{where}[{position}].id duplicates {device_id!r}")
+        seen_ids.add(device_id)
+        device_type = _enum(item["type"], COMPONENT_TYPES, f"{where}[{position}].type")
+        bus = _enum(item["bus"], ("i2c", "spi"), f"{where}[{position}].bus")
+        path = item["path"]
+        if not isinstance(path, str) or not (path.startswith("sim://") or _SIM_PATH_PATTERN.match(path)):
+            raise WorldSpecError(f"{where}[{position}].path must be a sim:// bus")
+        address = item["address"]
+        if isinstance(address, str):
+            try:
+                address = int(address, 16)
+            except ValueError:
+                raise WorldSpecError(f"{where}[{position}].address must be a hex string") from None
+        address = _integer(address, f"{where}[{position}].address", minimum=0, maximum=0x7F)
+        slot = (bus, path, address)
+        if slot in seen_slots:
+            raise WorldSpecError(f"{where}[{position}] duplicates bus slot {slot}")
+        seen_slots.add(slot)
+        params = {}
+        if device_type == "pca9685":
+            params["frame"] = _enum(item.get("frame", "pca9685_v1"), ("pca9685_v1",),
+                                    f"{where}[{position}].frame")
+        elif device_type == "pose_sensor":
+            base = item.get("base", address)
+            if isinstance(base, str):
+                try:
+                    base = int(base, 16)
+                except ValueError:
+                    raise WorldSpecError(f"{where}[{position}].base must be a hex string") from None
+            params["base"] = _integer(base, f"{where}[{position}].base", minimum=0, maximum=0x7F)
+        devices.append(DeviceSpec(id=device_id, type=device_type, bus=bus, path=path,
+                                   address=address, params=params))
+    return tuple(devices)
+
+
+def _parse_bindings(raw, devices, joints, where):
+    entries = _require_list(raw, where)
+    known_devices = {device.id for device in devices}
+    known_joints = {joint.id for joint in joints}
+    bindings = []
+    seen = set()
+    for position, entry in enumerate(entries):
+        item = _require_table(entry, f"{where}[{position}]")
+        _reject_unknown(item, _BINDING_KEYS, f"{where}[{position}]")
+        for key in ("device", "channel", "joint"):
+            if key not in item:
+                raise WorldSpecError(f"{where}[{position}] requires {key!r}")
+        device = _name(item["device"], f"{where}[{position}].device")
+        if device not in known_devices:
+            raise WorldSpecError(f"{where}[{position}].device references unknown device {device!r}")
+        joint = _name(item["joint"], f"{where}[{position}].joint")
+        if joint not in known_joints:
+            raise WorldSpecError(f"{where}[{position}].joint references unknown joint {joint!r}")
+        channel = _integer(item["channel"], f"{where}[{position}].channel", minimum=0, maximum=15)
+        slot = (device, channel)
+        if slot in seen:
+            raise WorldSpecError(f"{where}[{position}] duplicates channel {channel} on {device!r}")
+        seen.add(slot)
+        bindings.append(BindingSpec(device=device, channel=channel, joint=joint))
+    return tuple(bindings)
+
+
+def _parse_props(raw, limits, where):
+    entries = _require_list(raw, where)
+    if len(entries) > limits.get("max_props", 64):
+        raise WorldSpecError(f"{where} declares {len(entries)} props, over the limit")
+    props = []
+    seen = set()
+    for position, entry in enumerate(entries):
+        item = _require_table(entry, f"{where}[{position}]")
+        _reject_unknown(item, _PROP_KEYS, f"{where}[{position}]")
+        for key in ("id", "kind", "position"):
+            if key not in item:
+                raise WorldSpecError(f"{where}[{position}] requires {key!r}")
+        prop_id = _name(item["id"], f"{where}[{position}].id")
+        if prop_id in seen:
+            raise WorldSpecError(f"{where}[{position}].id duplicates {prop_id!r}")
+        seen.add(prop_id)
+        kind = _enum(item["kind"], PROP_KINDS, f"{where}[{position}].kind")
+        position_value = _vector(item["position"], f"{where}[{position}].position", length=3)
+        height = item.get("height")
+        if height is not None:
+            height = _number(height, f"{where}[{position}].height", minimum=0.0, maximum=100.0)
+        color = item.get("color")
+        if color is not None:
+            color = _enum(color, COLOR_NAMES, f"{where}[{position}].color")
+        props.append(PropSpec(id=prop_id, kind=kind, position=position_value,
+                               height=height, color=color))
+    return tuple(props)
+
+
+def _parse_camera(raw, joints, where):
+    if raw is None:
+        return None
+    table = _require_table(raw, where)
+    _reject_unknown(table, _CAMERA_KEYS, where)
+    known = {joint.id for joint in joints}
+    for key in ("yaw_joint", "pitch_joint"):
+        value = table.get(key)
+        if value is not None:
+            value = _name(value, f"{where}.{key}")
+            if value not in known:
+                raise WorldSpecError(f"{where}.{key} references unknown joint {value!r}")
+            table[key] = value
+    width = _integer(table.get("width", 640), f"{where}.width", minimum=64, maximum=4096)
+    height = _integer(table.get("height", 480), f"{where}.height", minimum=64, maximum=4096)
+    numbers = {"eye_height": 0.10, "focal_scale": 0.9, "near": 0.08,
+               "yaw_neutral": 90.0, "pitch_neutral": 90.0, "pitch_scale": 0.85,
+               "pitch_offset": -0.10}
+    values = {}
+    for key, default in numbers.items():
+        values[key] = _number(table.get(key, default), f"{where}.{key}")
+    pitch_limit = _number(table.get("pitch_limit", 1.35), f"{where}.pitch_limit",
+                           minimum=0.0, maximum=3.2)
+    grid_extent = _integer(table.get("grid_extent", 12), f"{where}.grid_extent",
+                            minimum=1, maximum=512)
+    return CameraSpec(id=_name(table.get("id", "sim_camera"), f"{where}.id"),
+                      yaw_joint=table.get("yaw_joint"), pitch_joint=table.get("pitch_joint"),
+                      width=width, height=height, grid_extent=grid_extent,
+                      pitch_limit=pitch_limit, **values)
+
+
+def _parse_view(raw, legs, where):
+    if raw is None:
+        return ViewSpec()
+    table = _require_table(raw, where)
+    _reject_unknown(table, _VIEW_KEYS, where)
+    known = {leg.id for leg in legs}
+    order = table.get("order", ())
+    items = _require_list(order, f"{where}.order")
+    for position, leg_id in enumerate(items):
+        leg_id = _name(leg_id, f"{where}.order[{position}]")
+        if leg_id not in known:
+            raise WorldSpecError(f"{where}.order[{position}] references unknown leg {leg_id!r}")
+    clear_color = _enum(table.get("clear_color", "slate_950"), COLOR_NAMES, f"{where}.clear_color")
+    parts = {}
+    for key in ("body", "sensor_pod", "gimbal", "floor"):
+        if key not in table:
+            continue
+        part = _require_table(table[key], f"{where}.{key}")
+        allowed = _VIEW_FLOOR_KEYS if key == "floor" else _VIEW_PART_KEYS
+        _reject_unknown(part, allowed, f"{where}.{key}")
+        entry = {}
+        if "primitive" in part:
+            entry["primitive"] = _name(part["primitive"], f"{where}.{key}.primitive")
+        if "position" in part:
+            entry["position"] = _vector(part["position"], f"{where}.{key}.position", length=3)
+        if "scale" in part:
+            entry["scale"] = _vector(part["scale"], f"{where}.{key}.scale", length=3)
+        if "color" in part:
+            entry["color"] = _enum(part["color"], COLOR_NAMES, f"{where}.{key}.color")
+        for numeric in ("extent", "grid_step"):
+            if numeric in part:
+                entry[numeric] = _number(part[numeric], f"{where}.{key}.{numeric}")
+        for integral in ("grid_lines",):
+            if integral in part:
+                entry[integral] = _integer(part[integral], f"{where}.{key}.{integral}", minimum=0)
+        parts[key] = entry
+    return ViewSpec(order=tuple(items), clear_color=clear_color, parts=parts)
+
+
+def parse_world_spec(text):
+    """Parse and validate a world spec from TOML text."""
+    if isinstance(text, bytes):
+        try:
+            text = text.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise WorldSpecError(f"world spec is not valid UTF-8: {exc}") from None
+    if text.startswith("﻿"):
+        text = text[1:]
+    try:
+        document = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise WorldSpecError(f"world spec is not valid TOML: {exc}") from None
+    return _build_spec(document)
+
+
+def load_world_spec(path):
+    """Load and validate a world spec from a file."""
+    target = Path(path).expanduser()
+    try:
+        raw = target.read_bytes()
+    except OSError as exc:
+        raise WorldSpecError(f"cannot read world spec {target}: {exc}") from None
+    if len(raw) > MAX_SPEC_BYTES:
+        raise WorldSpecError(f"world spec {target} is larger than {MAX_SPEC_BYTES} bytes")
+    return parse_world_spec(raw)
+
+
+def _build_spec(document):
+    _reject_unknown(document, _TOP_LEVEL_KEYS, "world spec")
+    if "spec_version" not in document:
+        raise WorldSpecError("world spec requires 'spec_version'")
+    version = _integer(document["spec_version"], "world spec.spec_version", minimum=1)
+    if version != SPEC_VERSION:
+        raise WorldSpecError(f"world spec.spec_version {version} is not supported (expected {SPEC_VERSION})")
+    if "name" not in document:
+        raise WorldSpecError("world spec requires 'name'")
+    name = _name(document["name"], "world spec.name")
+    seed = _integer(document.get("seed", 0), "world spec.seed", minimum=0, maximum=2**31 - 1)
+    description = document.get("description", "")
+    if not isinstance(description, str) or len(description) > 256:
+        raise WorldSpecError("world spec.description must be text of at most 256 characters")
+    dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
+
+    limits = {}
+    raw_limits = document.get("limits", {})
+    if raw_limits:
+        table = _require_table(raw_limits, "world spec.limits")
+        _reject_unknown(table, _LIMIT_KEYS, "world spec.limits")
+        for key in _LIMIT_KEYS:
+            if key in table:
+                limits[key] = _integer(table[key], f"world spec.limits.{key}", minimum=1, maximum=4096)
+
+    state = {}
+    raw_state = document.get("state", {})
+    if raw_state:
+        table = _require_table(raw_state, "world spec.state")
+        _reject_unknown(table, _STATE_KEYS, "world spec.state")
+        for key in _STATE_KEYS:
+            if key in table:
+                state[key] = _number(table[key], f"world spec.state.{key}", minimum=-1e6, maximum=1e6)
+
+    physics = _parse_physics(document.get("physics", {}), "world spec.physics")
+    if "joints" not in document:
+        raise WorldSpecError("world spec requires 'joints'")
+    joints = _parse_joints(document["joints"], limits, "world spec.joints")
+    legs = _parse_legs(document.get("legs", []), joints, "world spec.legs")
+    for group, members in physics.support_groups.items():
+        for leg_id in members:
+            if leg_id not in {leg.id for leg in legs}:
+                raise WorldSpecError(f"world spec.physics.support_groups.{group} references unknown leg {leg_id!r}")
+    for joint in joints:
+        if joint.leg is not None and joint.leg not in {leg.id for leg in legs}:
+            raise WorldSpecError(f"world spec.joints {joint.id!r} references unknown leg {joint.leg!r}")
+
+    devices = _parse_devices(document.get("devices", []), "world spec.devices")
+    bindings = _parse_bindings(document.get("bindings", []), devices, joints, "world spec.bindings")
+    props = _parse_props(document.get("props", []), limits, "world spec.props")
+    camera = _parse_camera(document.get("camera"), joints, "world spec.camera")
+    view = _parse_view(document.get("view"), legs, "world spec.view")
+
+    shape = BodyShape(joints=joints, legs=legs, physics=physics)
+    return WorldSpec(name=name, seed=seed, description=description, dt=dt, limits=limits,
+                      state=state, shape=shape, devices=devices, bindings=bindings,
+                      props=props, camera=camera, view=view)

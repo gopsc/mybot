@@ -11,6 +11,10 @@ import math
 import threading
 from dataclasses import dataclass, field
 
+from .world_spec import (BindingSpec, BodyShape, CameraSpec, DeviceSpec,
+                         JointSpec, LegSpec, PhysicsSpec, PropSpec, ViewSpec,
+                         WorldSpec, WorldSpecError)
+
 MAX_JOINTS = 16
 DEFAULT_JOINTS = 4
 
@@ -46,6 +50,114 @@ SPLAY = 10.0         # degrees the neutral limb leans outward
 BODY_DROP = 0.10     # hip axis -> claw tip when the leg hangs straight
 STANCE_TOLERANCE = 0.003   # a foot this close to the stance height is planted
 
+# The built-in worlds are data, assembled from the constants the demo rig has
+# always used. A world spec file produces the same objects, so the simulator
+# has one shape model and two ways to fill it.
+_LEG_ORDER = ("rb", "lb", "lf", "rf")
+_LEG_ROLES = ("hip", "thigh", "claw")
+_GIMBAL_JOINTS = (("gimbal.yaw", "gimbal_yaw"), ("gimbal.pitch", "gimbal_pitch"))
+
+# Scene props, in metres: the four pillars the camera draws and the four floor
+# markers the 3D scene draws. They were separate hard-coded lists; the camera
+# uses metres and the scene used millimetres, so both are metres here.
+_CAMERA_PILLARS = (
+    ("pillar_ne_near", (2.2, 0.0, 4.5), 1.4, "amber"),
+    ("pillar_nw_near", (-2.2, 0.0, 4.5), 1.4, "sky"),
+    ("pillar_ne_far", (2.2, 0.0, 8.0), 1.4, "green"),
+    ("pillar_nw_far", (-2.2, 0.0, 8.0), 1.4, "red"),
+)
+_FLOOR_MARKERS = (
+    ("marker_ne", (0.6, 0.001, 0.6), None, "amber"),
+    ("marker_nw", (-0.6, 0.001, 0.6), None, "sky"),
+    ("marker_se", (0.6, 0.001, -0.6), None, "green"),
+    ("marker_sw", (-0.6, 0.001, -0.6), None, "red"),
+)
+
+
+def _spider_shape():
+    """The demo quadruped: 14 joints, four legs, one gimbal."""
+    joints = []
+    for leg_index, leg_id in enumerate(_LEG_ORDER):
+        for slot, role in enumerate(_LEG_ROLES):
+            index = leg_index * 3 + slot
+            joints.append(JointSpec(
+                id=f"{leg_id}.{role}",
+                index=index,
+                neutral=SPIDER_NEUTRAL[index],
+                role=role,
+                mirror=(role == "thigh" and THIGH_MIRROR[leg_index]),
+                leg=leg_id))
+    for offset, (joint_id, role) in enumerate(_GIMBAL_JOINTS):
+        index = len(_LEG_ORDER) * len(_LEG_ROLES) + offset
+        joints.append(JointSpec(id=joint_id, index=index, neutral=SPIDER_NEUTRAL[index],
+                                role=role))
+    legs = []
+    for leg_index, leg_id in enumerate(_LEG_ORDER):
+        yaw, hip_x, hip_z = LEG_GEOMETRY[leg_index]
+        legs.append(LegSpec(id=leg_id, yaw=yaw, hip_x=hip_x, hip_z=hip_z,
+                             joints=tuple(f"{leg_id}.{role}" for role in _LEG_ROLES)))
+    physics = PhysicsSpec(gravity=9.81, friction=2.5, max_rate=180.0,
+                           stance_tolerance=STANCE_TOLERANCE, hip_arm=HIP_ARM,
+                           limb=LIMB, body_drop=BODY_DROP, splay=SPLAY,
+                           support_groups={"left": ("lb", "lf"), "right": ("rb", "rf"),
+                                           "front": ("lf", "rf"), "back": ("rb", "lb")})
+    return BodyShape(joints=tuple(joints), legs=tuple(legs), physics=physics)
+
+
+def _spider_spec():
+    """The built-in demo world: the spider rig, its PCA9685 and its scene."""
+    shape = _spider_shape()
+    index_to_id = {joint.index: joint.id for joint in shape.joints}
+    devices = (
+        DeviceSpec(id="pose-0", type="pose_sensor", bus="i2c", path="sim://imu",
+                   address=0x40, params={"base": 0x40}),
+        DeviceSpec(id="servo-0", type="servo_bank", bus="i2c", path="sim://servo",
+                   address=0x20, params={}),
+        DeviceSpec(id="pca9685-0", type="pca9685", bus="i2c", path="sim://spider",
+                   address=0x40, params={"frame": "pca9685_v1"}),
+    )
+    bindings = tuple(BindingSpec(device="pca9685-0", channel=channel,
+                                  joint=index_to_id[index])
+                      for channel, index in sorted(SPIDER_CHANNELS.items()))
+    props = tuple(PropSpec(id=name, kind="camera_pillar", position=position,
+                            height=height, color=color)
+                  for name, position, height, color in _CAMERA_PILLARS)
+    props += tuple(PropSpec(id=name, kind="floor_marker", position=position,
+                             height=height, color=color)
+                   for name, position, height, color in _FLOOR_MARKERS)
+    camera = CameraSpec(id="spider_cam", yaw_joint="gimbal.yaw",
+                        pitch_joint="gimbal.pitch", width=640, height=480)
+    view = ViewSpec(order=("rb", "rf", "lb", "lf"), clear_color="slate_950", parts={
+        "body": {"primitive": "cube", "position": (0.0, 0.150, 0.0),
+                 "scale": (1.6, 0.6, 2.0), "color": "blue_600"},
+        "sensor_pod": {"primitive": "cube", "position": (0.0, 0.188, -0.055),
+                       "scale": (0.55, 0.32, 0.55), "color": "cyan_400"},
+        "gimbal": {"primitive": "gimbal_2dof", "position": (0.0, 0.214, -0.055)},
+        "floor": {"primitive": "rectangle", "extent": 4.0, "grid_lines": 21,
+                  "grid_step": 0.2},
+    })
+    return WorldSpec(name="sim-spider", description="Built-in demo spider world",
+                      shape=shape, devices=devices, bindings=bindings, props=props,
+                      camera=camera, view=view)
+
+
+def _default_spec():
+    """The built-in generic world: no legs, the two shared device profiles."""
+    joints = tuple(JointSpec(id=f"free{index}", index=index, neutral=0.0, role="aux")
+                   for index in range(DEFAULT_JOINTS))
+    shape = BodyShape(joints=joints, legs=(), physics=PhysicsSpec())
+    devices = (
+        DeviceSpec(id="pose-0", type="pose_sensor", bus="i2c", path="sim://imu",
+                   address=0x40, params={"base": 0x40}),
+        DeviceSpec(id="servo-0", type="servo_bank", bus="i2c", path="sim://servo",
+                   address=0x20, params={}),
+    )
+    return WorldSpec(name="sim-default", description="Built-in generic world",
+                     shape=shape, devices=devices)
+
+
+SPIDER_SHAPE = _spider_shape()
+
 
 def _byte(value):
     return int(value) & 0xFF
@@ -74,13 +186,18 @@ def _solve_twist(count, sx, sz, sr2, sdx, sdz, sdxz):
 
 @dataclass
 class SimWorld:
-    """A small deterministic world: pose, joint targets and a gimbal."""
+    """A small deterministic world: pose, joint targets and a gimbal.
+
+    The geometry comes from ``shape``: which joints exist, which legs they
+    form and how the body rests on them. The state below is what moves.
+    """
 
     dt: float = 1.0 / 60.0
-    joints: list = field(default_factory=lambda: [0.0] * DEFAULT_JOINTS)
-    targets: list = field(default_factory=lambda: [0.0] * DEFAULT_JOINTS)
-    gimbal_yaw: float = 0.0
-    gimbal_pitch: float = 0.0
+    joints: list | None = None
+    targets: list | None = None
+    shape: BodyShape | None = None
+    props: tuple = ()
+    max_objects: int = 64
     x: float = 0.0
     y: float = 0.120
     z: float = 0.0
@@ -99,25 +216,42 @@ class SimWorld:
     # One owner thread writes targets while the serve loop steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
+    def __post_init__(self):
+        if self.shape is None:
+            self.shape = SPIDER_SHAPE
+        if self.joints is None:
+            self.joints = list(self.shape.neutrals)
+        if self.targets is None:
+            self.targets = list(self.joints)
+
     def _leg_support(self, leg):
         """Height the body can rest at when this leg's joints are at target."""
-        hip = self.joints[leg * 3] if leg * 3 < len(self.joints) else 90.0
-        thigh = (self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints)
-                 else SPIDER_NEUTRAL[leg * 3 + 1])
+        spec = self.shape.legs[leg]
+        physics = self.shape.physics
+        hip_index = self.shape.joint_index(spec.joints[0])
+        thigh_index = self.shape.joint_index(spec.joints[1])
+        thigh_spec = self.shape.joint_by_id(spec.joints[1])
+        hip = self.joints[hip_index] if hip_index < len(self.joints) else 90.0
+        thigh = (self.joints[thigh_index] if thigh_index < len(self.joints)
+                 else thigh_spec.neutral)
         # The hip swings the leg fore/aft about a horizontal axis, and the thigh
         # leans the limb outward; both shorten the vertical reach. The claw does
         # not change it. Measure lift so a vertical leg reads 0 for either servo
         # mount direction.
         theta = math.radians(hip - 90.0)
-        elevation = thigh if THIGH_MIRROR[leg] else (180.0 - thigh)
-        phi = math.radians(SPLAY + elevation)
-        neutral = math.radians(SPLAY)
-        height = (0.12 - BODY_DROP * (1.0 - math.cos(theta))
-                  - LIMB * (math.cos(neutral) - math.cos(phi)))
+        elevation = thigh if thigh_spec.mirror else (180.0 - thigh)
+        phi = math.radians(physics.splay + elevation)
+        neutral = math.radians(physics.splay)
+        height = (physics.stand_height
+                  - physics.body_drop * (1.0 - math.cos(theta))
+                  - physics.limb * (math.cos(neutral) - math.cos(phi)))
         return max(0.03, min(0.30, height))
 
     def _support_height(self):
-        return sum(self._leg_support(leg) for leg in range(4)) / 4.0
+        legs = self.shape.legs
+        if not legs:
+            return self.shape.physics.ground_height
+        return sum(self._leg_support(leg) for leg in range(len(legs))) / len(legs)
 
     def step(self, dt=None):
         """Advance joints and a lightweight body physics pass.
@@ -131,14 +265,14 @@ class SimWorld:
         with self._lock:
             remaining = dt
             while remaining > 1e-9:
-                span = min(remaining, 1.0 / 120.0)
+                span = min(remaining, 1.0 / self.shape.physics.substep_hz)
                 self._advance(span)
                 remaining -= span
             self.t += dt
         return dt
 
     def _advance(self, span):
-        before = [self._foot(leg) for leg in range(4)]
+        before = [self._foot(leg) for leg in range(len(self.shape.legs))]
         limit = self.max_rate * span
         for index, current in enumerate(self.joints):
             target = self.targets[index] if index < len(self.targets) else current
@@ -155,10 +289,19 @@ class SimWorld:
         if self.y < 0.02:
             self.y, self.vy = 0.02, max(0.0, self.vy)
 
-        left = (self._leg_support(1) + self._leg_support(2)) / 2.0
-        right = (self._leg_support(0) + self._leg_support(3)) / 2.0
-        front = (self._leg_support(2) + self._leg_support(3)) / 2.0
-        back = (self._leg_support(0) + self._leg_support(1)) / 2.0
+        groups = self.shape.physics.support_groups
+
+        def group_support(name):
+            members = groups.get(name, ())
+            if not members:
+                return 0.0
+            values = [self._leg_support(self.shape.leg_index(leg_id)) for leg_id in members]
+            return sum(values) / len(values)
+
+        left = group_support("left")
+        right = group_support("right")
+        front = group_support("front")
+        back = group_support("back")
         roll_target = max(-0.35, min(0.35, (right - left) * 2.2))
         pitch_target = max(-0.35, min(0.35, (front - back) * 2.2))
         blend = min(1.0, 8.0 * span)
@@ -203,19 +346,23 @@ class SimWorld:
 
     def _foot(self, leg):
         """Horizontal foot position in the body frame (metres, +z backwards)."""
-        base, hip_x, hip_z = LEG_GEOMETRY[leg]
-        hip = self.joints[leg * 3] if leg * 3 < len(self.joints) else 90.0
-        thigh = (self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints)
-                 else SPIDER_NEUTRAL[leg * 3 + 1])
-        beta = math.radians(base)
+        spec = self.shape.legs[leg]
+        physics = self.shape.physics
+        hip_index = self.shape.joint_index(spec.joints[0])
+        thigh_index = self.shape.joint_index(spec.joints[1])
+        thigh_spec = self.shape.joint_by_id(spec.joints[1])
+        hip = self.joints[hip_index] if hip_index < len(self.joints) else 90.0
+        thigh = (self.joints[thigh_index] if thigh_index < len(self.joints)
+                 else thigh_spec.neutral)
+        beta = math.radians(spec.yaw)
         theta = math.radians(hip - 90.0)
-        elevation = thigh if THIGH_MIRROR[leg] else (180.0 - thigh)
-        phi = math.radians(SPLAY + elevation)
-        reach = HIP_ARM + LIMB * math.sin(phi)
+        elevation = thigh if thigh_spec.mirror else (180.0 - thigh)
+        phi = math.radians(physics.splay + elevation)
+        reach = physics.hip_arm + physics.limb * math.sin(phi)
         # The hip swings the whole leg about the chassis X axis, so the foot's x
         # never changes: it travels purely fore/aft.
-        return (hip_x + reach * math.cos(beta),
-                hip_z - reach * math.sin(beta) - BODY_DROP * math.sin(theta))
+        return (spec.hip_x + reach * math.cos(beta),
+                spec.hip_z - reach * math.sin(beta) - physics.body_drop * math.sin(theta))
 
     def _planted(self):
         """Legs whose foot reaches the ground under the current stance.
@@ -225,8 +372,9 @@ class SimWorld:
         planted.
         """
         stance = self._support_height()
-        return [leg for leg in range(4)
-                if self._leg_support(leg) >= stance - STANCE_TOLERANCE]
+        tolerance = self.shape.physics.stance_tolerance
+        return [leg for leg in range(len(self.shape.legs))
+                if self._leg_support(leg) >= stance - tolerance]
 
     def set_joint(self, index, degrees):
         index = int(index)
@@ -239,9 +387,49 @@ class SimWorld:
                 self.joints.append(0.0)
             self.targets[index] = float(degrees)
 
+    def _joint_value(self, joint):
+        if joint.index < len(self.joints):
+            return round(self.joints[joint.index], 3)
+        return 0.0
+
+    def _objects(self):
+        """The body, its legs, its gimbal and the scene props, as data.
+
+        A consumer reads the object list instead of guessing a layout: the id
+        is stable, the type says how to read it, and nothing is positional.
+        """
+        objects = [{"id": "body", "type": "body",
+                    "transform": {"x": round(self.x, 4), "y": round(self.y, 4),
+                                  "z": round(self.z, 4), "yaw": round(self.yaw, 4),
+                                  "roll": round(self.roll, 4), "pitch": round(self.pitch, 4)}}]
+        for index, leg in enumerate(self.shape.legs):
+            values = {}
+            for joint_id in leg.joints:
+                joint = self.shape.joint_by_id(joint_id)
+                values[joint.role] = self._joint_value(joint)
+            foot = self._foot(index)
+            objects.append({"id": leg.id, "type": "leg", "joints": values,
+                            "foot": [round(foot[0], 4), round(foot[1], 4)]})
+        gimbal = {}
+        for joint in self.shape.joints:
+            if joint.role in ("gimbal_yaw", "gimbal_pitch"):
+                gimbal[joint.role] = self._joint_value(joint)
+        if gimbal:
+            objects.append({"id": "gimbal", "type": "gimbal", "joints": gimbal})
+        for prop in self.props:
+            objects.append({"id": prop.id, "type": prop.kind,
+                            "position": [round(value, 4) for value in prop.position],
+                            "height": prop.height, "color": prop.color})
+        return objects[:max(1, self.max_objects)]
+
     def snapshot(self):
         with self._lock:
+            gimbal = {}
+            for joint in self.shape.joints:
+                if joint.role in ("gimbal_yaw", "gimbal_pitch"):
+                    gimbal[joint.role] = self._joint_value(joint)
             return {
+                "schema_version": 1,
                 "t": round(self.t, 4),
                 "pose": {"x": round(self.x, 4), "y": round(self.y, 4),
                          "z": round(self.z, 4), "yaw": round(self.yaw, 4),
@@ -250,7 +438,9 @@ class SimWorld:
                              "z": round(self.vz, 4)},
                 "contact": bool(self.contact),
                 "joints": [round(value, 3) for value in self.joints],
-                "gimbal": {"yaw": self.gimbal_yaw, "pitch": self.gimbal_pitch},
+                "gimbal": {"yaw": gimbal.get("gimbal_yaw", 0.0),
+                           "pitch": gimbal.get("gimbal_pitch", 0.0)},
+                "objects": self._objects(),
             }
 
 
@@ -410,8 +600,42 @@ class SimRig:
 
 RIG_PROFILES = ("default", "spider")
 
+# Component types a spec may name, and the behaviour behind each name. The
+# registry is trusted code in the repository; a spec only picks a name and
+# fills in parameters, so a remote world cannot introduce new behaviour.
+COMPONENT_REGISTRY = {
+    "pose_sensor": lambda world, device, spec: PoseSensor(
+        world, base=device.params.get("base", 0x40)),
+    "servo_bank": lambda world, device, spec: ServoBank(world),
+    "pca9685": lambda world, device, spec: PCA9685Sim(
+        world, address=device.address,
+        channels={binding.channel: spec.shape.joint_index(binding.joint)
+                  for binding in spec.bindings if binding.device == device.id}),
+}
 
-def build_rig(profile="default", *, world=None):
+
+def build_rig_from_spec(spec, *, world=None):
+    """Build a rig from a world spec: the body it simulates and its devices.
+
+    Every device is bound to the bus the spec names, and the channels the spec
+    binds reach the joints it declares.
+    """
+    if spec.shape is None:
+        raise WorldSpecError("world spec carries no body shape")
+    if world is None:
+        world = SimWorld(shape=spec.shape, props=spec.props,
+                         max_objects=spec.limits.get("max_objects", 64))
+    rig = SimRig(world)
+    for device in spec.devices:
+        factory = COMPONENT_REGISTRY.get(device.type)
+        if factory is None:
+            raise WorldSpecError(f"unknown simulation component type: {device.type!r}")
+        rig.attach_bus(device.bus, device.path, device.address,
+                       factory(world, device, spec))
+    return rig
+
+
+def build_rig(profile="default", *, world=None, spec=None):
     """Build a simulation rig: the single place where devices are attached.
 
     ``profile`` selects a built-in device set:
@@ -421,30 +645,26 @@ def build_rig(profile="default", *, world=None):
     - ``spider`` -- the same two devices plus a PCA9685 on ``sim://spider``
       at 0x40.
 
+    Passing ``spec`` builds from a world spec instead of a built-in profile;
+    both go through the same assembly path, so a loaded world and a built-in
+    one behave identically.
+
     Every device is bound to one bus, so a structure that reaches for a
     device it did not declare gets a clear "not attached" error instead of
     silently talking to the wrong chip. That is also what lets the CLI and
     the GUI share one rig instead of two worlds whose 0x40 meant different
-    things, and it is the shape a loaded world spec will take.
+    things.
 
     A world spec (``docs/sim-world-spec.md``) will replace these profiles with
     loaded data; until then the profiles are the contract, and every caller
     builds its rig here instead of attaching devices by hand.
     """
+    if spec is not None:
+        return build_rig_from_spec(spec, world=world)
     if profile not in RIG_PROFILES:
         raise ValueError(f"unknown simulation profile: {profile!r}")
-    if profile == "spider":
-        world = world or SimWorld(joints=list(SPIDER_NEUTRAL), targets=list(SPIDER_NEUTRAL))
-        rig = SimRig(world)
-        rig.attach_bus("i2c", "sim://imu", 0x40, PoseSensor(world, base=0x40))
-        rig.attach_bus("i2c", "sim://servo", 0x20, ServoBank(world))
-        rig.attach_bus("i2c", "sim://spider", 0x40, PCA9685Sim(world))
-        return rig
-    world = world or SimWorld()
-    rig = SimRig(world)
-    rig.attach_bus("i2c", "sim://imu", 0x40, PoseSensor(world, base=0x40))
-    rig.attach_bus("i2c", "sim://servo", 0x20, ServoBank(world))
-    return rig
+    chosen = _spider_spec() if profile == "spider" else _default_spec()
+    return build_rig_from_spec(chosen, world=world)
 
 
 def default_rig():

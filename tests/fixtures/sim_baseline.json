@@ -11,6 +11,20 @@
       0.0,
       0.0
     ],
+    "objects": [
+      {
+        "id": "body",
+        "transform": {
+          "pitch": 0.0,
+          "roll": 0.0,
+          "x": 1.234,
+          "y": 0.12,
+          "yaw": 0.0,
+          "z": 0.0
+        },
+        "type": "body"
+      }
+    ],
     "pose": {
       "pitch": 0.0,
       "roll": 0.0,
@@ -19,6 +33,7 @@
       "yaw": 0.0,
       "z": 0.0
     },
+    "schema_version": 1,
     "t": 0.0,
     "velocity": {
       "x": 0.0,
@@ -38,6 +53,20 @@
       0.0,
       0.0
     ],
+    "objects": [
+      {
+        "id": "body",
+        "transform": {
+          "pitch": 0.0,
+          "roll": 0.0,
+          "x": 0.0,
+          "y": 0.12,
+          "yaw": 0.0,
+          "z": 0.0
+        },
+        "type": "body"
+      }
+    ],
     "pose": {
       "pitch": 0.0,
       "roll": 0.0,
@@ -46,6 +75,7 @@
       "yaw": 0.0,
       "z": 0.0
     },
+    "schema_version": 1,
     "t": 0.0,
     "velocity": {
       "x": 0.0,
@@ -72,8 +102,8 @@
   "spider_after_step": {
     "contact": true,
     "gimbal": {
-      "pitch": 0.0,
-      "yaw": 0.0
+      "pitch": 90.0,
+      "yaw": -45.0
     },
     "joints": [
       89.912,
@@ -91,6 +121,168 @@
       -45.0,
       90.0
     ],
+    "objects": [
+      {
+        "id": "body",
+        "transform": {
+          "pitch": 0.0166,
+          "roll": -0.0166,
+          "x": -0.0022,
+          "y": 0.1131,
+          "yaw": -0.0001,
+          "z": -0.0027
+        },
+        "type": "body"
+      },
+      {
+        "foot": [
+          0.1505,
+          0.1841
+        ],
+        "id": "rb",
+        "joints": {
+          "claw": 25.0,
+          "hip": 89.912,
+          "thigh": 149.678
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          -0.1301,
+          0.159
+        ],
+        "id": "lb",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          -0.1301,
+          -0.159
+        ],
+        "id": "lf",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 180.0
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          0.1301,
+          -0.159
+        ],
+        "id": "rf",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "id": "gimbal",
+        "joints": {
+          "gimbal_pitch": 90.0,
+          "gimbal_yaw": -45.0
+        },
+        "type": "gimbal"
+      },
+      {
+        "color": "amber",
+        "height": 1.4,
+        "id": "pillar_ne_near",
+        "position": [
+          2.2,
+          0.0,
+          4.5
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "sky",
+        "height": 1.4,
+        "id": "pillar_nw_near",
+        "position": [
+          -2.2,
+          0.0,
+          4.5
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "green",
+        "height": 1.4,
+        "id": "pillar_ne_far",
+        "position": [
+          2.2,
+          0.0,
+          8.0
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "red",
+        "height": 1.4,
+        "id": "pillar_nw_far",
+        "position": [
+          -2.2,
+          0.0,
+          8.0
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "amber",
+        "height": null,
+        "id": "marker_ne",
+        "position": [
+          0.6,
+          0.001,
+          0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "sky",
+        "height": null,
+        "id": "marker_nw",
+        "position": [
+          -0.6,
+          0.001,
+          0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "green",
+        "height": null,
+        "id": "marker_se",
+        "position": [
+          0.6,
+          0.001,
+          -0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "red",
+        "height": null,
+        "id": "marker_sw",
+        "position": [
+          -0.6,
+          0.001,
+          -0.6
+        ],
+        "type": "floor_marker"
+      }
+    ],
     "pose": {
       "pitch": 0.0166,
       "roll": -0.0166,
@@ -99,6 +291,7 @@
       "yaw": -0.0001,
       "z": -0.0027
     },
+    "schema_version": 1,
     "t": 1.0,
     "velocity": {
       "x": 0.0,
@@ -125,8 +318,8 @@
   "spider_neutral": {
     "contact": true,
     "gimbal": {
-      "pitch": 0.0,
-      "yaw": 0.0
+      "pitch": 90.0,
+      "yaw": 90.0
     },
     "joints": [
       90.0,
@@ -144,6 +337,168 @@
       90.0,
       90.0
     ],
+    "objects": [
+      {
+        "id": "body",
+        "transform": {
+          "pitch": 0.0,
+          "roll": 0.0,
+          "x": 0.0,
+          "y": 0.12,
+          "yaw": 0.0,
+          "z": 0.0
+        },
+        "type": "body"
+      },
+      {
+        "foot": [
+          0.1301,
+          0.159
+        ],
+        "id": "rb",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 180.0
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          -0.1301,
+          0.159
+        ],
+        "id": "lb",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          -0.1301,
+          -0.159
+        ],
+        "id": "lf",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 180.0
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          0.1301,
+          -0.159
+        ],
+        "id": "rf",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "id": "gimbal",
+        "joints": {
+          "gimbal_pitch": 90.0,
+          "gimbal_yaw": 90.0
+        },
+        "type": "gimbal"
+      },
+      {
+        "color": "amber",
+        "height": 1.4,
+        "id": "pillar_ne_near",
+        "position": [
+          2.2,
+          0.0,
+          4.5
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "sky",
+        "height": 1.4,
+        "id": "pillar_nw_near",
+        "position": [
+          -2.2,
+          0.0,
+          4.5
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "green",
+        "height": 1.4,
+        "id": "pillar_ne_far",
+        "position": [
+          2.2,
+          0.0,
+          8.0
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "red",
+        "height": 1.4,
+        "id": "pillar_nw_far",
+        "position": [
+          -2.2,
+          0.0,
+          8.0
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "amber",
+        "height": null,
+        "id": "marker_ne",
+        "position": [
+          0.6,
+          0.001,
+          0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "sky",
+        "height": null,
+        "id": "marker_nw",
+        "position": [
+          -0.6,
+          0.001,
+          0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "green",
+        "height": null,
+        "id": "marker_se",
+        "position": [
+          0.6,
+          0.001,
+          -0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "red",
+        "height": null,
+        "id": "marker_sw",
+        "position": [
+          -0.6,
+          0.001,
+          -0.6
+        ],
+        "type": "floor_marker"
+      }
+    ],
     "pose": {
       "pitch": 0.0,
       "roll": 0.0,
@@ -152,6 +507,7 @@
       "yaw": 0.0,
       "z": 0.0
     },
+    "schema_version": 1,
     "t": 0.0,
     "velocity": {
       "x": 0.0,

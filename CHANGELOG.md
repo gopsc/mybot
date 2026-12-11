@@ -29,6 +29,23 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   so expressions, Reflex arguments and driver arguments all see the rounded
   number. It is independent of `precision`, which still only affects rendering,
   and an invalid value is rejected at declaration time like `precision`.
+- A declarative simulation world spec. `pymybot/world_spec.py` parses and
+  validates a TOML world (`spec_version = 1`) that describes the joints, the
+  legs, the physics, the HAL devices, the channel bindings, the scene props,
+  the camera and the 3D view data. Validation is strict: an unknown key, a
+  dangling reference, an out-of-range number, a duplicated id or a repeated bus
+  slot is an error, never a warning. The spec carries no code -- component
+  behaviour stays in `pymybot.sim` behind a registry, so a remote world cannot
+  introduce new behaviour, and a spec may only name a `sim://` bus.
+- The simulator reads its geometry from a body shape instead of hard-coded
+  four-leg constants. `sim.build_rig()` builds the built-in profiles through the
+  same path a loaded world takes, and `sim.build_rig_from_spec()` builds one
+  from a spec. The built-in spider world and
+  `docs/sim-world-spec.example.toml` are asserted to describe the same world.
+- `snapshot()` carries `schema_version` and an `objects` list -- body, legs,
+  gimbal and scene props, each with a stable id and a type -- so a consumer
+  reads named objects instead of guessing a layout. The `gimbal` field now
+  reports the real gimbal joints instead of a value nothing ever wrote.
 
 ### Changed
 
