@@ -170,7 +170,7 @@ def test_the_qml_resolves_legs_by_id_not_by_position():
     qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
            / "robot_scene.qml").read_text(encoding="utf-8")
     assert "function orderIndex(id)" in qml
-    assert "view.hipOf(conf.id)" in qml
+    assert "view.hipDelta(conf.id)" in qml
     assert "view.clawOf(conf.id)" in qml
 
 
@@ -225,6 +225,47 @@ def test_the_qml_measures_the_thigh_from_its_own_neutral():
            / "robot_scene.qml").read_text(encoding="utf-8")
     assert "thighNeutralOf" in qml
     assert "view.thighDelta(conf.id)" in qml
+
+
+def test_the_scene_carries_the_hip_mount_direction():
+    """The hips are not all mounted the same way round; the view must know."""
+    rig = build_rig("spider")
+    legs = rig.snapshot()["scene"]["legs"]
+    flags = {leg["id"]: leg["hipMirror"] for leg in legs}
+    assert flags == {"rb": False, "lb": True, "lf": False, "rf": True}
+
+
+def test_a_commanded_hip_swings_the_two_mounts_the_same_way():
+    """One angle for all four hips must not lean the body.
+
+    Two hips count their angle the other way round, so reading them all as
+    ``hip - 90`` swings those two in the opposite direction and the robot leans.
+    With the mount direction honoured, peers agree and the two directions are
+    exact opposites.
+    """
+    rig = build_rig("spider")
+    world = rig.world
+    for joint in world.shape.joints:
+        if joint.role == "hip":
+            world.joints[joint.index] = 45.0
+            world.targets[joint.index] = 45.0
+    swings = []
+    for leg in world.shape.legs:
+        spec = world.shape.joint_by_id(leg.joints[0])
+        delta = world.joints[spec.index] - spec.neutral
+        swings.append(-delta if spec.mirror else delta)
+    assert swings[0] == swings[2]      # rb and lf, both forward-mounted
+    assert swings[1] == swings[3]      # lb and rf, both reversed
+    assert swings[0] == -swings[1]
+
+
+def test_the_qml_reads_the_hip_through_its_mount_direction():
+    from pathlib import Path
+    qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
+           / "robot_scene.qml").read_text(encoding="utf-8")
+    assert "hipMirrorOf" in qml
+    assert "view.hipDelta(conf.id)" in qml
+    assert "sceneLegs[i].hipMirror" in qml
 
 
 def test_the_qml_parses():

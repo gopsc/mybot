@@ -39,6 +39,25 @@ View3D {
         return fallback
     }
     function hipOf(slot) { return angleAt(legHip, slot, 90) }
+    function hipMirrorOf(slot) {
+        for (var i = 0; i < sceneLegs.length; i++) {
+            if (sceneLegs[i].id === slot) return sceneLegs[i].hipMirror === true
+        }
+        return false
+    }
+    // How far the hip has swung from its neutral, in the direction the servo
+    // turns it. Two of the four hips are mounted backwards, so the same
+    // commanded angle is a different swing on those legs.
+    function hipDelta(slot) {
+        var swing = view.hipOf(slot) - view.hipNeutralOf(slot)
+        return view.hipMirrorOf(slot) ? -swing : swing
+    }
+    function hipNeutralOf(slot) {
+        for (var i = 0; i < sceneLegs.length; i++) {
+            if (sceneLegs[i].id === slot) return sceneLegs[i].hipNeutral
+        }
+        return 90
+    }
     function thighOf(slot) { return angleAt(legThigh, slot, 180) }
     function thighNeutralOf(slot) {
         for (var i = 0; i < sceneLegs.length; i++) {
@@ -281,13 +300,17 @@ View3D {
                 // Link lengths in millimetres, from the world. A Cube or
                 // Cylinder is 100 units tall, so a length maps to scale/100.
                 property real armLength: conf.armLength
-                property real limbLength: conf.limbLength
-                // The limb runs from the thigh pivot to the claw tip, so the
-                // shin takes the limb's length minus the claws that end it.
+                // The whole vertical span from the hip axis to the claw tip.
+                // stand_height - dropLength is where the feet meet the ground,
+                // so scaling the limb by this keeps the robot standing on the
+                // floor instead of hanging above it.
+                property real dropLength: conf.dropLength !== undefined
+                                          ? conf.dropLength : conf.limbLength
+                // The claws are a fixed visual size; the shin takes the rest.
                 // Counting the claws twice would put the foot short of the
                 // floor by half their length.
                 property real clawLength: 26
-                property real shinLength: Math.max(8, limbLength - clawLength)
+                property real shinLength: Math.max(8, dropLength - clawLength)
 
                 // hip servo body, fixed to the chassis, shaft along X
                 Model {
@@ -302,7 +325,7 @@ View3D {
                 }
                 Node {
                     y: -12
-                    eulerRotation.x: view.hipOf(conf.id) - conf.hipNeutral
+                    eulerRotation.x: view.hipDelta(conf.id)
 
                     Model {
                         source: "#Cylinder"

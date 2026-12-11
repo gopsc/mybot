@@ -311,6 +311,7 @@
         {
           "armLength": 80.0,
           "clawNeutral": 25.0,
+          "hipMirror": false,
           "hipNeutral": 90.0,
           "id": "rb",
           "limbLength": 68.0,
@@ -324,6 +325,7 @@
         {
           "armLength": 80.0,
           "clawNeutral": 25.0,
+          "hipMirror": true,
           "hipNeutral": 90.0,
           "id": "lb",
           "limbLength": 68.0,
@@ -337,6 +339,7 @@
         {
           "armLength": 80.0,
           "clawNeutral": 25.0,
+          "hipMirror": false,
           "hipNeutral": 90.0,
           "id": "lf",
           "limbLength": 68.0,
@@ -350,6 +353,7 @@
         {
           "armLength": 80.0,
           "clawNeutral": 25.0,
+          "hipMirror": true,
           "hipNeutral": 90.0,
           "id": "rf",
           "limbLength": 68.0,
@@ -724,6 +728,7 @@
         {
           "armLength": 80.0,
           "clawNeutral": 25.0,
+          "hipMirror": false,
           "hipNeutral": 90.0,
           "id": "rb",
           "limbLength": 68.0,
@@ -737,6 +742,7 @@
         {
           "armLength": 80.0,
           "clawNeutral": 25.0,
+          "hipMirror": true,
           "hipNeutral": 90.0,
           "id": "lb",
           "limbLength": 68.0,
@@ -750,6 +756,7 @@
         {
           "armLength": 80.0,
           "clawNeutral": 25.0,
+          "hipMirror": false,
           "hipNeutral": 90.0,
           "id": "lf",
           "limbLength": 68.0,
@@ -763,6 +770,7 @@
         {
           "armLength": 80.0,
           "clawNeutral": 25.0,
+          "hipMirror": true,
           "hipNeutral": 90.0,
           "id": "rf",
           "limbLength": 68.0,

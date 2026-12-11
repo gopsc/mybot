@@ -70,6 +70,7 @@ id = "s3"
 index = 3
 neutral = 90.0
 role = "hip"
+mirror = true
 leg = "lb"
 
 [[joints]]
@@ -114,6 +115,7 @@ id = "s7"
 index = 9
 neutral = 90.0
 role = "hip"
+mirror = true
 leg = "rf"
 
 [[joints]]

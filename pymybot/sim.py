@@ -44,6 +44,11 @@ SPIDER_SERVO_CHANNELS = (
 # THIGH_MIRROR marks the forward-mounted legs so the body physics and the 3D
 # scene both flip those two and every leg shares one "lift" convention.
 THIGH_MIRROR = (False, True, False, True)  # rb, lb, lf, rf
+# The hips are mounted the same way round as the thighs: the structure gives
+# s1/s5 a positive limit and s3/s7 a negative one, so those two count their
+# angle the other way. Without this a script that commands one angle for all
+# four legs swings two of them the opposite way and the body leans.
+HIP_MIRROR = (False, True, False, True)   # rb, lb, lf, rf
 SPIDER_NEUTRAL = [90.0, 180.0, 25.0, 90.0, 0.0, 25.0, 90.0, 180.0, 25.0, 90.0, 0.0, 25.0, 90.0, 90.0]
 
 # Quadruped geometry in metres, matching demo modules and robot_scene.qml.
@@ -104,7 +109,8 @@ def _spider_shape():
                 index=index,
                 neutral=SPIDER_NEUTRAL[index],
                 role=role,
-                mirror=(role == "thigh" and THIGH_MIRROR[leg_index]),
+                mirror=(role == "thigh" and THIGH_MIRROR[leg_index])
+                       or (role == "hip" and HIP_MIRROR[leg_index]),
                 leg=leg_id))
     for offset, (_joint_id, role) in enumerate(_GIMBAL_JOINTS):
         index = len(_LEG_ORDER) * len(_LEG_ROLES) + offset
@@ -334,7 +340,12 @@ class SimWorld:
         # leans the limb outward; both shorten the vertical reach. The claw does
         # not change it. Measure lift so a vertical leg reads 0 for either servo
         # mount direction.
-        theta = math.radians(hip - 90.0)
+        # Each hip is read through its own mount direction: two of the four count
+        # their angle the other way, so the same commanded value is a different
+        # swing on those legs unless the sign is undone here.
+        hip_spec = self.shape.joint_by_id(spec.joints[0])
+        swing = hip - hip_spec.neutral
+        theta = math.radians(-swing if hip_spec.mirror else swing)
         elevation = thigh if thigh_spec.mirror else (180.0 - thigh)
         phi = math.radians(physics.splay + elevation)
         neutral = math.radians(physics.splay)
@@ -543,6 +554,7 @@ class SimWorld:
                 "armLength": round(physics.hip_arm * 1000.0, 1),
                 "limbLength": round(physics.limb * 1000.0, 1),
                 "hipNeutral": hip.neutral,
+                "hipMirror": bool(hip.mirror),
                 "thighNeutral": thigh.neutral,
                 "clawNeutral": claw.neutral,
                 "thighMirror": bool(thigh.mirror),
