@@ -67,7 +67,7 @@ def _write_servo(device, channel, angle):
 
 def test_pca9685_decodes_leg_and_gimbal_channels():
     rig = default_spider_rig()
-    device = rig.device("i2c", 0x40)
+    device = rig.device("i2c", 0x40, path="sim://spider")
     assert isinstance(device, PCA9685Sim)
     _write_servo(device, 11, 90)    # rb hip      -> joint 0
     _write_servo(device, 3, -45)    # gimbal yaw  -> joint 12

@@ -175,10 +175,15 @@ class HALManager:
 
     @property
     def sim(self):
-        """Shared simulation rig backing ``sim://`` buses (lazily initialised)."""
+        """Shared simulation rig backing ``sim://`` buses (lazily initialised).
+
+        The rig holds the generic devices plus the ``sim://spider`` PCA9685,
+        so the CLI and the GUI drive the same world: the bus path selects the
+        device instead of the caller picking a different rig.
+        """
         if self._sim_rig is None:
             from .sim import build_rig
-            self._sim_rig = build_rig("default")
+            self._sim_rig = build_rig("spider")
         return self._sim_rig
 
     def call(self, operation: str, *args, cancel_check=None,

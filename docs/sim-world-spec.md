@@ -280,7 +280,20 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 | 回归基线 | 新增 `tests/fixtures/sim_baseline.json`、`tests/test_sim_baseline.py` | 固化中立姿态、PCA9685 解码、一次 `step(1.0)` 后的 snapshot、姿态传感器读值 |
 | 装配契约测试 | 新增 `tests/test_sim_rig.py` | 覆盖 profile 设备集、未知 profile 拒绝、调用方自带 world、兼容别名、路径优先查找、HAL 端到端 |
 
-**P0 未做（有意保留）**：两份 profile 的设备集仍不同（Q2 的行为统一未采纳），因此 CLI 与 GUI 的世界差异依旧存在，只是装配路径已统一。`default` profile 的设备未声明总线路径，保持「任意总线可用」的通用语义；`spider` profile 绑定 `sim://spider`。
+**P0 未做（有意保留）**：`default` profile 的设备未声明总线路径，保持「任意总线可用」的通用语义；`spider` profile 额外绑定 `sim://spider`。Q2 的行为统一随后单独实施，见 §8.2。
+
+### 8.2 Q2 实施记录（已完成，含行为变化）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 总线路径决定设备 | `pymybot/sim.py`：`SimRig.attach_bus(kind, path, identity, device)` | 只注册 `(kind, path, identity)`，不替换共享设备 |
+| 蜘蛛 rig 成为超集 | `pymybot/sim.py`：`build_rig("spider")` | 挂通用 PoseSensor@0x40、ServoBank@0x20，再挂 `sim://spider` 专用 PCA9685@0x40 |
+| HAL 默认用统一 rig | `pymybot/hal.py`：`sim` 懒加载 → `build_rig("spider")` | CLI 与 GUI / serve / MCP 共享同一个世界 |
+| 查找语义变化 | `SimRig.device("i2c", 0x40)` | 不带路径返回通用姿态传感器；蜘蛛的 PCA9685 需带 `path="sim://spider"` |
+| 端到端验证 | `tests/test_sim_demo.py::test_demo_drives_the_joints_without_an_injected_world` | 不注入 world 的 run 真的写进关节目标 |
+| 真实 dnfs 验证 | 手工（qsont.me `sim-spider` 缓存 + 真实 Lua 驱动） | `s1` → 54.76（期望 55）、`s2` → 149.68（期望 150），关节离开中立姿态 |
+
+**行为变化（已在 CHANGELOG 明说）**：CLI `run` 面对 `sim://spider` 结构时，第一次真正驱动关节；此前 0x40 是只读姿态传感器，写入被静默吞掉而回执仍报 OK。`sim://spider` 之外的任何总线语义不变（仍拿到通用姿态传感器）。
 
 ---
 
@@ -302,7 +315,7 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 | # | 问题 | 我的建议 |
 | --- | --- | --- |
 | Q1 | v1 物理是否仍限定四足运动学？ | **是**。`[physics].model` 只允许 `quadruped_kinematic`，通用物理留给 P4，避免第一版变成研究项目。 |
-| Q2 | P0 是「保留两份 world spec」还是「统一成 spider 一份」？ | 统一成一份更符合单一真值，但会让 CLI `run` 从「只验证语法」变成「真正驱动关节」，属**行为变化**。建议先统一，并在 CHANGELOG 明说。 |
+| Q2 | P0 是「保留两份 world spec」还是「统一成 spider 一份」？ | ✅ **已决定并实施**（见 §8.2）：一个 rig 同时挂通用设备与 `sim://spider` 专用 PCA9685，总线路径决定命中谁。CLI 与 GUI 共用同一世界；CLI `run` 现在真的驱动关节（行为变化，已在 CHANGELOG 明说）。 |
 | Q3 | 同一 `0x40` 地址冲突怎么解？ | v1 校验器要求 `(bus,address)` 唯一；长期应把 HAL 查表键改为 `(path,address)`，但那会动 `hal.py` 的设备索引，建议放 P2 单独做。 |
 | Q4 | 呈现参数（颜色/尺寸）是否也放 dnfs？ | **放**。纯数据无执行风险，但 QML delegate 必须内置，`primitive` 与 `color` 走枚举白名单，禁止任意 QML / mesh 路径。 |
 | Q5 | `[[joints]].index` 兼容数组要留多久？ | v1 保留（`snapshot().joints` 被 GUI 和测试依赖）；v2 起让消费者全部改用 `objects[].id` 后再废弃。 |

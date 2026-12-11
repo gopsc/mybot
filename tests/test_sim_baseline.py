@@ -38,7 +38,7 @@ def test_spider_channel_decode_and_step_match_baseline():
     """PCA9685 frames decode to the same joint targets and the same physics."""
     expected = _baseline()
     rig = default_spider_rig()
-    device = rig.device("i2c", 0x40)
+    device = rig.device("i2c", 0x40, path="sim://spider")
     _write_servo(device, 11, 90)    # rb hip
     _write_servo(device, 12, 150)   # rb thigh
     _write_servo(device, 3, -45)    # gimbal yaw

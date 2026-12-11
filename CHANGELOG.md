@@ -32,6 +32,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The simulation world is shared instead of split. The HAL builds one rig that
+  holds the generic devices plus the `sim://spider` PCA9685, and the bus path
+  selects the device: `sim://spider` reaches the PCA9685, any other bus
+  reaches the generic pose sensor. A command-line run against a `sim://spider`
+  structure now moves the joints instead of reporting OK while a read-only
+  pose sensor silently swallowed the writes. `SimRig.device("i2c", 0x40)`
+  without a path still returns the generic pose sensor; the spider's PCA9685
+  is `rig.device("i2c", 0x40, path="sim://spider")`.
 - The simulation backend now has one assembly entry point: `sim.build_rig(profile)`
   builds a rig with the `default` (pose sensor plus servo bank) or `spider`
   (PCA9685) device set, and `hal.py` and `serve.py` both build through it

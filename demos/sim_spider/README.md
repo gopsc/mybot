@@ -74,8 +74,8 @@ python -m pymybot run --source dnfs --robot sim-spider --input spider/clawd-r.mt
 python -m pymybot run --source dnfs --robot sim-spider --input spider/head-mv.mt --var H=30 --var V=-15
 ```
 
-> 命令行 `run` 走 HAL 默认 rig（`build_rig("default")`，0x40 是姿态传感器，不是 PCA9685），只验证 MT/驱动语法。
-> 要看关节运动请走 GUI（serve 用 `build_rig("spider")`，0x40 是 `PCA9685Sim`）或 `tests/test_sim_demo.py`。
+> 命令行 `run` 与 GUI 现在共用同一个 rig：总线路径决定设备，`sim://spider` 上的 0x40 是 `PCA9685Sim`，其他总线的 0x40 是通用姿态传感器。
+> 所以 `run` 也会真的驱动关节，不再只是验证 MT/驱动语法（见 `tests/test_sim_demo.py`）。
 
 ### 本地文件系统（离线测试）
 

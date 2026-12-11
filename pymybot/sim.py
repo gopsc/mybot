@@ -378,6 +378,16 @@ class SimRig:
             self._devices[(kind, path, identity)] = device
         return device
 
+    def attach_bus(self, kind, path, identity, device):
+        """Attach a device to one bus path only.
+
+        The device answers for ``(kind, path, identity)`` and does not replace
+        the shared ``(kind, identity)`` device, so a bus can carry its own
+        device while every other bus keeps the generic one.
+        """
+        self._devices[(kind, path, identity)] = device
+        return device
+
     def device(self, kind, identity, path=None):
         """Find an attached device, preferring the bus path when one is given.
 
@@ -404,9 +414,14 @@ def build_rig(profile="default", *, world=None):
     ``profile`` selects a built-in device set:
 
     - ``default`` -- a read-only pose sensor at 0x40 plus a generic servo bank
-      at 0x20, addressable from any bus;
-    - ``spider`` -- one PCA9685 at 0x40 driving 14 leg joints and the gimbal,
-      bound to the ``sim://spider`` bus.
+      at 0x20, shared by every bus;
+    - ``spider`` -- the same two generic devices plus a PCA9685 at 0x40 bound
+      to the ``sim://spider`` bus.
+
+    The bus path picks the device: ``sim://spider`` reaches the PCA9685, any
+    other bus reaches the generic pose sensor. That is what lets the CLI and
+    the GUI share one rig instead of two worlds whose 0x40 meant different
+    things, and it is the shape a loaded world spec will take.
 
     A world spec (``docs/sim-world-spec.md``) will replace these profiles with
     loaded data; until then the profiles are the contract, and every caller
@@ -417,7 +432,9 @@ def build_rig(profile="default", *, world=None):
     if profile == "spider":
         world = world or SimWorld(joints=list(SPIDER_NEUTRAL), targets=list(SPIDER_NEUTRAL))
         rig = SimRig(world)
-        rig.attach("i2c", 0x40, PCA9685Sim(world), path="sim://spider")
+        rig.attach("i2c", 0x40, PoseSensor(world, base=0x40))
+        rig.attach("i2c", 0x20, ServoBank(world))
+        rig.attach_bus("i2c", "sim://spider", 0x40, PCA9685Sim(world))
         return rig
     world = world or SimWorld()
     rig = SimRig(world)

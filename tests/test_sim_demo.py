@@ -73,3 +73,25 @@ def test_servo_limit_clamps():
     finally:
         robot.deactivate()
     assert abs(rig.world.targets[0] - 90) <= 2  # max=90 clamps the commanded 120
+
+
+def test_demo_drives_the_joints_without_an_injected_world():
+    """Q2: a run without an injected world still moves the spider.
+
+    The HAL used to build a rig whose 0x40 was a read-only pose sensor, so
+    this run reported OK while every joint stayed still. The default rig now
+    serves the ``sim://spider`` bus as well.
+    """
+    robot = Robot((DEMO / "spider_sim.sql").read_text(encoding="utf-8"),
+                  module_paths=MODULE_PATHS)
+    robot.active()
+    try:
+        robot.run(
+            "@Action\n"
+            "s1.A spk.F spk.delay;\n"
+            "60   10    20;\n"
+            "@\n",
+            base_dir=str(DEMO / "scripts"), timeout=15)
+    finally:
+        robot.deactivate()
+    assert abs(robot.hal.sim.world.targets[0] - 55) <= 2  # s1: 60 - offset 5
