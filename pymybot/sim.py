@@ -388,17 +388,19 @@ def default_spider_rig():
 def spider_joint_args(joints):
     """Map 14 flat joint/servo values to ``set_spider`` arguments.
 
-    Layout matches :data:`SPIDER_CHANNELS`: right-back, left-back, left-front,
-    right-front, each ``(hip, thigh, claw)``, then gimbal ``(yaw, pitch)``.
+    Joint values follow :data:`SPIDER_CHANNELS` (right-back, left-back,
+    left-front, right-front), but the 3D scene places its legs in the order
+    right-back, right-front, left-back, left-front, so the per-leg triples are
+    reordered to match ``robot_scene.qml`` before rendering.
     Returns ``None`` when fewer than 14 values are available.
     """
     values = [float(value) for value in (joints or ())]
     if len(values) < 14:
         return None
     return (
-        [values[0], values[3], values[6], values[9]],
-        [values[1], values[4], values[7], values[10]],
-        [values[2], values[5], values[8], values[11]],
+        [values[0], values[9], values[3], values[6]],
+        [values[1], values[10], values[4], values[7]],
+        [values[2], values[11], values[5], values[8]],
         values[12],
         values[13],
     )
