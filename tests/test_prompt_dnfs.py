@@ -117,3 +117,47 @@ def test_duplicate_title_backtracks_to_qing_branch():
     lib = DnfsPromptLibrary("mybot -> qing -> spider_prompts", client=_TreeStub())
     assert lib.node_id == 4
     assert [layer["id"] for layer in lib.layers] == ["10"]
+
+class _NodesStub:
+    """Two nodes under one root, each holding the layers it is given."""
+
+    def __init__(self, nodes):
+        self.token = "tok"
+        self.by_pid = {0: [(1, "shared"), (2, "own")]}
+        self.content = {}
+        self._next = 10
+        for pid, layers in ((1, nodes[0]), (2, nodes[1])):
+            self.by_pid[pid] = []
+            for title, text in layers:
+                self.by_pid[pid].append((self._next, title))
+                self.content[self._next] = text
+                self._next += 1
+
+    def iter_children(self, pid=0):
+        return [{"id": i, "pid": pid, "title": t, "child_count": len(self.by_pid.get(i, []))}
+                for (i, t) in self.by_pid.get(pid, [])]
+
+    def get_note_content(self, node_id):
+        return self.content[node_id]
+
+    def update_note(self, *args):
+        return {"success": True}
+
+
+def test_a_layer_slot_missing_from_the_node_does_not_break_compose():
+    """A library whose layers do not include every slot the order names must
+    still compose: the missing slots simply contribute nothing."""
+    stub = _NodesStub([[("30-notes.md", "not a known slot")],
+                       [("31-more.md", "nor this")]])
+    lib = DnfsPromptLibrary(["shared", "own"], client=stub)
+    # Neither title matches a known slot, so the sections are the runtime ones.
+    assert lib.compose().sections == []
+
+
+def test_two_nodes_holding_the_same_layer_both_contribute():
+    stub = _NodesStub([[("10-identity.md", "shared text")], [("10-identity.md", "own text")]])
+    lib = DnfsPromptLibrary(["shared", "own"], client=stub)
+    # The second node's copy is namespaced, so neither is rejected as duplicate.
+    assert [layer["id"] for layer in lib.layers] == ["10", "1:10"]
+    text = lib.compose().text
+    assert text.index("shared text") < text.index("own text")

@@ -232,7 +232,8 @@ class PromptPanel(QWidget):
                 config_path = (config_path or "").strip() if isinstance(config_path, str) else ""
                 self.library = DnfsPromptLibrary(
                     node, config=SimpleNamespace(dnfs_config=config_path or None,
-                                                 timeout=self.timeout))
+                                                 timeout=self.timeout),
+                    root=self._dnfs_root(config_path))
                 self._dnfs_label = node
             else:
                 from ..prompts import PromptLibrary
@@ -241,6 +242,20 @@ class PromptPanel(QWidget):
             for button in (self.fill_button, self.restore_button, self.folder_button):
                 button.setEnabled(self._dnfs_label is None)
         return self.library
+
+    def _dnfs_root(self, config_path):
+        """The selected robot's dnfs root, so a prompt path resolves from it."""
+        source = getattr(self, "dnfs_robot", None)
+        robot = source() if callable(source) else source
+        robot = (robot or "").strip() if isinstance(robot, str) else ""
+        if not robot or not config_path:
+            return None
+        try:
+            from ..source import load_dnfs_config
+            spec = load_dnfs_config(config_path).robots.get(robot)
+            return spec.root if spec is not None else None
+        except Exception:
+            return None
 
     def ensure_loaded(self):
         if not self.loaded:

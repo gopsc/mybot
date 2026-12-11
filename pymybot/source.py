@@ -274,9 +274,15 @@ class FilesystemSource:
 
 class DnfsSource:
     """Materialise a robot's subtree from dnfs into a managed cache directory."""
-    def __init__(self, config: DnfsConfig, *, refresh: bool = False, client: QsontNotesClient | None = None):
+    def __init__(self, config: DnfsConfig, *, refresh: bool = False,
+                 client: QsontNotesClient | None = None, cached_only: bool = False):
         self.config = config
         self.refresh = refresh
+        # ``cached_only`` skips the network whenever a complete cache exists.
+        # Confirming a cache is a login, a root lookup and a fingerprint, which
+        # together cost seconds -- fine before running a robot, far too slow to
+        # wait for when the only goal is to show its world in a viewer.
+        self.cached_only = cached_only
         self.client = client or QsontNotesClient(
             config.base_url, target_url=config.target_url, timeout=30.0)
         self._logged_in = False
@@ -294,6 +300,11 @@ class DnfsSource:
         # other's in-progress build (WinError 5 on the delete-pending name).
         build = cache.with_name(f"{cache.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         self._sweep_stale_builds(cache)
+        if self.cached_only and not self.refresh and marker.is_file():
+            try:
+                return self._layout(cache, spec)
+            except SourceError:
+                pass  # incomplete cache: fall through to the full path
         try:
             self._ensure_login()
             root_id = self._resolve_root(spec)

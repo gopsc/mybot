@@ -63,10 +63,15 @@ class DnfsPromptLibrary:
     layer back goes to the node it was read from.
     """
 
-    def __init__(self, node_spec, *, config=None, client=None):
+    def __init__(self, node_spec, *, config=None, client=None, root=None):
         self.config = config
         self.home = None  # no local prompt directory: sandbox protection is skipped
         self.client, self.username = self._connect(client)
+        # The robot's dnfs root, when the caller knows it: a prompt path is
+        # relative to it, the same way a robot's structure and scripts are.
+        # ``root_id`` is that root as a node id; a title is resolved here
+        # because only the client can look one up.
+        self.root = self._root_id(root) if root else None
         specs = [node_spec] if isinstance(node_spec, str) else list(node_spec or [])
         specs = [str(spec).strip() for spec in specs if str(spec).strip()]
         if not specs:
@@ -95,7 +100,29 @@ class DnfsPromptLibrary:
         timeout = getattr(self.config, "timeout", 30.0) or 30.0
         return QsontNotesClient(base, target_url=target, timeout=timeout), username
 
+    def _root_id(self, root):
+        """The robot root as a node id: given directly, or looked up by title."""
+        if isinstance(root, int):
+            return root
+        text = str(root).strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return int(text)
+        for node in self.client.iter_children(0):
+            if node.get("title") == text:
+                return int(node["id"])
+        return None
+
     def _resolve_node(self, spec) -> int:
+        """Resolve a node path, reading it from the robot's root first.
+
+        A robot's other paths are relative to its ``root``, and prompt paths are
+        no different: ``qing/spider_prompts`` means the ``qing`` under the robot
+        root, not one dangling off the top of the tree. A path that only exists
+        from the top still works, so an existing absolute-looking entry keeps
+        loading.
+        """
         text = str(spec).strip()
         if not text:
             raise SecurityError("dnfs prompt node is empty")
@@ -118,8 +145,16 @@ class DnfsPromptLibrary:
                     continue  # duplicate title: this branch lacks the rest
             raise LookupError(segments[index])
 
+        starts = [self.root] if self.root else []
+        starts.append(0)
+        first = None
         try:
-            return walk(0, 0)
+            for start in starts:
+                try:
+                    return walk(start, 0)
+                except LookupError as exc:
+                    first = first or exc
+            raise first if first is not None else LookupError(segments[0])
         except QsontNotesError as exc:
             raise SecurityError(f"dnfs prompt node {text!r}: {exc}") from None
         except LookupError as exc:

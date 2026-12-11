@@ -342,12 +342,14 @@ def test_serve_resolve_dnfs_helper(dnfs_server, tmp_path):
     config_path = tmp_path / "dnfs.toml"
     write_config(config_path, base, tmp_path / "cache")
     params = _FakeParams({"dnfsConfig": str(config_path), "dnfsRobot": "demo", "refresh": True})
-    structure, mods, scripts, prompts, world = _resolve_dnfs(params, "demo", None)
+    structure, mods, scripts, prompts, world, root = _resolve_dnfs(params, "demo", None)
     assert structure.endswith("spider1.sql")
     assert Path(mods[0]).name == "modules"
     assert Path(scripts).name == "scripts"
     assert prompts == "mybot/spider_prompts"
     assert world is None
+    # The robot root travels with the rest: prompt paths are relative to it.
+    assert root is not None
 
 
 def test_dnfs_world_spec_reaches_the_cache(dnfs_server, tmp_path):

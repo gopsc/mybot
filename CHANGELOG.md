@@ -214,6 +214,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A robot's `prompts` paths resolve from the robot's own dnfs `root`, as its
+  structure and scripts already do. Writing `qing/spider_prompts` no longer
+  depends on there being nothing of that name above the root, and a path that
+  only exists from the top of the tree still loads.
 - A robot's `prompts` entry in `dnfs.toml` may name several nodes, and the
   layers of all of them are used. Two nodes holding a `10-identity` both
   contribute: they are read in the order the nodes are listed, so a shared set

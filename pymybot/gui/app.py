@@ -894,6 +894,9 @@ class App(QMainWindow):
             "source": self.cfg.source,
             "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
             "dnfsRobot": self.cfg.dnfs_robot,
+            # Show what is already on disk. Confirming the copy against dnfs
+            # costs seconds, and the load that matters will refresh it anyway.
+            "cachedOnly": True,
         }
 
         def run():
@@ -946,12 +949,19 @@ class App(QMainWindow):
             self.hardware_note.setText(f"dnfs.toml 读取失败：{error}")
 
     def on_robot_changed(self):
+        previous = self.cfg.dnfs_robot if self._is_dnfs() else self.cfg.robot
         if self._is_dnfs():
             self._set_dnfs_robot(self.robot_box.currentData() or "")
         else:
             self.cfg.robot = self.robot_box.currentData() or ""
         self.sync_editor()
         self._hardware_timer.start(140)
+        if (self.cfg.dnfs_robot if self._is_dnfs() else self.cfg.robot) != previous:
+            # Picking from the toolbar is the usual way a robot is changed, so
+            # this is where the viewer has to follow. Without it the world only
+            # changed once a conversation activated a session, which is what
+            # made the switch feel like it needed a chat turn.
+            self._preview_world()
 
     def _is_dnfs(self):
         return str(getattr(self.cfg, "source", "filesystem")).strip().lower() == "dnfs"
@@ -1285,7 +1295,8 @@ class App(QMainWindow):
             from ..prompt_dnfs import DnfsPromptLibrary
             return DnfsPromptLibrary(
                 nodes, config=SimpleNamespace(dnfs_config=config_path or None,
-                                              timeout=self.cfg.timeout)), nodes
+                                              timeout=self.cfg.timeout),
+                root=spec.root if spec is not None else None), nodes
         from ..prompts import PromptLibrary
         return PromptLibrary(home=role_path(self.cfg.role) / "prompts" if self.cfg.role else None), None
 

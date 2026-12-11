@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import traceback
 import time
 
 from . import __version__
@@ -144,19 +145,22 @@ def agent_available():
 def _resolve_dnfs(params, robot, module_paths):
     """Materialise a dnfs robot for an RPC request.
 
-    Returns (structure, mods, scripts, prompts, world).
+    Returns (structure, mods, scripts, prompts, world, root). The root is
+    the robot's own dnfs node, which its prompt paths are relative to.
     """
     from .source import DnfsSource, SourceError, load_dnfs_config
     robot_name = params.text("dnfsRobot") or robot
     try:
         config = load_dnfs_config(params.text("dnfsConfig") or None)
-        layout = DnfsSource(config, refresh=params.flag("refresh")).prepare(robot_name)
+        layout = DnfsSource(config, refresh=params.flag("refresh"),
+                            cached_only=params.flag("cachedOnly")).prepare(robot_name)
     except SourceError as exc:
         raise RpcError(INVALID_PARAMS, f"dnfs source: {exc}") from None
     spec = config.robots.get(robot_name)
     prompts = spec.prompts if spec is not None else None
     return (str(layout.structure), [str(path) for path in layout.module_paths],
-            str(layout.scripts_dir), prompts, str(layout.world) if layout.world else None)
+            str(layout.scripts_dir), prompts, str(layout.world) if layout.world else None,
+            spec.root if spec is not None else None)
 
 
 def _world_rig(world_path, structure_text):
@@ -406,7 +410,7 @@ class Server:
         scripts_dir = params.text("scriptsDir")
         world_path = params.text("world")
         if (params.text("source") or "filesystem") == "dnfs":
-            robot_path, module_paths, scripts_dir, _prompts, dnfs_world = _resolve_dnfs(
+            robot_path, module_paths, scripts_dir, _prompts, dnfs_world, _root = _resolve_dnfs(
                 params, robot_path, module_paths)
             world_path = world_path or dnfs_world
         self.require_owner("session")
@@ -658,7 +662,7 @@ class Server:
         module_paths = params.strings("modulePaths") or None
         world_path = params.text("world")
         if source == "dnfs":
-            robot, module_paths, _scripts, _prompts, dnfs_world = _resolve_dnfs(
+            robot, module_paths, _scripts, _prompts, dnfs_world, _root = _resolve_dnfs(
                 params, robot, module_paths)
             world_path = world_path or dnfs_world
         if not robot and not world_path:
@@ -804,7 +808,7 @@ class Server:
             "debugToolErrors": params.flag("debugToolErrors"),
         }
         if is_dnfs:
-            structure, mods, scripts_dir, prompts, world = _resolve_dnfs(
+            structure, mods, scripts_dir, prompts, world, root = _resolve_dnfs(
                 params, key["robot"], key["modulePaths"])
             key["robot"] = structure
             key["modulePaths"] = mods
@@ -813,6 +817,8 @@ class Server:
                 key["dnfsPrompts"] = prompts
             if world and not key.get("world"):
                 key["world"] = world
+            # A prompt path is relative to the robot root, so the agent needs it.
+            key["dnfsRoot"] = root
         self.require_owner("agent")
         if self.agent_lock.locked():
             raise RpcError(BUSY, "Another agent turn is running")
@@ -842,6 +848,10 @@ class Server:
                     events = session.events[mark:]
                     endpoint = request_endpoint(self.agent["client"])
                     if not isinstance(exc, (AgentError, AgentInterrupted, asyncio.CancelledError)):
+                        # Keep the traceback in the session log. The message shown
+                        # to the operator names the failure, and for anything but a
+                        # model error that name is all it can safely carry.
+                        self._log_exception(exc)
                         exc = AgentError(f"Agent failed ({describe_failure(exc, endpoint)}); check configuration or tool receipts. "
                                          "Already dispatched actions are not rolled back or automatically retried")
                     exc.tool_events = events
@@ -853,6 +863,23 @@ class Server:
             finally:
                 if self.agent is None:
                     self.owner = None
+
+    def _log_exception(self, exc):
+        """Write a failure and its traceback to the session log, if there is one.
+
+        A trailing ``check configuration`` line names the exception and nothing
+        else, which is not enough to fix a bug in this program. The traceback
+        goes to the log written next to the session instead of to the operator.
+        """
+        log = getattr((self.agent or {}).get("session"), "session_log", None)
+        writer = getattr(log, "log", None)
+        if writer is None:
+            return
+        try:
+            writer(f"[agent] {type(exc).__name__}: {exc}\n"
+                   + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+        except Exception:
+            pass
 
     async def open_agent(self, key):
         from .agent import AgentConfig, AgentConfigurationError, AgentSession, create_model
@@ -904,6 +931,7 @@ class Server:
                              enable_dnfs=key.get("enableDnfs", False),
                              dnfs_config=key.get("dnfsConfig") or None,
                              dnfs_prompts=key.get("dnfsPrompts") or None,
+                             dnfs_root=key.get("dnfsRoot"),
                              debug_tool_errors=key.get("debugToolErrors", False))
         from .mcp_client import load_servers
         try:
