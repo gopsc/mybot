@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from .world_spec import (BindingSpec, BodyShape, CameraSpec, DeviceSpec,
                          JointSpec, LegSpec, PhysicsSpec, PropSpec, ViewSpec,
-                         WorldSpec, WorldSpecError)
+                         WorldSpec, WorldSpecError, apply_structure)
 
 MAX_JOINTS = 16
 DEFAULT_JOINTS = 4
@@ -27,6 +27,16 @@ SPIDER_CHANNELS = {
     14: 9, 15: 10, 7: 11,   # rf
     3: 12, 2: 13,           # gimbal yaw, pitch
 }
+
+# Servo name -> PCA9685 channel in structure row order (dnfs 874 spider1.sql).
+# The structure names the actuators s1..s14 in servo order; the world groups
+# them by leg, so the two orders differ and this table is the bridge.
+SPIDER_SERVO_CHANNELS = (
+    ("s1", 11), ("s2", 12), ("s3", 8), ("s4", 9),
+    ("s5", 6), ("s6", 5), ("s7", 14), ("s8", 15),
+    ("s9", 3), ("s10", 2), ("s11", 13), ("s12", 10),
+    ("s13", 4), ("s14", 7),
+)
 
 # Standing pose for the demo rig: 4 legs x (hip, thigh, claw) + gimbal.
 # rb/lf thigh servos are reversed (max<0): physical 180 deg is the vertical limb.
@@ -75,27 +85,36 @@ _FLOOR_MARKERS = (
 
 
 def _spider_shape():
-    """The demo quadruped: 14 joints, four legs, one gimbal."""
+    """The demo quadruped: 14 joints, four legs, one gimbal.
+
+    Joints are named after the structure's actuators (``s1``..``s14``) but
+    indexed in physical order, so a structure and a world spec can be matched
+    by name while the body keeps its leg grouping.
+    """
+    channel_to_servo = {channel: servo for servo, channel in SPIDER_SERVO_CHANNELS}
+    index_to_servo = {index: channel_to_servo[channel]
+                      for channel, index in SPIDER_CHANNELS.items()}
     joints = []
     for leg_index, leg_id in enumerate(_LEG_ORDER):
         for slot, role in enumerate(_LEG_ROLES):
             index = leg_index * 3 + slot
             joints.append(JointSpec(
-                id=f"{leg_id}.{role}",
+                id=index_to_servo[index],
                 index=index,
                 neutral=SPIDER_NEUTRAL[index],
                 role=role,
                 mirror=(role == "thigh" and THIGH_MIRROR[leg_index]),
                 leg=leg_id))
-    for offset, (joint_id, role) in enumerate(_GIMBAL_JOINTS):
+    for offset, (_joint_id, role) in enumerate(_GIMBAL_JOINTS):
         index = len(_LEG_ORDER) * len(_LEG_ROLES) + offset
-        joints.append(JointSpec(id=joint_id, index=index, neutral=SPIDER_NEUTRAL[index],
-                                role=role))
+        joints.append(JointSpec(id=index_to_servo[index], index=index,
+                                neutral=SPIDER_NEUTRAL[index], role=role))
     legs = []
     for leg_index, leg_id in enumerate(_LEG_ORDER):
         yaw, hip_x, hip_z = LEG_GEOMETRY[leg_index]
         legs.append(LegSpec(id=leg_id, yaw=yaw, hip_x=hip_x, hip_z=hip_z,
-                             joints=tuple(f"{leg_id}.{role}" for role in _LEG_ROLES)))
+                             joints=tuple(index_to_servo[leg_index * 3 + slot]
+                                          for slot in range(len(_LEG_ROLES)))))
     physics = PhysicsSpec(gravity=9.81, friction=2.5, max_rate=180.0,
                            stance_tolerance=STANCE_TOLERANCE, hip_arm=HIP_ARM,
                            limb=LIMB, body_drop=BODY_DROP, splay=SPLAY,
@@ -107,7 +126,6 @@ def _spider_shape():
 def _spider_spec():
     """The built-in demo world: the spider rig, its PCA9685 and its scene."""
     shape = _spider_shape()
-    index_to_id = {joint.index: joint.id for joint in shape.joints}
     devices = (
         DeviceSpec(id="pose-0", type="pose_sensor", bus="i2c", path="sim://imu",
                    address=0x40, params={"base": 0x40}),
@@ -116,17 +134,17 @@ def _spider_spec():
         DeviceSpec(id="pca9685-0", type="pca9685", bus="i2c", path="sim://spider",
                    address=0x40, params={"frame": "pca9685_v1"}),
     )
-    bindings = tuple(BindingSpec(device="pca9685-0", channel=channel,
-                                  joint=index_to_id[index])
-                      for channel, index in sorted(SPIDER_CHANNELS.items()))
+    bindings = tuple(BindingSpec(device="pca9685-0", channel=channel, joint=servo)
+                      for servo, channel in SPIDER_SERVO_CHANNELS)
     props = tuple(PropSpec(id=name, kind="camera_pillar", position=position,
                             height=height, color=color)
                   for name, position, height, color in _CAMERA_PILLARS)
     props += tuple(PropSpec(id=name, kind="floor_marker", position=position,
                              height=height, color=color)
                    for name, position, height, color in _FLOOR_MARKERS)
-    camera = CameraSpec(id="spider_cam", yaw_joint="gimbal.yaw",
-                        pitch_joint="gimbal.pitch", width=640, height=480)
+    index_to_servo = {joint.index: joint.id for joint in shape.joints}
+    camera = CameraSpec(id="spider_cam", yaw_joint=index_to_servo[12],
+                        pitch_joint=index_to_servo[13], width=640, height=480)
     view = ViewSpec(order=("rb", "rf", "lb", "lf"), clear_color="slate_950", parts={
         "body": {"primitive": "cube", "position": (0.0, 0.150, 0.0),
                  "scale": (1.6, 0.6, 2.0), "color": "blue_600"},
@@ -614,12 +632,19 @@ COMPONENT_REGISTRY = {
 }
 
 
-def build_rig_from_spec(spec, *, world=None):
+def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None):
     """Build a rig from a world spec: the body it simulates and its devices.
+
+    Passing ``structure`` makes the structure the authority for the topology:
+    the joints, the channel bindings and the controllers come from it, while
+    the spec supplies the space and the physics. ``bus_map`` maps a structure
+    bus onto a simulation bus, for example ``{"i2c-1": "sim://spider"}``.
 
     Every device is bound to the bus the spec names, and the channels the spec
     binds reach the joints it declares.
     """
+    if structure is not None:
+        spec = apply_structure(spec, structure, bus_map=bus_map)
     if spec.shape is None:
         raise WorldSpecError("world spec carries no body shape")
     if world is None:

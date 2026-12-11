@@ -46,6 +46,15 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   gimbal and scene props, each with a stable id and a type -- so a consumer
   reads named objects instead of guessing a layout. The `gimbal` field now
   reports the real gimbal joints instead of a value nothing ever wrote.
+- A structure SQL is now the authority for a robot's topology.
+  `world_spec.py` reads a structure's servos, controllers and buses
+  (`parse_structure_topology()`) and merges them into a world spec
+  (`apply_structure()`): the joints, the channel bindings and the controller
+  addresses come from the structure, the spec supplies the space and the
+  physics, and a contradiction between them is an error rather than a guess.
+  A physical bus path cannot be simulated, so it needs an explicit `bus_map`
+  entry; there is no implicit fallback. A spec may still stand on its own --
+  merging is a cross-check, not a requirement.
 
 ### Changed
 

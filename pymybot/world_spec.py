@@ -666,3 +666,193 @@ def _build_spec(document):
     return WorldSpec(name=name, seed=seed, description=description, dt=dt, limits=limits,
                       state=state, shape=shape, devices=devices, bindings=bindings,
                       props=props, camera=camera, view=view)
+
+
+# ------------------------------------------------------- structure topology
+
+
+@dataclass(frozen=True)
+class StructureTopology:
+    """What a structure SQL declares: the hardware topology of a robot.
+
+    A structure says which devices exist, where the controller sits and which
+    PWM channel each actuator uses. It cannot say what the body looks like or
+    how it rests -- that is what a world spec adds.
+    """
+
+    servos: tuple = ()         # (name, max, min, offset, controller, channel)
+    controllers: tuple = ()    # (name, bus_name, address)
+    buses: tuple = ()          # (name, path)
+    cameras: tuple = ()        # (name, path, width, height)
+
+    @property
+    def servo_names(self):
+        return tuple(entry[0] for entry in self.servos)
+
+    def bus_path(self, name):
+        for bus_name, path in self.buses:
+            if bus_name == name:
+                return path
+        return None
+
+
+def parse_structure_topology(text):
+    """Read the hardware topology out of a structure SQL.
+
+    Only the tables that describe devices matter here; anything else in the
+    structure (aliases, daemons, sampling tables) is left to the runtime.
+    """
+    from .sql import load_structure
+
+    tables = load_structure(text)
+
+    def rows(name):
+        table = tables.get(name)
+        if table is None:
+            return []
+        header = table.header
+        return [dict(zip(header, row)) for row in table.data]
+
+    buses = tuple((row.get("name", ""), row.get("path", "")) for row in rows("I2C"))
+    controllers = tuple((row.get("name", ""), row.get("I2C", "").lstrip("$"),
+                          row.get("address", "")) for row in rows("PCA9685"))
+    servos = tuple((row.get("name", ""), row.get("max", ""), row.get("min", ""),
+                    row.get("offset", ""), row.get("controller", ""),
+                    row.get("channel", "")) for row in rows("Servo"))
+    cameras = tuple((row.get("name", ""), row.get("path", ""), row.get("width", ""),
+                     row.get("height", "")) for row in rows("Camera"))
+    return StructureTopology(servos=servos, controllers=controllers, buses=buses,
+                              cameras=cameras)
+
+
+def _structure_address(raw, where):
+    try:
+        return int(str(raw), 16)
+    except (TypeError, ValueError):
+        raise WorldSpecError(f"{where} must be a hex address") from None
+
+
+def _structure_channel(raw, where):
+    try:
+        return int(str(raw))
+    except (TypeError, ValueError):
+        raise WorldSpecError(f"{where} must be a channel number") from None
+
+
+def apply_structure(spec, structure_text, *, bus_map=None):
+    """Merge a structure's topology into a world spec.
+
+    The structure is authoritative for the topology: how many joints there
+    are, which device drives which channel, and where the controller sits.
+    The spec adds what the structure cannot say -- the neutral pose, the leg
+    geometry, the support groups and the scene.
+
+    A physical bus path cannot be simulated, so a structure that names one
+    needs an explicit ``bus_map`` entry, for example
+    ``{"i2c-1": "sim://spider"}``. There is no implicit fallback: a world
+    that silently used a different bus than the structure declared would be a
+    world the operator never asked for.
+    """
+    topology = parse_structure_topology(structure_text)
+    mapping = dict(bus_map or {})
+    spec_joints = {joint.id: joint for joint in (spec.shape.joints if spec.shape else ())}
+    spec_bindings = {(b.device, b.channel): b.joint for b in spec.bindings}
+    spec_devices = {device.id: device for device in spec.devices}
+
+    joints = []
+    for index, entry in enumerate(topology.servos):
+        name, maximum, _minimum, _offset, controller, channel = entry
+        declared = spec_joints.get(name)
+        neutral = declared.neutral if declared is not None else 0.0
+        role = declared.role if declared is not None else "aux"
+        leg = declared.leg if declared is not None else None
+        limits = declared.limits if declared is not None else None
+        # A negative limit means the actuator is mounted backwards; that fact
+        # is in the structure, not in the spec.
+        mirror = declared.mirror if declared is not None else _negative(maximum)
+        # The index is spatial, not topological: the spec owns it, and the
+        # structure row order is only the fallback for a joint nobody placed.
+        joint_index = declared.index if declared is not None else index
+        joints.append(JointSpec(id=name, index=joint_index, neutral=neutral, role=role,
+                                mirror=mirror, leg=leg, limits=limits))
+
+    extra = set(spec_joints) - {joint.id for joint in joints}
+    if extra:
+        raise WorldSpecError(
+            f"world spec declares joints the structure does not have: {', '.join(sorted(extra))}")
+    seen_indexes = {}
+    for joint in joints:
+        if joint.index in seen_indexes:
+            raise WorldSpecError(
+                f"joints {seen_indexes[joint.index]!r} and {joint.id!r} share index {joint.index}")
+        seen_indexes[joint.index] = joint.id
+    # Keep the joint list in index order so it reads like the joint array.
+    joints.sort(key=lambda joint: joint.index)
+
+    bindings = []
+    for entry in topology.servos:
+        name, _maximum, _minimum, _offset, controller, channel = entry
+        number = _structure_channel(channel, f"structure Servo {name} channel")
+        if spec_bindings and (controller, number) in spec_bindings:
+            if spec_bindings[(controller, number)] != name:
+                raise WorldSpecError(
+                    f"world spec binds channel {number} of {controller!r} to "
+                    f"{spec_bindings[(controller, number)]!r}, but the structure drives "
+                    f"{name!r} there")
+        bindings.append(BindingSpec(device=controller, channel=number, joint=name))
+
+    devices = []
+    for name, bus_name, address in topology.controllers:
+        path = topology.bus_path(bus_name)
+        if path is None:
+            raise WorldSpecError(f"structure controller {name!r} references unknown bus {bus_name!r}")
+        path = mapping.get(bus_name, path)
+        if not (path.startswith("sim://") or _SIM_PATH_PATTERN.match(path)):
+            raise WorldSpecError(
+                f"structure bus {bus_name!r} is {path!r}, which a simulation cannot open; "
+                f"map it explicitly, for example {{'{bus_name}': 'sim://spider'}}")
+        number = _structure_address(address, f"structure controller {name} address")
+        declared = spec_devices.get(name)
+        if declared is not None and declared.address != number:
+            raise WorldSpecError(
+                f"world spec puts controller {name!r} at 0x{declared.address:02x}, "
+                f"but the structure says 0x{number:02x}")
+        params = dict(declared.params) if declared is not None else {}
+        params.setdefault("frame", "pca9685_v1")
+        devices.append(DeviceSpec(id=name, type="pca9685", bus="i2c", path=path,
+                                   address=number, params=params))
+
+    # Devices the structure does not declare -- a pose sensor, a generic servo
+    # bank -- stay in the spec and keep their own bus.
+    for device in spec.devices:
+        if device.id not in {entry.id for entry in devices}:
+            devices.append(device)
+
+    if spec_bindings:
+        derived = {(b.device, b.channel): b.joint for b in bindings}
+        for key, joint in spec_bindings.items():
+            if derived.get(key) not in (None, joint):
+                raise WorldSpecError(
+                    f"world spec binds {key[0]!r} channel {key[1]} to {joint!r}, "
+                    f"but the structure drives {derived[key]!r} there")
+
+    shape = spec.shape
+    if shape is None:
+        shape = BodyShape(joints=tuple(joints), legs=(), physics=PhysicsSpec())
+    else:
+        known = {joint.id for joint in joints}
+        legs = tuple(leg for leg in shape.legs
+                     if all(joint_id in known for joint_id in leg.joints))
+        shape = BodyShape(joints=tuple(joints), legs=legs, physics=shape.physics)
+    return WorldSpec(name=spec.name, seed=spec.seed, description=spec.description,
+                      dt=spec.dt, limits=spec.limits, state=spec.state, shape=shape,
+                      devices=tuple(devices), bindings=tuple(bindings), props=spec.props,
+                      camera=spec.camera, view=spec.view)
+
+
+def _negative(value):
+    try:
+        return float(value) < 0
+    except (TypeError, ValueError):
+        return False
+

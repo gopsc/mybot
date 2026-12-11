@@ -332,6 +332,21 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 
 **仍未做**：spec 尚无接线入口（CLI `--world` 与 dnfs 加载属 P2）；QML 仍用硬编码几何渲染（属 P3）。
 
+### 8.5 P1.5 实施记录（已完成，结构成为拓扑权威）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 读结构拓扑 | `pymybot/world_spec.py`：`parse_structure_topology(text)` | 从结构 SQL 读出舵机、控制器、总线、相机（用项目自带的 `sql.load_structure`） |
+| 合并与交叉校验 | `pymybot/world_spec.py`：`apply_structure(spec, structure, bus_map=...)` | 关节、绑定、设备由结构推导；spec 提供空间与物理；矛盾即报错 |
+| 物理总线显式映射 | 同上 | `bus_map={"i2c-1": "sim://spider"}`；没有隐式回落 |
+| 关节 id 用舵机名 | `pymybot/sim.py`：`SPIDER_SERVO_CHANNELS` | id 归结构（`s1`..`s14`），`index` 归 spec（物理序），两者按名字对齐 |
+| 装配支持结构 | `pymybot/sim.py`：`build_rig_from_spec(spec, structure=..., bus_map=...)` | 结构 + spec 与内置 profile 走同一装配路径 |
+| 测试 | `tests/test_world_spec.py`（+9 项） | 拓扑推导、物理总线需映射、通道/地址/关节冲突报错、demo 结构 + demo spec 重建的 rig 与内置 rig 完全一致 |
+
+**关节 id 变更**：内置蜘蛛世界的关节 id 从 `rb.hip` 一类物理名改为结构的舵机名 `s1`..`s14`；`index`（物理序）、`neutral`、`role`、`mirror` 与腿分组均不变，因此 `snapshot()` 的 joints 数组与 objects 的内容**逐位不变**（基线测试确认）。
+
+依据与实测见 [拓扑推导分析](sim-world-topology-analysis.md)。
+
 ---
 
 ## 9. 风险

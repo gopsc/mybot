@@ -44,14 +44,14 @@ support_groups = { left = ["lb", "lf"], right = ["rb", "rf"], front = ["lf", "rf
 # ---- 14 joints: index = snapshot().joints 下标；neutral 来自 SPIDER_NEUTRAL ----
 
 [[joints]]
-id = "rb.hip"
+id = "s1"
 index = 0
 neutral = 90.0
 role = "hip"
 leg = "rb"
 
 [[joints]]
-id = "rb.thigh"
+id = "s2"
 index = 1
 neutral = 180.0
 role = "thigh"
@@ -59,21 +59,21 @@ mirror = false
 leg = "rb"
 
 [[joints]]
-id = "rb.claw"
+id = "s11"
 index = 2
 neutral = 25.0
 role = "claw"
 leg = "rb"
 
 [[joints]]
-id = "lb.hip"
+id = "s3"
 index = 3
 neutral = 90.0
 role = "hip"
 leg = "lb"
 
 [[joints]]
-id = "lb.thigh"
+id = "s4"
 index = 4
 neutral = 0.0
 role = "thigh"
@@ -81,21 +81,21 @@ mirror = true
 leg = "lb"
 
 [[joints]]
-id = "lb.claw"
+id = "s12"
 index = 5
 neutral = 25.0
 role = "claw"
 leg = "lb"
 
 [[joints]]
-id = "lf.hip"
+id = "s5"
 index = 6
 neutral = 90.0
 role = "hip"
 leg = "lf"
 
 [[joints]]
-id = "lf.thigh"
+id = "s6"
 index = 7
 neutral = 180.0
 role = "thigh"
@@ -103,21 +103,21 @@ mirror = false
 leg = "lf"
 
 [[joints]]
-id = "lf.claw"
+id = "s13"
 index = 8
 neutral = 25.0
 role = "claw"
 leg = "lf"
 
 [[joints]]
-id = "rf.hip"
+id = "s7"
 index = 9
 neutral = 90.0
 role = "hip"
 leg = "rf"
 
 [[joints]]
-id = "rf.thigh"
+id = "s8"
 index = 10
 neutral = 0.0
 role = "thigh"
@@ -125,20 +125,20 @@ mirror = true
 leg = "rf"
 
 [[joints]]
-id = "rf.claw"
+id = "s14"
 index = 11
 neutral = 25.0
 role = "claw"
 leg = "rf"
 
 [[joints]]
-id = "gimbal.yaw"
+id = "s9"
 index = 12
 neutral = 90.0
 role = "gimbal_yaw"
 
 [[joints]]
-id = "gimbal.pitch"
+id = "s10"
 index = 13
 neutral = 90.0
 role = "gimbal_pitch"
@@ -150,28 +150,28 @@ id = "rb"
 yaw = -50.7
 hip_x = 0.072
 hip_z = 0.088
-joints = ["rb.hip", "rb.thigh", "rb.claw"]
+joints = ["s1", "s2", "s11"]
 
 [[legs]]
 id = "lb"
 yaw = -129.3
 hip_x = -0.072
 hip_z = 0.088
-joints = ["lb.hip", "lb.thigh", "lb.claw"]
+joints = ["s3", "s4", "s12"]
 
 [[legs]]
 id = "lf"
 yaw = 129.3
 hip_x = -0.072
 hip_z = -0.088
-joints = ["lf.hip", "lf.thigh", "lf.claw"]
+joints = ["s5", "s6", "s13"]
 
 [[legs]]
 id = "rf"
 yaw = 50.7
 hip_x = 0.072
 hip_z = -0.088
-joints = ["rf.hip", "rf.thigh", "rf.claw"]
+joints = ["s7", "s8", "s14"]
 
 # ---- HAL devices: 取代 default_spider_rig() 的 attach("i2c", 0x40, ...) ----
 
@@ -203,72 +203,72 @@ frame = "pca9685_v1"
 [[bindings]]
 device = "pca9685-0"
 channel = 11
-joint = "rb.hip"
+joint = "s1"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 12
-joint = "rb.thigh"
+joint = "s2"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 13
-joint = "rb.claw"
+joint = "s11"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 8
-joint = "lb.hip"
+joint = "s3"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 9
-joint = "lb.thigh"
+joint = "s4"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 10
-joint = "lb.claw"
+joint = "s12"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 6
-joint = "lf.hip"
+joint = "s5"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 5
-joint = "lf.thigh"
+joint = "s6"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 4
-joint = "lf.claw"
+joint = "s13"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 14
-joint = "rf.hip"
+joint = "s7"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 15
-joint = "rf.thigh"
+joint = "s8"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 7
-joint = "rf.claw"
+joint = "s14"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 3
-joint = "gimbal.yaw"
+joint = "s9"
 
 [[bindings]]
 device = "pca9685-0"
 channel = 2
-joint = "gimbal.pitch"
+joint = "s10"
 
 # ---- 静态物品: 相机与 3D 场景共用。position 一律米 ----
 # camera_pillar 对应 render_camera() 的四根彩色立柱（线段，height = 1.4 m）。
@@ -331,8 +331,8 @@ color = "red"
 
 [camera]
 id = "spider_cam"
-yaw_joint = "gimbal.yaw"
-pitch_joint = "gimbal.pitch"
+yaw_joint = "s9"
+pitch_joint = "s10"
 width = 640
 height = 480
 eye_height = 0.10
