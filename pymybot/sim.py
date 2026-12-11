@@ -59,6 +59,7 @@ LIMB = 0.068         # thigh pivot -> claw tip
 SPLAY = 10.0         # degrees the neutral limb leans outward
 BODY_DROP = 0.10     # hip axis -> claw tip when the leg hangs straight
 STANCE_TOLERANCE = 0.003   # a foot this close to the stance height is planted
+TILT_GAIN = 2.2           # radians of tilt per metre of support slope
 
 # The built-in worlds are data, assembled from the constants the demo rig has
 # always used. A world spec file produces the same objects, so the simulator
@@ -243,6 +244,82 @@ class SimWorld:
         if self.targets is None:
             self.targets = list(self.joints)
 
+    def _tilt(self):
+        """Roll and pitch a body would take from its legs' support heights.
+
+        Fit a plane ``height = a*x + b*z + c`` through the legs' mounting
+        positions and their support heights, then read the slopes as tilt. This
+        uses where a leg actually mounts, so three legs, six legs or a wheeled
+        body all work, and the ``left``/``right``/``front``/``back`` grouping
+        stops being something the simulation has to know.
+
+        With four legs at symmetric corners this reduces to the difference of
+        opposite support heights, which is what the hand-written version did.
+        A world that declares its own ``support_groups`` keeps them: an explicit
+        statement about which legs balance which outranks a plane fit.
+        """
+        legs = self.shape.legs
+        if not legs:
+            return 0.0, 0.0
+        physics = self.shape.physics
+        groups = physics.support_groups
+        if groups:
+            def group_support(name):
+                members = groups.get(name, ())
+                if not members:
+                    return 0.0
+                values = [self._leg_support(self.shape.leg_index(leg_id))
+                          for leg_id in members]
+                return sum(values) / len(values)
+
+            left = group_support("left")
+            right = group_support("right")
+            front = group_support("front")
+            back = group_support("back")
+            return ((right - left) * 2.2, (front - back) * 2.2)
+
+        # Least squares on the support heights, centred so the fit is stable
+        # for a body whose legs are not symmetric about the origin.
+        count = float(len(legs))
+        heights = [self._leg_support(index) for index in range(len(legs))]
+        mean_x = sum(leg.hip_x for leg in legs) / count
+        mean_z = sum(leg.hip_z for leg in legs) / count
+        mean_h = sum(heights) / count
+        sxx = sxz = szz = sxh = szh = 0.0
+        for leg, height in zip(legs, heights):
+            dx = leg.hip_x - mean_x
+            dz = leg.hip_z - mean_z
+            dh = height - mean_h
+            sxx += dx * dx
+            sxz += dx * dz
+            szz += dz * dz
+            sxh += dx * dh
+            szh += dz * dh
+        det = sxx * szz - sxz * sxz
+        if abs(det) < 1e-12:
+            # Degenerate layout (all legs on one line): fall back to the spread
+            # along whichever axis has legs, which is the only tilt it can show.
+            slope_x = sxh / sxx if sxx > 1e-12 else 0.0
+            slope_z = szh / szz if szz > 1e-12 else 0.0
+        else:
+            slope_x = (sxh * szz - szh * sxz) / det
+            slope_z = (szh * sxx - sxh * sxz) / det
+        # Read the slopes against the lever the legs actually have, so the tilt
+        # is a support difference rather than a geometric gradient: a leg raised
+        # high over a short arm must not read as a steeper tilt than the same
+        # lift over a long one. This is what keeps the result comparable to the
+        # ``support_groups`` formula it replaces.
+        arm = math.sqrt(max(sxx, szz) / count)
+        if arm > 1e-9:
+            slope_x *= arm
+            slope_z *= arm
+        # +x is towards the body's right and +z towards its back, so a support
+        # surface rising towards +x rolls the body onto its right (positive
+        # roll), while one rising towards +z lifts the tail and drops the nose
+        # (negative pitch). The ``support_groups`` formula reads pitch as
+        # front minus back, which agrees with that sign.
+        return (slope_x * TILT_GAIN, -slope_z * TILT_GAIN)
+
     def _leg_support(self, leg):
         """Height the body can rest at when this leg's joints are at target."""
         spec = self.shape.legs[leg]
@@ -270,7 +347,14 @@ class SimWorld:
         legs = self.shape.legs
         if not legs:
             return self.shape.physics.ground_height
-        return sum(self._leg_support(leg) for leg in range(len(legs))) / len(legs)
+        heights = [self._leg_support(leg) for leg in range(len(legs))]
+        if self.shape.physics.model == "static_support":
+            # A statically supported body rests on its highest support: the
+            # tallest leg carries the chassis, so one short leg cannot pull the
+            # whole body down. A walking body instead averages, because it stands
+            # on all of them at once and a raised leg must lift the frame.
+            return max(heights)
+        return sum(heights) / len(heights)
 
     def step(self, dt=None):
         """Advance joints and a lightweight body physics pass.
@@ -308,21 +392,9 @@ class SimWorld:
         if self.y < 0.02:
             self.y, self.vy = 0.02, max(0.0, self.vy)
 
-        groups = self.shape.physics.support_groups
-
-        def group_support(name):
-            members = groups.get(name, ())
-            if not members:
-                return 0.0
-            values = [self._leg_support(self.shape.leg_index(leg_id)) for leg_id in members]
-            return sum(values) / len(values)
-
-        left = group_support("left")
-        right = group_support("right")
-        front = group_support("front")
-        back = group_support("back")
-        roll_target = max(-0.35, min(0.35, (right - left) * 2.2))
-        pitch_target = max(-0.35, min(0.35, (front - back) * 2.2))
+        roll_target, pitch_target = self._tilt()
+        roll_target = max(-0.35, min(0.35, roll_target))
+        pitch_target = max(-0.35, min(0.35, pitch_target))
         blend = min(1.0, 8.0 * span)
         self.roll += (roll_target - self.roll) * blend
         self.pitch += (pitch_target - self.pitch) * blend

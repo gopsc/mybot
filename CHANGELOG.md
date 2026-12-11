@@ -60,6 +60,15 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it reaches the cache, and used to build the simulated body. The CLI takes
   `--world FILE`, and `session.activate` and `agent.ask` accept a `world`
   path. Without one, the built-in profile still applies.
+- The physics reads the body's layout instead of assuming a quadruped. Tilt is
+  now a plane fitted through where each leg mounts and how high it supports the
+  body, so a three-, five-, six- or eight-legged body, or one whose legs are
+  not on the axes, leans correctly. An explicit `support_groups` still wins,
+  and the built-in spider declares one, so its behaviour is unchanged. A new
+  `physics.model` value `static_support` keeps the chassis on its highest
+  support (a body standing on all its legs) alongside the default
+  `quadruped_kinematic`, which averages them and lowers the frame as a leg
+  lifts.
 - The camera and the 3D view read the world instead of hard-coding it. The
   simulated camera draws the props a world declares (a named palette resolves
   the colours) and takes its grid, focal length and pitch limits from the camera

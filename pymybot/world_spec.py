@@ -32,8 +32,16 @@ PROP_KINDS = ("camera_pillar", "floor_marker")
 # Joint roles the kinematics understand.
 JOINT_ROLES = ("hip", "thigh", "claw", "gimbal_yaw", "gimbal_pitch", "aux")
 
-# Physics models. v1 keeps the quadruped kinematics only.
-PHYSICS_MODELS = ("quadruped_kinematic",)
+# Physics models. Each names how a body's support is computed, so a world says
+# which reading of its legs the simulation should use. Both measure the same
+# leg kinematics; they differ in what a "support point" means.
+#
+# - ``quadruped_kinematic``  a leg's foot height decides the body's rest
+#   height, and a raised leg cannot carry weight (a walking gait).
+# - ``static_support``       every leg that reaches the ground shares the load,
+#   and the rest height is the highest support the legs can offer (a body
+#   standing on all of them, as a wheeled or statically supported robot does).
+PHYSICS_MODELS = ("quadruped_kinematic", "static_support")
 
 # Named colours. A spec may not carry a literal RGB value: the palette is
 # code, the choice of colour is data.

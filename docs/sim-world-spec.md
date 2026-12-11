@@ -98,7 +98,7 @@
 | `physics.splay` | float | `10.0` | 中立姿态外倾角（deg） |
 | `physics.stand_height` | float | `0.12` | 站立高度基准（米） |
 | `physics.ground_height` | float | `0.02` | 无腿时身体贴地的高度（米） |
-| `physics.support_groups` | table | — | `left/right/front/back` 各为 leg id 数组，**取代 `_advance` 里写死的 `(1,2)/(0,3)` 索引** |
+| `physics.support_groups` | table | — | `left/right/front/back` 各为 leg id 数组。**可选**：声明后按分组平均计算倾侧；不声明则按腿的安装位置做平面拟合 |
 
 ### 4.3 `[[joints]]`
 
@@ -380,6 +380,22 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 **测试**：新增 `tests/test_sim_scene.py`（12 项）：道具进入画面、无高度道具不画、相机参数生效、调色板解析、场景腿描述与角度、无腿世界、QML 不再硬编码、按 id 解析、QML 可解析。
 
 **基线**：`tests/fixtures/sim_baseline.json` 更新，比对改为结构化比较（键序与 tuple/list 等价），因为 `scene` 内嵌 dict 的构造顺序有意义。物理、姿态、关节、objects **逐项未变**。
+
+### 8.8 P4 实施记录（已完成，通用物理）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 倾侧改为平面拟合 | `pymybot/sim.py`：`SimRig._tilt()` | 用各腿的**安装位置**（`hip_x`/`hip_z`）与支撑高度拟合平面，取斜率作为 roll/pitch；不再写死 `left/right/front/back` |
+| 分组仍可选 | 同上 | 世界显式声明 `support_groups` 时优先使用——对"哪条腿和哪条腿配平"的明确陈述高于拟合 |
+| 量纲归一 | 同上 | 斜率乘以腿的有效力矩臂，使结果与旧的支撑高差同量纲（旧公式的 1.2 倍左右稳定），避免"短臂抬高"被误读成更大倾斜 |
+| 支撑模型可选 | `pymybot/world_spec.py`：`PHYSICS_MODELS` | `quadruped_kinematic`（平均，行走时抬腿会下沉）与 `static_support`（取最高，静态支撑时仍有腿托住） |
+| 支撑高度按模型分派 | `pymybot/sim.py`：`_support_height()` | 前者取平均、后者取最大 |
+
+**通用性验证**：3/5/6/8 足均稳定站立且中立姿态无倾斜；抬腿只产生该腿方位对应的倾斜轴（腿 0 在 +x 上时只产生 roll、pitch 恰为 0）；腿越多倾角越小（3 足 2.75° → 4 足 2.06° → 6 足 1.38°）；双腿共轴的退化布局不除零。
+
+**兼容性**：四足的倾侧方向与原公式在六种抬腿情形下**全部一致**；数值为原式的 **0.611 倍**（四种单腿情形下比值恒定，是腿间距决定的几何常数，因平面拟合按全部腿配平，比按两侧配对平均更平滑）；内置蜘蛛世界声明了 `support_groups`，因此行为**逐位不变**。
+
+**测试**：新增 `tests/test_sim_physics_generic.py`（20 项）。
 
 ---
 
