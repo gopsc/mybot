@@ -347,6 +347,22 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 
 依据与实测见 [拓扑推导分析](sim-world-topology-analysis.md)。
 
+### 8.6 P2 实施记录（已完成，world spec 接入运行时）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| dnfs world 映射 | `pymybot/source.py`：`RobotSpec.world`、`_parse_robot()` | 每个 robot 可声明一个 world 节点路径 |
+| 下载与校验 | `pymybot/source.py`：`DnfsSource._download()` | world 节点随子树下载，**下载后立即过 world spec 校验**，坏 spec 不进缓存 |
+| 缓存布局 | `pymybot/source.py`：`Layout.world` | world 落在 `<cache>/world.toml`；离线回退同样可用 |
+| 本地来源 | `pymybot/source.py`：`FilesystemSource(world=...)` | 本地文件源可指定 world |
+| Robot 装配 | `pymybot/robot.py`：`Robot(world_spec=...)` | 结构 + spec 构建 rig；不给 spec 则沿用内置 profile |
+| CLI 入口 | `pymybot/cli.py`：`--world FILE` | dnfs 模式下自动使用 robot 自己的 world |
+| serve 入口 | `pymybot/serve.py` | `session.activate` 与 `agent.ask` 接受 `world`；dnfs 模式自动取 robot 的 world；带自己世界的会话会替换进程共享的世界（3D 视图随之切换） |
+
+**缓存失效**：`_fingerprint` 哈希整棵子树，world 节点变化会自动触发重下，无需额外处理。
+
+**测试**：`tests/test_dnfs_source.py` +2（world 下载到缓存、坏 world 被拒且不进缓存）；`tests/test_world_spec.py` +2（Robot 用 spec 构建世界、无 spec 时保持默认 profile）。
+
 ---
 
 ## 9. 风险

@@ -254,6 +254,9 @@ INSERT INTO Servo (name, max, min, offset, controller, channel)
 DEMO_STRUCTURE = (Path(__file__).resolve().parents[1] / "demos" / "sim_spider"
                   / "spider_sim.sql").read_text(encoding="utf-8")
 
+_MODULE_PATHS = [Path(__file__).resolve().parents[1] / "demos" / "sim_spider" / "modules",
+                  Path(__file__).resolve().parent / "fixtures" / "basic"]
+
 # A spec whose joint matches the structure below.
 STRUCT_SPEC = """\
 spec_version = 1
@@ -339,4 +342,23 @@ def test_the_demo_structure_topology_matches_the_built_in_world():
     channels = {binding.channel: binding.joint for binding in built.bindings}
     for _name, _max, _min, _offset, _controller, channel in topology.servos:
         assert int(channel) in channels
+
+
+def test_a_robot_builds_its_world_from_a_spec():
+    """The Robot takes a world spec and assembles the rig from it."""
+    from pymybot.robot import Robot
+    structure = DEMO_STRUCTURE
+    spec = load_world_spec(EXAMPLE)
+    robot = Robot(structure, module_paths=_MODULE_PATHS, world_spec=spec)
+    assert robot.sim is not None
+    assert robot.sim.world.snapshot() == build_rig("spider").world.snapshot()
+    assert robot.sim.devices() == build_rig("spider").devices()
+
+
+def test_a_robot_without_a_world_keeps_the_default_profile():
+    from pymybot.robot import Robot
+    robot = Robot(DEMO_STRUCTURE, module_paths=_MODULE_PATHS)
+    assert robot.sim is None
+    assert robot.hal.sim.world.snapshot() == build_rig("spider").world.snapshot()
+
 

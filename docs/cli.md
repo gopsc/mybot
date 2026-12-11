@@ -166,6 +166,7 @@ See [security.md](security.md#system-prompt-ownership) for the trust limits.
 | `--var-env NAME=ENVVAR` | Same, but read the value from an environment variable at run time; repeatable, values stay out of argv. |
 | `--allow-hardware` | Open physical devices, non-loopback HTTP or the Shell driver. |
 | `--source filesystem\|dnfs` | Where to load structure/drivers/scripts from (default `filesystem`). With `dnfs`, `--robot` is a robot name from `dnfs.toml`. |
+| `--world FILE` | World spec (TOML) describing the simulated body: the joints, the legs, the physics, the devices and the scene. With `--source dnfs` the robot's own `world` mapping is used. |
 | `--dnfs-config FILE` | `dnfs.toml` manifest (default `~/.mybot/dnfs.toml`, or `MYBOT_DNFS_CONFIG`). |
 | `--dnfs-robot NAME` | Robot name to load from the manifest (overrides `--robot`). |
 | `--refresh` | Force re-download of the dnfs cache instead of reusing a matching fingerprint. |
@@ -433,7 +434,7 @@ without `jsonrpc`.
 | --- | --- | --- |
 | `initialize` | — | `protocol`, `version`, `agent`, `mcp`, `status` |
 | `session.status` | — | `state`, `robot`, `busy`, ... |
-| `session.activate` | `robot`, optional `modulePaths`, `cameraSrcDir`, `allowHardware`, `vars`; with `source="dnfs"`, also `dnfsConfig`/`dnfsRobot`/`refresh` (`robot` is then a name) | session state |
+| `session.activate` | `robot`, optional `modulePaths`, `cameraSrcDir`, `allowHardware`, `vars`, `world`; with `source="dnfs"`, also `dnfsConfig`/`dnfsRobot`/`refresh` (`robot` is then a name, and the robot's own `world` mapping is used) | session state |
 | `session.deactivate` | — | cancels work and cleans drivers |
 | `abort` | — | best-effort stop for the active session or Agent executor; returns `state`, `aborted`, `safe_failures`, `destroy_failures` |
 | `session.abort` | — | abort a direct robot session; always ends the session |

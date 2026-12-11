@@ -55,6 +55,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A physical bus path cannot be simulated, so it needs an explicit `bus_map`
   entry; there is no implicit fallback. A spec may still stand on its own --
   merging is a cross-check, not a requirement.
+- A world spec can now reach the runtime. `dnfs.toml` accepts a `world` node
+  per robot; it is downloaded with the rest of the subtree, validated before
+  it reaches the cache, and used to build the simulated body. The CLI takes
+  `--world FILE`, and `session.activate` and `agent.ask` accept a `world`
+  path. Without one, the built-in profile still applies.
 
 ### Changed
 

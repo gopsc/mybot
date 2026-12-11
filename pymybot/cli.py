@@ -322,6 +322,9 @@ def parser():
                                  help="session alias binding read from an environment variable at run time; repeatable")
             command.add_argument("--source", choices=("filesystem", "dnfs"), default="filesystem",
                                  help="load structure/drivers/scripts from the local filesystem or dnfs")
+            command.add_argument("--world", metavar="FILE",
+                                 help="world spec (TOML) describing the simulated body; "
+                                      "with --source dnfs the robot's own world is used")
             command.add_argument("--dnfs-config", metavar="FILE",
                                  help="dnfs.toml manifest (default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG)")
             command.add_argument("--dnfs-robot", metavar="NAME", help="robot name in dnfs.toml (default: --robot)")
@@ -361,6 +364,9 @@ def parser():
         command.add_argument("--camera-src-dir", metavar="DIR", help="explicit local camera image root")
         command.add_argument("--source", choices=("filesystem", "dnfs"), default="filesystem",
                              help="where to load structure/drivers/scripts from (default: filesystem)")
+        command.add_argument("--world", metavar="FILE",
+                             help="world spec (TOML) describing the simulated body; "
+                                  "with --source dnfs the robot's own world is used")
         command.add_argument("--dnfs-config", metavar="FILE",
                              help="dnfs.toml manifest (default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG)")
         command.add_argument("--dnfs-robot", metavar="NAME",
@@ -1031,6 +1037,8 @@ def _apply_dnfs_source(args):
         args.dnfs_prompts = spec.prompts
     args.robot = str(layout.structure)
     args.module_path = [str(path) for path in layout.module_paths]
+    if getattr(args, "world", None) is None and layout.world is not None:
+        args.world = str(layout.world)
     if getattr(args, "input", None):
         try:
             args.input = str(layout.resolve_input(args.input))
@@ -1280,9 +1288,18 @@ def execute(args, stop):
         safe_ident(args.name)
         if (args.count - 1) * args.interval_ms / 1000 >= args.timeout:
             raise UsageError("Sample intervals exhaust --timeout; reduce count/interval or increase timeout")
+    world_spec = None
+    world_path = getattr(args, "world", None)
+    if world_path:
+        from .world_spec import WorldSpecError, load_world_spec
+        try:
+            world_spec = load_world_spec(world_path)
+        except WorldSpecError as exc:
+            raise UsageError(str(exc)) from None
     robot = Robot(read_file(args.robot), module_paths=args.module_path,
                   camera_src_root=args.camera_src_dir, stop_event=stop,
-                  allow_hardware=getattr(args, "allow_hardware", False), vars=bindings)
+                  allow_hardware=getattr(args, "allow_hardware", False), vars=bindings,
+                  world_spec=world_spec)
     robot._validate(robot.tables)
     if args.command == "check":
         if matrices is not None:
