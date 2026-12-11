@@ -6,6 +6,7 @@
 | --- | --- |
 | [使用指南 (Chinese)](Introduce.md) | install, run a first action, and use the GUI, agent and MCP entries |
 | [Architecture](architecture.md) | understand the layers, runtime flow and package map |
+| [Simulation world spec](sim-world-spec.md) | design the declarative world spec that makes every simulated item extensible |
 | [CLI reference](cli.md) | run commands, compile actions, parse JSON, use `serve` |
 | [MT formal specification](mt-formal-spec.md) · [简体中文](mt-formal-spec.zh-CN.md) | formal grammar, typing rules, operational semantics, and bounds of `.mt` |
 | [Native MT runtime ABI](mt-runtime-abi.md) · [简体中文](mt-runtime-abi.zh-CN.md) | integrate compiled `.mt` actions with standalone C11 edge hosts or custom runtimes |
