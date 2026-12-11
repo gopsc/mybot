@@ -781,9 +781,11 @@ def apply_structure(spec, structure_text, *, bus_map=None):
         role = declared.role if declared is not None else "aux"
         leg = declared.leg if declared is not None else None
         limits = declared.limits if declared is not None else None
-        # A negative limit means the actuator is mounted backwards; that fact
-        # is in the structure, not in the spec.
-        mirror = declared.mirror if declared is not None else _negative(maximum)
+        # A negative limit means the actuator is mounted backwards. That is a
+        # fact about the build, so the structure owns it -- the spec's copy is
+        # only for a world with no structure behind it, and is overruled here
+        # the same way the offset is.
+        mirror = _negative(maximum)
         # The index is spatial, not topological: the spec owns it, and the
         # structure row order is only the fallback for a joint nobody placed.
         joint_index = declared.index if declared is not None else index

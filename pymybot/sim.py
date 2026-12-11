@@ -831,7 +831,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None):
     return rig
 
 
-def build_rig(profile="default", *, world=None, spec=None):
+def build_rig(profile="default", *, world=None, spec=None, structure=None):
     """Build a simulation rig: the single place where devices are attached.
 
     ``profile`` selects a built-in device set:
@@ -845,6 +845,12 @@ def build_rig(profile="default", *, world=None, spec=None):
     both go through the same assembly path, so a loaded world and a built-in
     one behave identically.
 
+    Passing ``structure`` makes the structure the authority for the joints'
+    mechanical facts, exactly as it already is for a spec-built rig: the
+    offset each servo was calibrated with and whether it is wired backwards
+    live in the structure, not in the profile. Without it a built-in rig would
+    carry its own copy of the calibration and drift from the robot.
+
     Every device is bound to one bus, so a structure that reaches for a
     device it did not declare gets a clear "not attached" error instead of
     silently talking to the wrong chip. That is also what lets the CLI and
@@ -856,11 +862,11 @@ def build_rig(profile="default", *, world=None, spec=None):
     builds its rig here instead of attaching devices by hand.
     """
     if spec is not None:
-        return build_rig_from_spec(spec, world=world)
+        return build_rig_from_spec(spec, world=world, structure=structure)
     if profile not in RIG_PROFILES:
         raise ValueError(f"unknown simulation profile: {profile!r}")
     chosen = _spider_spec() if profile == "spider" else _default_spec()
-    return build_rig_from_spec(chosen, world=world)
+    return build_rig_from_spec(chosen, world=world, structure=structure)
 
 
 def default_rig():

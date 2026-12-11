@@ -18,7 +18,7 @@ import threading
 import time
 
 from . import __version__
-from .errors import AgentInterrupted, BudgetExceeded
+from .errors import AgentInterrupted, BudgetExceeded, ScriptError
 from .hardware import Budget, ensure_ok, safe_ident
 from .robot import Robot
 from .security import MAX_BODY, SecurityError, checked_text, dumps, read_file
@@ -189,12 +189,26 @@ class Server:
     def notify(self, method, params):
         self.send({"method": method, "params": params})
 
-    def sim_rig(self):
-        """One sim world shared by the robot, the agent and GUI subscribers."""
+    def sim_rig(self, structure=None):
+        """One sim world shared by the robot, the agent and GUI subscribers.
+
+        ``structure`` is the robot's SQL, and it is the authority for each
+        servo's calibrated offset and its wiring direction. Passing it on the
+        first call keeps the shared world faithful to the hardware; a later
+        call cannot change a world that already exists, which is why the first
+        caller to bring a structure wins.
+        """
         with self._sim_lock:
             if self.sim is None:
                 from .sim import build_rig
-                self.sim = build_rig("spider")
+                from .world_spec import WorldSpecError
+                try:
+                    self.sim = build_rig("spider", structure=structure)
+                except (WorldSpecError, ScriptError):
+                    # A structure the world cannot read should not stop the
+                    # viewer; the robot load will report the real problem, and
+                    # the profile is still a usable body.
+                    self.sim = build_rig("spider")
             return self.sim
 
     async def ask_client(self, method, params):
@@ -381,7 +395,7 @@ class Server:
         def activate():
             path = Path(robot_path).absolute()
             text = read_file(path)
-            sim = _world_rig(world_path, text) or self.sim_rig()
+            sim = _world_rig(world_path, text) or self.sim_rig(text)
             if sim is not self.sim:
                 # The 3D view subscribes to this process' world, so a session
                 # that brings its own world replaces it.
@@ -832,7 +846,15 @@ class Server:
                                              role=role.name if role is not None else "")
             skills_dir = role.skills_dir if role is not None else (key["skillsDir"] or default_skills_root())
             skills = SkillsLibrary(skills_dir, required=role is not None or key["skillsDir"] is not None)
-            sim = self.sim_rig()
+            structure = None
+            if key.get("robot"):
+                try:
+                    structure = read_file(key["robot"])
+                except OSError:
+                    # The rig can still stand up from its profile; the robot
+                    # itself will report the missing file when it loads.
+                    structure = None
+            sim = self.sim_rig(structure)
             if key.get("world"):
                 sim = _world_rig(key["world"], read_file(key["robot"])) or sim
                 self.sim = sim
