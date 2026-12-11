@@ -9,7 +9,12 @@ View3D {
     id: view
     property var legAngles: [0, 0, 0, 0]
     property var legHip: [90, 90, 90, 90]
-    property var legThigh: [180, 180, 180, 180]
+    // Vertical/standing thigh angle: 180 for reversed rb/lf, 0 for forward lb/rf.
+    property var legThigh: [180, 0, 0, 180]
+    // rb/lf thigh servos are reversed (max<0) but lb/rf are forward; their
+    // physical angle runs the other way, so those two legs use the mirrored
+    // branch of the thigh rotation (order: rb, rf, lb, lf).
+    property var legThighMirror: [false, true, true, false]
     property var legClaw: [25, 25, 25, 25]
     property real gimbalYaw: 0
     property real gimbalPitch: -5
@@ -277,7 +282,7 @@ View3D {
                             position: Qt.vector3d(80, -10, 0)
                             // Servo.lua reverses the thigh servos (max<0): physical
                             // 180 deg is vertical/standing; smaller angles lift it.
-                            eulerRotation.z: 10 + (180 - view.legThigh[index])
+                            eulerRotation.z: 10 + (view.legThighMirror[index] ? view.legThigh[index] : (180 - view.legThigh[index]))
 
                             Model {
                                 source: "#Cylinder"

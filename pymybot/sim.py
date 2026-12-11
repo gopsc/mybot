@@ -25,10 +25,12 @@ SPIDER_CHANNELS = {
 }
 
 # Standing pose for the demo rig: 4 legs x (hip, thigh, claw) + gimbal.
-# Servo.lua drives the thigh servos with max<0 (reversed): physical 180 deg is the
-# vertical/standing limb (the action value s*.A = 0); decreasing the physical angle
-# lifts the limb. The claw does not change the limb geometry.
-SPIDER_NEUTRAL = [90.0, 180.0, 25.0] * 4 + [90.0, 90.0]
+# rb/lf thigh servos are reversed (max<0): physical 180 deg is the vertical limb.
+# lb/rf are forward-mounted, so their vertical/standing physical angle is 0 deg.
+# THIGH_MIRROR marks the forward-mounted legs so the body physics and the 3D
+# scene both flip those two and every leg shares one "lift" convention.
+THIGH_MIRROR = (False, True, False, True)  # rb, lb, lf, rf
+SPIDER_NEUTRAL = [90.0, 180.0, 25.0, 90.0, 0.0, 25.0, 90.0, 180.0, 25.0, 90.0, 0.0, 25.0, 90.0, 90.0]
 
 # Quadruped geometry in metres, matching demo modules and robot_scene.qml.
 # Order matches SPIDER_CHANNELS: right-back, left-back, left-front, right-front.
@@ -100,12 +102,15 @@ class SimWorld:
     def _leg_support(self, leg):
         """Height the body can rest at when this leg's joints are at target."""
         hip = self.joints[leg * 3] if leg * 3 < len(self.joints) else 90.0
-        thigh = self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints) else 180.0
+        thigh = (self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints)
+                 else SPIDER_NEUTRAL[leg * 3 + 1])
         # The hip swings the leg fore/aft about a horizontal axis, and the thigh
         # leans the limb outward; both shorten the vertical reach. The claw does
-        # not change it.
+        # not change it. Measure lift so a vertical leg reads 0 for either servo
+        # mount direction.
         theta = math.radians(hip - 90.0)
-        phi = math.radians(SPLAY + (180.0 - thigh))
+        elevation = thigh if THIGH_MIRROR[leg] else (180.0 - thigh)
+        phi = math.radians(SPLAY + elevation)
         neutral = math.radians(SPLAY)
         height = (0.12 - BODY_DROP * (1.0 - math.cos(theta))
                   - LIMB * (math.cos(neutral) - math.cos(phi)))
@@ -200,10 +205,12 @@ class SimWorld:
         """Horizontal foot position in the body frame (metres, +z backwards)."""
         base, hip_x, hip_z = LEG_GEOMETRY[leg]
         hip = self.joints[leg * 3] if leg * 3 < len(self.joints) else 90.0
-        thigh = self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints) else 180.0
+        thigh = (self.joints[leg * 3 + 1] if leg * 3 + 1 < len(self.joints)
+                 else SPIDER_NEUTRAL[leg * 3 + 1])
         beta = math.radians(base)
         theta = math.radians(hip - 90.0)
-        phi = math.radians(SPLAY + (180.0 - thigh))
+        elevation = thigh if THIGH_MIRROR[leg] else (180.0 - thigh)
+        phi = math.radians(SPLAY + elevation)
         reach = HIP_ARM + LIMB * math.sin(phi)
         # The hip swings the whole leg about the chassis X axis, so the foot's x
         # never changes: it travels purely fore/aft.
@@ -388,17 +395,19 @@ def default_spider_rig():
 def spider_joint_args(joints):
     """Map 14 flat joint/servo values to ``set_spider`` arguments.
 
-    Layout matches :data:`SPIDER_CHANNELS`: right-back, left-back, left-front,
-    right-front, each ``(hip, thigh, claw)``, then gimbal ``(yaw, pitch)``.
+    Joint values follow :data:`SPIDER_CHANNELS` (right-back, left-back,
+    left-front, right-front), but the 3D scene places its legs in the order
+    right-back, right-front, left-back, left-front, so the per-leg triples are
+    reordered to match ``robot_scene.qml`` before rendering.
     Returns ``None`` when fewer than 14 values are available.
     """
     values = [float(value) for value in (joints or ())]
     if len(values) < 14:
         return None
     return (
-        [values[0], values[3], values[6], values[9]],
-        [values[1], values[4], values[7], values[10]],
-        [values[2], values[5], values[8], values[11]],
+        [values[0], values[9], values[3], values[6]],
+        [values[1], values[10], values[4], values[7]],
+        [values[2], values[11], values[5], values[8]],
         values[12],
         values[13],
     )
