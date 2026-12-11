@@ -1083,6 +1083,7 @@ def dnfs_command(args):
         except SourceError as exc:
             raise UsageError(str(exc)) from None
         robots = [{"name": robot.name, "root": robot.root, "structure": robot.structure,
+                   "world": robot.world, "prompts": robot.prompts,
                    "modules": list(robot.modules),
                    "scripts": [{"group": item.group, "subdir": item.subdir} for item in robot.scripts]}
                   for robot in config.robots.values()]

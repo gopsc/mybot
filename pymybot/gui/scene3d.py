@@ -27,6 +27,44 @@ def _env_off(name: str) -> bool:
     return os.environ.get(name, "1").strip().lower() in {"0", "false", "no", "off"}
 
 
+# The order a scene's parts are drawn in. A dict has no order, and drawing in a
+# stable one keeps a re-render identical to the last, which is what the scene
+# digest tests compare.
+_PART_ORDER = ("floor", "body", "pot", "pot_rim", "soil", "leaf_a", "leaf_b",
+               "leaf_c", "sensor_pod", "sensor_bme", "sensor_bh1750", "gimbal")
+
+
+def _scene_parts(parts):
+    """Turn the scene's part table into the list the view draws.
+
+    A triple is split into its three numbers here rather than being handed to
+    QML as a list: what crosses into QML is a plain dict of scalars, which
+    every renderer reads without knowing how vectors are wrapped.
+    """
+    if not isinstance(parts, dict):
+        return []
+    # ``floor`` describes the grid the view already draws, so drawing it as
+    # a primitive would only put a slab across the scene.
+    known = [name for name in _PART_ORDER if name in parts and name != "floor"]
+    rest = sorted(name for name in parts
+                  if name not in _PART_ORDER and name != "floor")
+    out = []
+    for name in known + rest:
+        part = parts[name]
+        position = tuple(part.get("position") or (0.0, 0.0, 0.0))
+        scale = tuple(part.get("scale") or (1.0, 1.0, 1.0))
+        px, py, pz = (list(position) + [0.0, 0.0, 0.0])[:3]
+        sx, sy, sz = (list(scale) + [1.0, 1.0, 1.0])[:3]
+        out.append({
+            "id": name,
+            "primitive": part.get("primitive") or "cube",
+            "color": part.get("color") or "",
+            "px": float(px), "py": float(py), "pz": float(pz),
+            "sx": float(sx), "sy": float(sy), "sz": float(sz),
+        })
+    return out
+
+
 def _use_3d() -> bool:
     """Whether to attempt a real QtQuick3D view in this environment."""
     if _env_off("MYBOT_GUI_3D"):
@@ -124,11 +162,22 @@ class RobotScene3D(QWidget):
         """
         scene = (state or {}).get("scene") or {}
         legs = scene.get("legs") or []
-        if not legs:
+        parts = scene.get("parts") or {}
+        if not legs and not parts:
+            # Nothing to describe: the caller falls back to the legacy protocol.
             return False
         values = scene_legs(state)
         ok = self._set("sceneLegs", legs)
         ok = self._set("sceneProps", scene.get("props") or []) and ok
+        ok = self._set("sceneParts", _scene_parts(scene.get("parts"))) and ok
+        if scene.get("cameraDistance") is not None:
+            ok = self._set("cameraDistance",
+                           float(scene["cameraDistance"]) * 1000.0) and ok
+        if scene.get("cameraHeight") is not None:
+            ok = self._set("cameraHeight",
+                           float(scene["cameraHeight"]) * 1000.0) and ok
+        if scene.get("cameraPitch") is not None:
+            ok = self._set("cameraPitch", float(scene["cameraPitch"])) and ok
         ok = self._set("sceneOrder", scene.get("order") or []) and ok
         ok = self._set("legHip", [leg["hip"] for leg in values]) and ok
         ok = self._set("legThigh", [leg["thigh"] for leg in values]) and ok
