@@ -121,6 +121,17 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and includable, so a helper script can stay out of the model's menu without
   changing how scripts reference each other.
 
+## [0.7.0] – 2026-12-11
+
+### Added
+
+- A formalized `.mt` action-DSL compiler that lowers to LLVM IR (in-process JIT and AOT cross-compilation), with a fine-grained front end, static semantic checking, canonical MT-CIR, a standalone C11 edge runtime (JSON and typed HAL receipts) and optional native fast-path helpers.
+- Z3-based formal verification of 36 language-level obligations plus CIR and post-O2 LLVM translation checks, with bilingual specifications and benchmark reports.
+
+### Fixed
+
+- CI: native-compiler tests skip when the optional `llvmlite` extra is absent instead of failing, and the Docker image copies the `formal` package so `pip install .` succeeds.
+
 ## [0.6.1] – 2026-12-08
 
 ### Added
