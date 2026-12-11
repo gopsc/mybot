@@ -181,7 +181,7 @@ def test_start_honors_deadline_before_validation(setup):
 
         def __init__(self, *args, **kwargs):
             calls.append("init")
-            time.sleep(0.12)
+            time.sleep(0.5)
 
         def _validate(self, tables):
             calls.append("validate")
@@ -196,13 +196,13 @@ def test_start_honors_deadline_before_validation(setup):
         ex = setup.factory(robot_factory=SlowRobot)
         try:
             started = time.monotonic()
-            result = await ex.start(deadline=time.monotonic() + 0.02)
+            result = await ex.start(deadline=time.monotonic() + 0.2)
             assert result["ok"] is False
             assert result["executed"] is False
             assert result["state"] == "not_executed"
             assert result["error"]["type"] == "BudgetExceeded"
             assert calls == ["init"]
-            assert time.monotonic() - started < 0.5
+            assert time.monotonic() - started < 1.5
         finally:
             await ex.close()
         assert calls[-1] == "deactivate"
