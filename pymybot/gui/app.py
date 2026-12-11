@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -73,6 +74,19 @@ def _last_line(text, limit=240):
         return ""
     tail = " ".join(lines[-1].split())
     return tail if len(tail) <= limit else tail[:limit - 1] + "…"
+
+
+def _prompt_nodes(value):
+    """Read the prompt node setting into a list of node paths.
+
+    The setting accepts several nodes, one per line or separated by commas, and
+    they compose in the order written: a shared set of layers first, a
+    deployment's own added after it. A single node behaves exactly as before.
+    """
+    if not value:
+        return []
+    items = value if isinstance(value, (list, tuple)) else re.split(r"[\n,]", str(value))
+    return [item.strip() for item in items if str(item).strip()]
 
 
 def _absolute(path, root):
@@ -339,7 +353,9 @@ class App(QMainWindow):
             ("source", "内容源 (filesystem/dnfs)", None),
             ("dnfs_config", "dnfs.toml", None),
             ("dnfs_robot", "dnfs 机器人名", None),
-            ("dnfs_prompts", "dnfs 提示词节点", None),
+            # Prompts are not set here: the robot's own ``prompts`` entry in
+            # dnfs.toml already names them, and a second field could only
+            # disagree with it.
         )
         for name, label, mode in fields:
             row = QHBoxLayout()
@@ -728,8 +744,11 @@ class App(QMainWindow):
         chosen, _ = QFileDialog.getOpenFileName(
             self, "选择机器人结构", self.cfg.workspace or default_workspace(), "SQL (*.sql)")
         if chosen and not self._stopping:
+            changed = chosen != self.cfg.robot
             self.cfg.robot = chosen
             self.refresh_context()
+            if changed:
+                self._preview_world()
 
     def _pick_dnfs_robot(self):
         workspace = self.cfg.workspace or default_workspace()
@@ -747,8 +766,14 @@ class App(QMainWindow):
         start = names.index(current) if current in names else 0
         chosen, accepted = QInputDialog.getItem(self, "选择 dnfs 机器人", "机器人名", names, start, False)
         if accepted and chosen and not self._stopping:
+            changed = chosen != (self.cfg.dnfs_robot or "").strip()
             self._set_dnfs_robot(chosen)
             self.refresh_context()
+            if changed:
+                # Show the new robot's world at once. Restarting serve would take
+                # seconds and would still only rebuild the profile, because the
+                # world is built from the session's own structure.
+                self._preview_world()
 
     def _load_role_list(self):
         current = self.cfg.role
@@ -849,6 +874,54 @@ class App(QMainWindow):
         if entry is not None and entry.text().strip() != self.cfg.dnfs_robot:
             entry.setText(self.cfg.dnfs_robot)
 
+    def _preview_world(self):
+        """Show the selected robot in the 3D view right away.
+
+        Building the world is a local operation, so the viewer switches in
+        milliseconds instead of waiting for an agent turn. A failure is only
+        reported in the log: the robot itself will say what is wrong when it is
+        actually loaded.
+        """
+        client = self.serve
+        self._log(f"[gui] 预览请求：serve={'有' if client else '无'} "
+                  f"stopping={self._stopping} source={self.cfg.source} "
+                  f"robot={self.cfg.dnfs_robot!r}\n")
+        if client is None or self._stopping:
+            return
+        workspace = self.cfg.workspace or default_workspace()
+        params = {
+            "robot": self._robot_path(),
+            "source": self.cfg.source,
+            "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
+            "dnfsRobot": self.cfg.dnfs_robot,
+            # Show what is already on disk. Confirming the copy against dnfs
+            # costs seconds, and the load that matters will refresh it anyway.
+            "cachedOnly": True,
+        }
+
+        def run():
+            try:
+                return client.request("sim.preview", params)
+            except RpcError as exc:
+                return {"ok": False, "reason": str(exc)}
+
+        def done(value, error):
+            if error is not None:
+                self._log(f"[gui] 世界预览失败：{error}\n")
+                # Waiting forever is worse than showing the profile: reveal it
+                # and let the log carry the reason.
+                self.scene3d.allow_show(True)
+                return
+            info = value or {}
+            self._log(f"[gui] 世界预览：ok={info.get('ok')} legs={info.get('legs')} "
+                      f"parts={info.get('parts')} world={info.get('world') or '-'}"
+                      f"{' 原因=' + str(info.get('reason')) if info.get('reason') else ''}\n")
+            # The robot's own world is in place (or there is no better one to
+            # wait for), so let the view appear.
+            self.scene3d.allow_show(True)
+
+        self._background(run, done)
+
     def _load_dnfs_robot_list(self):
         workspace = self.cfg.workspace or default_workspace()
         self._set_workspace_label(str(Path(workspace).absolute()))
@@ -876,12 +949,19 @@ class App(QMainWindow):
             self.hardware_note.setText(f"dnfs.toml 读取失败：{error}")
 
     def on_robot_changed(self):
+        previous = self.cfg.dnfs_robot if self._is_dnfs() else self.cfg.robot
         if self._is_dnfs():
             self._set_dnfs_robot(self.robot_box.currentData() or "")
         else:
             self.cfg.robot = self.robot_box.currentData() or ""
         self.sync_editor()
         self._hardware_timer.start(140)
+        if (self.cfg.dnfs_robot if self._is_dnfs() else self.cfg.robot) != previous:
+            # Picking from the toolbar is the usual way a robot is changed, so
+            # this is where the viewer has to follow. Without it the world only
+            # changed once a conversation activated a session, which is what
+            # made the switch feel like it needed a chat turn.
+            self._preview_world()
 
     def _is_dnfs(self):
         return str(getattr(self.cfg, "source", "filesystem")).strip().lower() == "dnfs"
@@ -1012,6 +1092,10 @@ class App(QMainWindow):
         self.serve = client
         self.agent_available = bool(info.get("agent"))
         self._subscribe_sim(client)
+        # Show the selected robot straight away. Without this the view shows the
+        # built-in profile until something else builds a world, and a robot that
+        # was picked before launching only appeared after a conversation.
+        self._preview_world()
         self.mcp_available = bool(info.get("mcp"))
         self.serve_state = f"就绪（协议 {info.get('protocol')}）"
         self._log(f"[gui] serve 就绪：{json.dumps(info, ensure_ascii=False)}\n")
@@ -1191,27 +1275,28 @@ class App(QMainWindow):
 
     def _prompt_library(self):
         """Pick the same prompt source the agent will use: dnfs when configured,
-        otherwise the local library. The dnfs node comes from ``dnfs_prompts`` or,
-        like serve, from the selected robot's ``prompts`` entry in dnfs.toml."""
-        node = (self.cfg.dnfs_prompts or "").strip()
+        otherwise the local library. The nodes come from the selected robot's
+        ``prompts`` entry in dnfs.toml, which may name several to compose."""
+        nodes = []
         workspace = self.cfg.workspace or default_workspace()
         config_path = _absolute(self.cfg.dnfs_config, workspace)
-        if not node and self._is_dnfs():
+        if self._is_dnfs():
             try:
                 from ..source import load_dnfs_config
                 config = load_dnfs_config(config_path) if config_path else None
                 robot = (self.cfg.dnfs_robot or self.cfg.robot or "").strip()
                 spec = config.robots.get(robot) if config is not None else None
                 if spec is not None and spec.prompts:
-                    node = spec.prompts
+                    nodes = _prompt_nodes(spec.prompts)
             except Exception:
-                node = None
-        if node:
+                nodes = []
+        if nodes:
             from types import SimpleNamespace
             from ..prompt_dnfs import DnfsPromptLibrary
             return DnfsPromptLibrary(
-                node, config=SimpleNamespace(dnfs_config=config_path or None,
-                                             timeout=self.cfg.timeout)), node
+                nodes, config=SimpleNamespace(dnfs_config=config_path or None,
+                                              timeout=self.cfg.timeout),
+                root=spec.root if spec is not None else None), nodes
         from ..prompts import PromptLibrary
         return PromptLibrary(home=role_path(self.cfg.role) / "prompts" if self.cfg.role else None), None
 
@@ -1272,7 +1357,6 @@ class App(QMainWindow):
             "robot": self._robot_path(), "scriptsDir": self._scripts_root(),
             "source": self.cfg.source, "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
             "dnfsRobot": self.cfg.dnfs_robot, "enableDnfs": self.cfg.enable_dnfs,
-            "dnfsPrompts": self.cfg.dnfs_prompts,
             "cameraSrcDir": _absolute(self.cfg.camera_src_dir, workspace),
             "skillsDir": "" if self.cfg.role else self._skills_root(),
             "mcpConfig": "" if self.cfg.role else self._mcp_root(),
@@ -1840,6 +1924,7 @@ class SettingsDialog(QDialog):
         self.resize(760, 760)
         self.values = None
         self.entries = {}
+        self._cfg = cfg
         self._workspace = workspace
         layout = QVBoxLayout(self)
         self.tabs = tabs = QTabWidget()
@@ -1964,7 +2049,10 @@ class SettingsDialog(QDialog):
             operator_path=lambda: _absolute(self.entries["prompt_file"].text(),
                                             self.entries["workspace"].text() or self._workspace),
             dnfs_node=self._prompt_node,
-            dnfs_config=lambda: self.entries["dnfs_config"].text(),
+            # The dnfs manifest is not a field of this dialog: it is the one
+            # named in the settings the dialog was opened with.
+            dnfs_config=lambda: cfg.dnfs_config,
+            dnfs_robot=lambda: cfg.dnfs_robot,
             timeout=cfg.timeout)
         tabs.addTab(self.prompts, "提示词")
         tabs.currentChanged.connect(
@@ -1982,19 +2070,22 @@ class SettingsDialog(QDialog):
         self._update_summary_enabled()
 
     def _prompt_node(self):
-        """dnfs prompt node for the settings panel: explicit field, else the
-        selected robot's ``prompts`` entry in the entered dnfs.toml."""
-        node = self.entries["dnfs_prompts"].text().strip()
-        if node:
-            return node
-        config_path = self.entries["dnfs_config"].text().strip()
-        robot = self.entries["dnfs_robot"].text().strip()
+        """dnfs prompt nodes for the settings panel, from the robot's entry.
+
+        dnfs.toml is the only place prompts are named. Offering a field here as
+        well meant two sources for one fact, and the field silently won.
+        """
+        config_path = (self._cfg.dnfs_config or "").strip()
+        robot = (self._cfg.dnfs_robot or "").strip()
         if not config_path or not robot:
             return ""
         try:
             from ..source import load_dnfs_config
             spec = load_dnfs_config(_absolute(config_path, self._workspace)).robots.get(robot)
-            return spec.prompts if spec is not None and spec.prompts else ""
+            if spec is None or not spec.prompts:
+                return ""
+            nodes = _prompt_nodes(spec.prompts)
+            return "\n".join(nodes)
         except Exception:
             return ""
 

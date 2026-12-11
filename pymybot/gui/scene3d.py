@@ -15,16 +15,102 @@ import math
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QMetaObject, Qt, QUrl
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
-from .jointmap import LEG_COUNT
+from .jointmap import LEG_COUNT, scene_legs
 
 _QML = Path(__file__).parent / "assets" / "robot_scene.qml"
 
 
 def _env_off(name: str) -> bool:
     return os.environ.get(name, "1").strip().lower() in {"0", "false", "no", "off"}
+
+
+# The order a scene's parts are drawn in. A dict has no order, and drawing in a
+# stable one keeps a re-render identical to the last, which is what the scene
+# digest tests compare.
+_PART_ORDER = ("floor", "body", "pot", "pot_rim", "soil", "leaf_a", "leaf_b",
+               "leaf_c", "sensor_pod", "sensor_bme", "sensor_bh1750", "gimbal")
+
+# The parts a legged scene draws with its own nodes, because they have to
+# follow the gimbal and the body tilt. They must not also come through the
+# part table, or the body is drawn twice and the second copy is what looked
+# like a robot that had grown.
+_BODY_PARTS = {"body", "sensor_pod", "gimbal"}
+
+
+def _scene_parts(parts, *, has_legs=False):
+    """Turn the scene's part table into the list the view draws.
+
+    A triple is split into its three numbers here rather than being handed to
+    QML as a list: what crosses into QML is a plain dict of scalars, which
+    every renderer reads without knowing how vectors are wrapped.
+
+    A world with legs draws its body from the view's own nodes, because those
+    follow the gimbal and the body tilt. Drawing the part table as well would
+    put a second body in the same place, so the parts a legged body owns are
+    left out and only the extras -- props, a floor marker -- come through.
+    """
+    if not isinstance(parts, dict):
+        return []
+    skip = {"floor"}  # the view already draws the grid
+    if has_legs:
+        skip |= _BODY_PARTS
+    known = [name for name in _PART_ORDER if name in parts and name not in skip]
+    rest = sorted(name for name in parts
+                  if name not in _PART_ORDER and name not in skip)
+    out = []
+    for name in known + rest:
+        part = parts[name]
+        position = tuple(part.get("position") or (0.0, 0.0, 0.0))
+        scale = tuple(part.get("scale") or (1.0, 1.0, 1.0))
+        px, py, pz = (list(position) + [0.0, 0.0, 0.0])[:3]
+        sx, sy, sz = (list(scale) + [1.0, 1.0, 1.0])[:3]
+        out.append({
+            "id": name,
+            "primitive": part.get("primitive") or "cube",
+            "color": part.get("color") or "",
+            "px": float(px), "py": float(py), "pz": float(pz),
+            "sx": float(sx), "sy": float(sy), "sz": float(sz),
+        })
+    return out
+
+
+def _scene_props(props):
+    """Flatten the prop list for QML, the same way parts are.
+
+    A prop carries a position and either a height (a pillar) or a flat disc (a
+    floor marker), so it becomes a size here rather than in QML: a pillar is a
+    slim cylinder as tall as the world says, a marker is a thin disc.
+    """
+    out = []
+    for prop in props or []:
+        if not isinstance(prop, dict):
+            continue
+        position = tuple(prop.get("position") or (0.0, 0.0, 0.0))
+        px, py, pz = (list(position) + [0.0, 0.0, 0.0])[:3]
+        height = prop.get("height")
+        if height is None:
+            sx = sy = sz = 0.5
+            sy = 0.02
+        else:
+            sx = sz = 0.4
+            sy = float(height)
+        out.append({
+            "id": prop.get("id") or "",
+            "kind": prop.get("kind") or "",
+            "color": prop.get("color") or "",
+            # The snapshot already states props in scene millimetres, unlike a
+            # part, which is in metres; the view scales positions by a thousand,
+            # so hand it metres here and let one conversion rule cover both.
+            "px": float(px) / 1000.0,
+            "py": (float(py) + (float(height or 0.0) / 2.0)) / 1000.0,
+            "pz": float(pz) / 1000.0,
+            "sx": float(sx), "sy": float(sy) / 1000.0, "sz": float(sz),
+        })
+    return out
 
 
 def _use_3d() -> bool:
@@ -41,10 +127,18 @@ class RobotScene3D(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # Match the scene's clear colour, so the moment before a world arrives
+        # is a calm empty panel rather than a white flash.
+        self.setAutoFillBackground(True)
+        palette = self.palette()
+        palette.setColor(self.backgroundRole(), QColor("#0a0e14"))
+        self.setPalette(palette)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.canvas = None
         self.reason = None
+        self._described = False
+        self._allow_show = False
         if _use_3d():
             try:
                 from PySide6.QtQuickWidgets import QQuickWidget
@@ -55,6 +149,12 @@ class RobotScene3D(QWidget):
                     message = "; ".join(err.toString() for err in view.errors()) or "QML load error"
                     raise RuntimeError(message)
                 self.canvas = view
+                # Blank until a world arrives: the QML starts with no legs, no
+                # parts and a default camera, and showing that would draw an
+                # empty grid at the wrong scale before the real world lands.
+                # A widget added to a layout is shown by the next polish pass,
+                # so the flag alone would not hold.
+                view.setVisible(False)
                 layout.addWidget(view, 1)
                 return
             except Exception as exc:  # pragma: no cover - host GPU/Qt dependent
@@ -95,6 +195,33 @@ class RobotScene3D(QWidget):
         out = [float(value) for value in list(values)[:4]]
         return out + [0.0] * (4 - len(out))
 
+    def _reset_view(self):
+        """Put the camera back where the current world says it stands."""
+        root = self.canvas.rootObject() if hasattr(self, "canvas") else None
+        if root is None:
+            return
+        try:
+            QMetaObject.invokeMethod(root, "resetView")
+        except (RuntimeError, AttributeError):
+            pass
+
+    def _push_floor(self, parts):
+        """Give the grid the spacing the world asked for.
+
+        The view draws one floor grid for every world. A planter 14 cm tall and
+        a quadruped two metres long cannot share a spacing, so the world's floor
+        part states it and this passes it on; the defaults are the quadruped's.
+        """
+        floor = parts.get("floor") or {}
+        step = floor.get("grid_step")
+        lines = floor.get("grid_lines")
+        ok = True
+        if step is not None:
+            ok = self._set("gridStep", float(step) * 1000.0) and ok
+        if lines is not None:
+            ok = self._set("gridLines", int(lines)) and ok
+        return ok
+
     def set_spider(self, hip, thigh, claw, yaw=None, pitch=None):
         """Drive 4 legs x (hip, thigh, claw) = 12 DOF plus the gimbal.
 
@@ -117,16 +244,34 @@ class RobotScene3D(QWidget):
         body (which legs, where they mount, their neutral angles) and feeds
         the current angles. Returns False when the snapshot carries no scene,
         which tells the caller to fall back to the legacy four-leg protocol.
-        """
-        from ..sim import scene_legs
 
+        The snapshot dictionary is the whole contract: the view needs nothing
+        from the simulation beyond it, which is what lets a recorded one be
+        replayed or a hand-written one be drawn.
+        """
         scene = (state or {}).get("scene") or {}
         legs = scene.get("legs") or []
-        if not legs:
+        parts = scene.get("parts") or {}
+        if not legs and not parts:
+            # Nothing to describe: the caller falls back to the legacy protocol.
             return False
         values = scene_legs(state)
         ok = self._set("sceneLegs", legs)
-        ok = self._set("sceneProps", scene.get("props") or []) and ok
+        ok = self._set("sceneProps", _scene_props(scene.get("props"))) and ok
+        ok = self._set("sceneParts",
+                           _scene_parts(scene.get("parts"), has_legs=bool(legs))) and ok
+        if scene.get("cameraDistance") is not None:
+            ok = self._set("cameraDistance",
+                           float(scene["cameraDistance"]) * 1000.0) and ok
+        if scene.get("cameraHeight") is not None:
+            ok = self._set("cameraHeight",
+                           float(scene["cameraHeight"]) * 1000.0) and ok
+        if scene.get("cameraPitch") is not None:
+            ok = self._set("cameraPitch", float(scene["cameraPitch"])) and ok
+        ok = self._push_floor(scene.get("parts") or {}) and ok
+        # Re-frame after a swap: the orbit controller keeps the angle the user
+        # last dragged to, which belongs to the previous world's scale.
+        self._reset_view()
         ok = self._set("sceneOrder", scene.get("order") or []) and ok
         ok = self._set("legHip", [leg["hip"] for leg in values]) and ok
         ok = self._set("legThigh", [leg["thigh"] for leg in values]) and ok
@@ -136,7 +281,39 @@ class RobotScene3D(QWidget):
         ok = self._set("legZ", [leg["z"] for leg in values]) and ok
         ok = self._set("legYaw", [leg["yaw"] for leg in values]) and ok
         ok = self._set("legAngles", [leg["hip"] for leg in values]) and ok
+        # A world is fully described, so the view may show it -- but only once
+        # the window says which world it is waiting for. The built-in profile
+        # is described too, and drawing it first would be the flash this whole
+        # exercise is about.
+        if self._allow_show:
+            self._reveal()
         return ok
+
+    def allow_show(self, allowed):
+        """Say whether the view may appear before its world has been chosen.
+
+        The window hides the view until the robot's own world has been loaded,
+        then calls this to let it appear. Nothing is drawn in between, so a
+        slow source shows an empty panel instead of the wrong device.
+        """
+        self._allow_show = bool(allowed)
+        if self._allow_show and self._described:
+            self._reveal()
+
+    def _reveal(self):
+        """Show the canvas once a world has actually been described."""
+        self._described = True
+        if not self._allow_show:
+            return
+        if self.canvas is not None and not self.canvas.isVisible():
+            self.canvas.setVisible(True)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # The layout shows the canvas again on the first polish; keep it hidden
+        # until the view is both described and allowed to appear.
+        if self.canvas is not None and not (self._described and self._allow_show):
+            self.canvas.setVisible(False)
 
     def set_pose(self, roll=0.0, pitch=0.0, height=None, x=None, z=None, yaw=None):
         """Tilt/lift/travel/heading of the body from the physics pose (radians, metres)."""

@@ -24,7 +24,12 @@ SPEC_VERSION = 1
 
 # Component types the simulator implements. The behaviour lives in
 # ``pymybot.sim``; this list is the vocabulary a spec may use.
-COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685")
+COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750")
+
+# Structure tables that name a sensor a world can simulate, and the component
+# each one maps to. Reading them is what keeps a simulation faithful to the
+# hardware: change a bus or an address in the structure and the world follows.
+_STRUCTURE_SENSORS = (("BME280", "bme280"), ("BH1750", "bh1750"))
 
 # Scene prop kinds a spec may declare.
 PROP_KINDS = ("camera_pillar", "floor_marker")
@@ -266,6 +271,12 @@ class ViewSpec:
 
     order: tuple[str, ...] = ()
     clear_color: str = "slate_950"
+    # Where the camera stands, in metres from the body and metres above the
+    # floor. A robot two metres long and a planter on a desk need different
+    # framing, so the world states it instead of every viewer guessing.
+    camera_distance: float = 1.1
+    camera_height: float = 0.15
+    camera_pitch: float = -24.0
     parts: dict = field(default_factory=dict)
 
 
@@ -299,14 +310,25 @@ _PHYSICS_KEYS = ("model", "gravity", "friction", "substep_hz", "max_rate",
                  "stand_height", "ground_height", "support_groups")
 _JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "offset")
 _LEG_KEYS = ("id", "yaw", "hip_x", "hip_z", "joints")
-_DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base")
+_DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base",
+                "temperature", "humidity", "pressure", "lux")
 _BINDING_KEYS = ("device", "channel", "joint")
 _PROP_KEYS = ("id", "kind", "position", "height", "color")
 _CAMERA_KEYS = ("id", "yaw_joint", "pitch_joint", "width", "height",
                 "eye_height", "focal_scale", "near", "grid_extent",
                 "yaw_neutral", "pitch_neutral", "pitch_scale", "pitch_offset",
                 "pitch_limit")
-_VIEW_KEYS = ("order", "clear_color", "body", "sensor_pod", "gimbal", "floor")
+# A view names the pieces to draw. The robot's pieces and a planter's pieces are
+# not the same list, so this is the union of what the scenes in the tree use;
+# the renderer draws any name it is given, since a part is geometry and the
+# name only orders them.
+# Names that describe the camera rather than a piece to draw.
+_VIEW_SCALARS = ("order", "clear_color", "camera_distance", "camera_height",
+                 "camera_pitch")
+_VIEW_PART_NAMES = ("body", "sensor_pod", "gimbal", "floor", "pot", "pot_rim",
+                    "soil", "leaf_a", "leaf_b", "leaf_c", "sensor_bme",
+                    "sensor_bh1750")
+_VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES
 _VIEW_PART_KEYS = ("primitive", "position", "scale", "color")
 _VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step")
 
@@ -344,9 +366,10 @@ def _parse_physics(raw, where):
 
 
 def _parse_joints(raw, limits, where):
+    # An empty list is allowed: a spec may describe only the space, leaving the
+    # joints, bindings and controllers to the structure it is built with. The
+    # rig refuses to build from a spec that ends up with no body at all.
     entries = _require_list(raw, where)
-    if not entries:
-        raise WorldSpecError(f"{where} must declare at least one joint")
     if len(entries) > limits.get("max_joints", 16):
         raise WorldSpecError(f"{where} declares {len(entries)} joints, over the limit")
     joints = []
@@ -464,6 +487,23 @@ def _parse_devices(raw, where):
                 except ValueError:
                     raise WorldSpecError(f"{where}[{position}].base must be a hex string") from None
             params["base"] = _integer(base, f"{where}[{position}].base", minimum=0, maximum=0x7F)
+        elif device_type == "bme280":
+            # The climate the sensor reports. Fixed values, because a reading
+            # that changes every call cannot be asserted on and makes a control
+            # loop impossible to reason about.
+            params["temperature"] = _number(
+                item.get("temperature", 22.5), f"{where}[{position}].temperature",
+                minimum=-40.0, maximum=85.0)
+            params["humidity"] = _number(
+                item.get("humidity", 58.0), f"{where}[{position}].humidity",
+                minimum=0.0, maximum=100.0)
+            params["pressure"] = _number(
+                item.get("pressure", 1013.25), f"{where}[{position}].pressure",
+                minimum=300.0, maximum=1100.0)
+        elif device_type == "bh1750":
+            params["lux"] = _number(
+                item.get("lux", 450.0), f"{where}[{position}].lux",
+                minimum=0.0, maximum=54612.0)
         devices.append(DeviceSpec(id=device_id, type=device_type, bus=bus, path=path,
                                    address=address, params=params))
     return tuple(devices)
@@ -569,8 +609,14 @@ def _parse_view(raw, legs, where):
         if leg_id not in known:
             raise WorldSpecError(f"{where}.order[{position}] references unknown leg {leg_id!r}")
     clear_color = _enum(table.get("clear_color", "slate_950"), COLOR_NAMES, f"{where}.clear_color")
+    camera_distance = _number(table.get("camera_distance", 1.1),
+                              f"{where}.camera_distance", minimum=0.05, maximum=100.0)
+    camera_height = _number(table.get("camera_height", 0.15),
+                            f"{where}.camera_height", minimum=-1.0, maximum=100.0)
+    camera_pitch = _number(table.get("camera_pitch", -24.0),
+                           f"{where}.camera_pitch", minimum=-90.0, maximum=90.0)
     parts = {}
-    for key in ("body", "sensor_pod", "gimbal", "floor"):
+    for key in _VIEW_PART_NAMES:
         if key not in table:
             continue
         part = _require_table(table[key], f"{where}.{key}")
@@ -592,7 +638,9 @@ def _parse_view(raw, legs, where):
             if integral in part:
                 entry[integral] = _integer(part[integral], f"{where}.{key}.{integral}", minimum=0)
         parts[key] = entry
-    return ViewSpec(order=tuple(items), clear_color=clear_color, parts=parts)
+    return ViewSpec(order=tuple(items), clear_color=clear_color,
+                    camera_distance=camera_distance, camera_height=camera_height,
+                    camera_pitch=camera_pitch, parts=parts)
 
 
 def parse_world_spec(text):
@@ -698,6 +746,10 @@ class StructureTopology:
     controllers: tuple = ()    # (name, bus_name, address)
     buses: tuple = ()          # (name, path)
     cameras: tuple = ()        # (name, path, width, height)
+    # (name, kind, bus_name, address) for sensors the world can simulate --
+    # a BME280 or a BH1750. The structure says which exist and where they sit;
+    # the world only supplies what they read.
+    sensors: tuple = ()
 
     @property
     def servo_names(self):
@@ -735,8 +787,13 @@ def parse_structure_topology(text):
                     row.get("channel", "")) for row in rows("Servo"))
     cameras = tuple((row.get("name", ""), row.get("path", ""), row.get("width", ""),
                      row.get("height", "")) for row in rows("Camera"))
+    sensors = []
+    for table_name, kind in _STRUCTURE_SENSORS:
+        for row in rows(table_name):
+            sensors.append((row.get("name", ""), kind,
+                            row.get("I2C", "").lstrip("$"), row.get("address", "")))
     return StructureTopology(servos=servos, controllers=controllers, buses=buses,
-                              cameras=cameras)
+                              cameras=cameras, sensors=tuple(sensors))
 
 
 def _structure_address(raw, where):
@@ -840,10 +897,34 @@ def apply_structure(spec, structure_text, *, bus_map=None):
         devices.append(DeviceSpec(id=name, type="pca9685", bus="i2c", path=path,
                                    address=number, params=params))
 
+    # Sensors the structure declares. It says which exist and at what address;
+    # the world says how to reach them in simulation. When the spec carries a
+    # sensor of the same kind, its bus and its readings are the defaults, so a
+    # structure that names bme0 at 0x76 still lands on the sim:// bus the world
+    # opened rather than trying to open /dev/i2c-0.
+    for name, kind, bus_name, address in topology.sensors:
+        declared = spec_devices.get(name)
+        if declared is not None:
+            continue  # the spec already names it; keep the spec's copy
+        same_kind = next((d for d in spec.devices if d.type == kind), None)
+        path = None
+        if bus_name:
+            raw = topology.bus_path(bus_name)
+            if raw is not None:
+                path = mapping.get(bus_name, raw)
+        if path is None or not (path.startswith("sim://") or _SIM_PATH_PATTERN.match(path)):
+            path = same_kind.path if same_kind is not None else "sim://planter"
+        number = _structure_address(address, f"structure sensor {name} address")
+        params = dict(same_kind.params) if same_kind is not None else {}
+        devices.append(DeviceSpec(id=name, type=kind, bus="i2c", path=path,
+                                   address=number, params=params))
+
     # Devices the structure does not declare -- a pose sensor, a generic servo
     # bank -- stay in the spec and keep their own bus.
+    structure_names = {entry.id for entry in devices}
     for device in spec.devices:
-        if device.id not in {entry.id for entry in devices}:
+        if device.id not in structure_names and device.type not in {
+                kind for _name, kind, _bus, _addr in topology.sensors}:
             devices.append(device)
 
     if spec_bindings:

@@ -59,3 +59,37 @@ def leg_angles(values, order, *, minimum=0.0, maximum=1023.0, span=180.0, invert
         degree = servo_degrees(raw, minimum=minimum, maximum=maximum, span=span, invert=invert)
         angles.append(max(-cap, min(cap, degree)))
     return angles
+
+
+def scene_legs(state):
+    """Per-leg joint values in the scene's own leg order.
+
+    The scene places legs by id, so this returns one entry per leg with its
+    hip, thigh and claw angle -- no positional reordering, no assumption that
+    there are four legs.
+
+    It reads the snapshot dictionary and nothing else: no world, no physics, no
+    driver arithmetic. A joint's angle is drawn as reported, which is why the
+    angles here must already be physical -- undoing a mount here would cancel
+    out what the servo did and send the leg the wrong way.
+    """
+    scene = (state or {}).get("scene") or {}
+    legs = scene.get("legs") or []
+    objects = {item.get("id"): item for item in (state or {}).get("objects") or []
+               if item.get("type") == "leg"}
+    out = []
+    for leg in legs:
+        joints = (objects.get(leg.get("id")) or {}).get("joints") or {}
+        out.append({
+            "id": leg.get("id"),
+            "x": leg.get("x"), "z": leg.get("z"), "yaw": leg.get("yaw"),
+            "hip": joints.get("hip", leg.get("hipNeutral", 0.0)),
+            "thigh": joints.get("thigh", leg.get("thighNeutral", 0.0)),
+            "claw": joints.get("claw", leg.get("clawNeutral", 0.0)),
+            "hipNeutral": leg.get("hipNeutral", 90.0),
+            "thighNeutral": leg.get("thighNeutral", 180.0),
+            "clawNeutral": leg.get("clawNeutral", 25.0),
+            "thighMirror": bool(leg.get("thighMirror", False)),
+            "thighOffset": leg.get("thighOffset", 0.0),
+        })
+    return out

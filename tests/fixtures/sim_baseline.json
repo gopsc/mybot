@@ -34,6 +34,9 @@
       "z": 0.0
     },
     "scene": {
+      "cameraDistance": 1.1,
+      "cameraHeight": 0.15,
+      "cameraPitch": -24.0,
       "clearColor": "slate_950",
       "legs": [],
       "order": [],
@@ -83,6 +86,9 @@
       "z": 0.0
     },
     "scene": {
+      "cameraDistance": 1.1,
+      "cameraHeight": 0.15,
+      "cameraPitch": -24.0,
       "clearColor": "slate_950",
       "legs": [],
       "order": [],
@@ -306,6 +312,9 @@
       "z": -0.0004
     },
     "scene": {
+      "cameraDistance": 1.1,
+      "cameraHeight": 0.15,
+      "cameraPitch": -24.0,
       "clearColor": "slate_950",
       "legs": [
         {
@@ -727,6 +736,9 @@
       "z": 0.0
     },
     "scene": {
+      "cameraDistance": 1.1,
+      "cameraHeight": 0.15,
+      "cameraPitch": -24.0,
       "clearColor": "slate_950",
       "legs": [
         {

@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import traceback
 import time
 
 from . import __version__
@@ -77,6 +78,28 @@ class Params:
         except SecurityError as exc:
             raise RpcError(INVALID_PARAMS, f"'{key}': {exc}") from None
 
+    def text_or_strings(self, key, default=None, cap=MAX_BODY):
+        """A value that may arrive as one string or as a list of them.
+
+        ``prompts`` takes either: one dnfs node, or several to compose in order.
+        Keeping both shapes on the wire means an older client that sends a
+        single path still works.
+        """
+        value = self._get(key, (str, list), default, False)
+        if value is None:
+            return default
+        if isinstance(value, str):
+            try:
+                return checked_text(value, cap)
+            except SecurityError as exc:
+                raise RpcError(INVALID_PARAMS, f"'{key}': {exc}") from None
+        if len(value) > 32 or not all(isinstance(item, str) for item in value):
+            raise RpcError(INVALID_PARAMS, f"'{key}' must be a list of at most 32 strings")
+        try:
+            return [checked_text(item, cap) for item in value]
+        except SecurityError as exc:
+            raise RpcError(INVALID_PARAMS, f"'{key}': {exc}") from None
+
     def flag(self, key, default=False):
         return self._get(key, (bool,), default, False)
 
@@ -122,19 +145,22 @@ def agent_available():
 def _resolve_dnfs(params, robot, module_paths):
     """Materialise a dnfs robot for an RPC request.
 
-    Returns (structure, mods, scripts, prompts, world).
+    Returns (structure, mods, scripts, prompts, world, root). The root is
+    the robot's own dnfs node, which its prompt paths are relative to.
     """
     from .source import DnfsSource, SourceError, load_dnfs_config
     robot_name = params.text("dnfsRobot") or robot
     try:
         config = load_dnfs_config(params.text("dnfsConfig") or None)
-        layout = DnfsSource(config, refresh=params.flag("refresh")).prepare(robot_name)
+        layout = DnfsSource(config, refresh=params.flag("refresh"),
+                            cached_only=params.flag("cachedOnly")).prepare(robot_name)
     except SourceError as exc:
         raise RpcError(INVALID_PARAMS, f"dnfs source: {exc}") from None
     spec = config.robots.get(robot_name)
     prompts = spec.prompts if spec is not None else None
     return (str(layout.structure), [str(path) for path in layout.module_paths],
-            str(layout.scripts_dir), prompts, str(layout.world) if layout.world else None)
+            str(layout.scripts_dir), prompts, str(layout.world) if layout.world else None,
+            spec.root if spec is not None else None)
 
 
 def _world_rig(world_path, structure_text):
@@ -193,10 +219,15 @@ class Server:
         """One sim world shared by the robot, the agent and GUI subscribers.
 
         ``structure`` is the robot's SQL, and it is the authority for each
-        servo's calibrated offset and its wiring direction. Passing it on the
-        first call keeps the shared world faithful to the hardware; a later
-        call cannot change a world that already exists, which is why the first
-        caller to bring a structure wins.
+        servo's calibrated offset, its wiring direction and which devices exist.
+        Passing it on the first call keeps the shared world faithful to the
+        hardware; a later call cannot change a world that already exists, which
+        is why the first caller to bring a structure wins.
+
+        With no structure the profile is the only thing that can describe a
+        body, so the spider profile stands in: a viewer that subscribes before a
+        session is activated still gets something to look at, and activating a
+        session replaces it with the world the session actually brought.
         """
         with self._sim_lock:
             if self.sim is None:
@@ -379,7 +410,7 @@ class Server:
         scripts_dir = params.text("scriptsDir")
         world_path = params.text("world")
         if (params.text("source") or "filesystem") == "dnfs":
-            robot_path, module_paths, scripts_dir, _prompts, dnfs_world = _resolve_dnfs(
+            robot_path, module_paths, scripts_dir, _prompts, dnfs_world, _root = _resolve_dnfs(
                 params, robot_path, module_paths)
             world_path = world_path or dnfs_world
         self.require_owner("session")
@@ -617,6 +648,46 @@ class Server:
                 var.budget = old
 
     # -- sim ---------------------------------------------------------------
+    async def m_sim_preview(self, ident, params, cancel):
+        """Load a robot's world for the viewer, without activating a session.
+
+        Picking a robot in the GUI should change what is on screen at once. The
+        only other path that builds a world is ``agent.ask``, which means a
+        model call and a tool loop before anything moves -- far too slow for a
+        drop-down. This builds the world directly and hands it to the viewer;
+        activating a session later replaces it as usual.
+        """
+        robot = params.text("robot")
+        source = params.text("source") or "filesystem"
+        module_paths = params.strings("modulePaths") or None
+        world_path = params.text("world")
+        if source == "dnfs":
+            robot, module_paths, _scripts, _prompts, dnfs_world, _root = _resolve_dnfs(
+                params, robot, module_paths)
+            world_path = world_path or dnfs_world
+        if not robot and not world_path:
+            return {"ok": False, "reason": "no robot or world named"}
+        structure = None
+        if robot:
+            try:
+                structure = await asyncio.to_thread(read_file, robot)
+            except OSError as exc:
+                if not world_path:
+                    raise RpcError(INVALID_PARAMS, f"cannot read robot {robot}: {exc}") from None
+        sim = None
+        if world_path:
+            sim = await asyncio.to_thread(_world_rig, world_path, structure)
+        if sim is None:
+            # No world of its own: the profile plus the structure is all there is.
+            sim = await asyncio.to_thread(self.sim_rig, structure)
+        else:
+            with self._sim_lock:
+                self.sim = sim
+        scene = sim.snapshot().get("scene") or {}
+        return {"ok": True, "legs": len(scene.get("legs") or []),
+                "parts": len(scene.get("parts") or {}),
+                "world": world_path or ""}
+
     async def m_sim_subscribe(self, ident, params, cancel):
         """Start (or keep) a throttled ``sim.state`` stream for GUI clients."""
         interval = params.integer("intervalMs", 16, 1000, default=66)
@@ -635,6 +706,13 @@ class Server:
         last = None
         try:
             while True:
+                # The rig can be replaced mid-stream: activating a session brings
+                # its own world, and that world is what the viewer must see. Read
+                # it every tick, and treat a swap as a change so the new scene is
+                # pushed at once instead of after the first differing pose.
+                current = self.sim or rig
+                if current is not rig:
+                    rig, last = current, None
                 rig.world.step(dt)
                 state = rig.snapshot()
                 # ``t`` advances every tick; only push when the pose changes so
@@ -725,12 +803,12 @@ class Server:
             "enableShell": params.flag("enableShell"), "allowShell": params.flag("allowShell"),
             "allowFileWrites": params.flag("allowFileWrites"),
             "enableDnfs": params.flag("enableDnfs"), "dnfsConfig": params.text("dnfsConfig", cap=4096),
-            "dnfsPrompts": params.text("dnfsPrompts", cap=4096),
+            "dnfsPrompts": params.text_or_strings("dnfsPrompts", cap=4096),
             "world": params.text("world", cap=4096),
             "debugToolErrors": params.flag("debugToolErrors"),
         }
         if is_dnfs:
-            structure, mods, scripts_dir, prompts, world = _resolve_dnfs(
+            structure, mods, scripts_dir, prompts, world, root = _resolve_dnfs(
                 params, key["robot"], key["modulePaths"])
             key["robot"] = structure
             key["modulePaths"] = mods
@@ -739,6 +817,8 @@ class Server:
                 key["dnfsPrompts"] = prompts
             if world and not key.get("world"):
                 key["world"] = world
+            # A prompt path is relative to the robot root, so the agent needs it.
+            key["dnfsRoot"] = root
         self.require_owner("agent")
         if self.agent_lock.locked():
             raise RpcError(BUSY, "Another agent turn is running")
@@ -768,6 +848,10 @@ class Server:
                     events = session.events[mark:]
                     endpoint = request_endpoint(self.agent["client"])
                     if not isinstance(exc, (AgentError, AgentInterrupted, asyncio.CancelledError)):
+                        # Keep the traceback in the session log. The message shown
+                        # to the operator names the failure, and for anything but a
+                        # model error that name is all it can safely carry.
+                        self._log_exception(exc)
                         exc = AgentError(f"Agent failed ({describe_failure(exc, endpoint)}); check configuration or tool receipts. "
                                          "Already dispatched actions are not rolled back or automatically retried")
                     exc.tool_events = events
@@ -779,6 +863,23 @@ class Server:
             finally:
                 if self.agent is None:
                     self.owner = None
+
+    def _log_exception(self, exc):
+        """Write a failure and its traceback to the session log, if there is one.
+
+        A trailing ``check configuration`` line names the exception and nothing
+        else, which is not enough to fix a bug in this program. The traceback
+        goes to the log written next to the session instead of to the operator.
+        """
+        log = getattr((self.agent or {}).get("session"), "session_log", None)
+        writer = getattr(log, "log", None)
+        if writer is None:
+            return
+        try:
+            writer(f"[agent] {type(exc).__name__}: {exc}\n"
+                   + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+        except Exception:
+            pass
 
     async def open_agent(self, key):
         from .agent import AgentConfig, AgentConfigurationError, AgentSession, create_model
@@ -830,6 +931,7 @@ class Server:
                              enable_dnfs=key.get("enableDnfs", False),
                              dnfs_config=key.get("dnfsConfig") or None,
                              dnfs_prompts=key.get("dnfsPrompts") or None,
+                             dnfs_root=key.get("dnfsRoot"),
                              debug_tool_errors=key.get("debugToolErrors", False))
         from .mcp_client import load_servers
         try:

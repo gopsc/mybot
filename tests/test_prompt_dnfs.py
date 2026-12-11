@@ -117,3 +117,62 @@ def test_duplicate_title_backtracks_to_qing_branch():
     lib = DnfsPromptLibrary("mybot -> qing -> spider_prompts", client=_TreeStub())
     assert lib.node_id == 4
     assert [layer["id"] for layer in lib.layers] == ["10"]
+
+class _NodesStub:
+    """Two nodes under one root, each holding the layers it is given."""
+
+    def __init__(self, nodes):
+        self.token = "tok"
+        self.by_pid = {0: [(1, "shared"), (2, "own")]}
+        self.content = {}
+        self._next = 10
+        for pid, layers in ((1, nodes[0]), (2, nodes[1])):
+            self.by_pid[pid] = []
+            for title, text in layers:
+                self.by_pid[pid].append((self._next, title))
+                self.content[self._next] = text
+                self._next += 1
+
+    def iter_children(self, pid=0):
+        return [{"id": i, "pid": pid, "title": t, "child_count": len(self.by_pid.get(i, []))}
+                for (i, t) in self.by_pid.get(pid, [])]
+
+    def get_note_content(self, node_id):
+        return self.content[node_id]
+
+    def update_note(self, *args):
+        return {"success": True}
+
+
+def test_a_node_numbered_outside_the_order_composes_every_layer():
+    """A dnfs node owns its numbering, so 001..006 is a valid set of layers.
+
+    The order names the slots a bundled manifest uses; a node written against
+    its own numbering used to contribute nothing because none of its numbers
+    happened to be a slot name.
+    """
+    stub = _NodesStub([[("001-identity.md", "first")], [("002-attention.md", "second")]])
+    lib = DnfsPromptLibrary(["shared", "own"], client=stub)
+    # The second node's copy is namespaced, as for any shared layer.
+    assert [layer["id"] for layer in lib.layers] == ["1", "1:2"]
+    out = lib.compose()
+    assert out.sections == ["1", "2"]
+    assert out.text.index("first") < out.text.index("second")
+
+
+def test_a_number_between_named_slots_lands_between_them():
+    """A number the order does not name sits by value among the ones it does,
+    so 11..13 follow 10 rather than trailing every named slot."""
+    stub = _NodesStub([[("10-core.md", "core"), ("11-extra.md", "extra"),
+                        ("97-style.md", "style")], [("12-more.md", "more")]])
+    lib = DnfsPromptLibrary(["shared", "own"], client=stub)
+    assert lib.compose().sections == ["10", "11", "12", "97"]
+
+
+def test_two_nodes_holding_the_same_layer_both_contribute():
+    stub = _NodesStub([[("10-identity.md", "shared text")], [("10-identity.md", "own text")]])
+    lib = DnfsPromptLibrary(["shared", "own"], client=stub)
+    # The second node's copy is namespaced, so neither is rejected as duplicate.
+    assert [layer["id"] for layer in lib.layers] == ["10", "1:10"]
+    text = lib.compose().text
+    assert text.index("shared text") < text.index("own text")

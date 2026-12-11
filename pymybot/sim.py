@@ -608,7 +608,10 @@ class SimWorld:
                   "color": prop.color}
                  for prop in self.props]
         return {"legs": legs, "props": props, "order": list(view.order),
-                "clearColor": view.clear_color, "parts": view.parts}
+                "clearColor": view.clear_color, "parts": view.parts,
+                "cameraDistance": view.camera_distance,
+                "cameraHeight": view.camera_height,
+                "cameraPitch": view.camera_pitch}
 
     def snapshot(self):
         with self._lock:
@@ -657,6 +660,82 @@ class PoseSensor:
 
     def i2c_write(self, address, data):
         return True  # read-only sensor ignores writes
+
+
+class Bme280Sim:
+    """Bosch BME280: temperature, humidity and pressure over I2C.
+
+    The registers return a fixed, plausible indoor reading rather than a
+    random one: a simulation that answers differently on every read makes a
+    control loop impossible to reason about, and a deterministic value is what
+    lets a test assert on it. The sensor is read-only; writes (the ones a
+    driver uses to set oversampling) are accepted and ignored.
+    """
+
+    def __init__(self, world, *, temperature=22.5, humidity=58.0,
+                 pressure=1013.25, base=0x00):
+        self.world = world
+        self.temperature = float(temperature)
+        self.humidity = float(humidity)
+        self.pressure = float(pressure)
+        self.base = int(base)
+
+    def _registers(self):
+        # The compensation formulas in the datasheet need the calibration block
+        # this sensor exposes; returning the raw 20-bit ADC values keeps a real
+        # driver's arithmetic meaningful instead of emitting nonsense.
+        raw_temp = int(round((self.temperature + 40.0) / 165.0 * 1048576.0)) & 0xFFFFF
+        raw_press = int(round((self.pressure - 300.0) / 1100.0 * 1048576.0)) & 0xFFFFF
+        raw_hum = int(round(self.humidity / 100.0 * 65536.0)) & 0xFFFF
+        registers = [0] * 0x100
+        # 0xFA..0xFC pressure, 0xFD..0xFE temperature, 0xFD=temp MSB per datasheet.
+        registers[0xFA] = raw_press >> 12 & 0xFF
+        registers[0xFB] = raw_press >> 4 & 0xFF
+        registers[0xFC] = (raw_press << 4) & 0xF0
+        registers[0xFD] = raw_temp >> 12 & 0xFF
+        registers[0xFE] = raw_temp >> 4 & 0xFF
+        registers[0xFF] = 0
+        registers[0xE1] = 0x00
+        registers[0xE2] = raw_hum & 0xFF
+        registers[0xE3] = raw_hum >> 8 & 0xFF
+        return registers
+
+    def i2c_read(self, address, count):
+        registers = self._registers()
+        start = max(0, int(address) - self.base)
+        return [registers[i] if i < len(registers) else 0 for i in range(start, start + count)]
+
+    def i2c_write(self, address, data):
+        return True  # configuration writes are accepted and ignored
+
+
+class Bh1750Sim:
+    """Rohm BH1750: ambient light in lux over I2C.
+
+    One-shot and continuous modes are both answered with the same value, which
+    is what a steady light level reads like. The 16-bit count is the lux figure
+    scaled by the datasheet's 1.2 factor, so a real driver dividing it back out
+    reports the lux it was given.
+    """
+
+    LUX_PER_COUNT = 1.2
+
+    def __init__(self, world, *, lux=450.0):
+        self.world = world
+        self.lux = float(lux)
+
+    def _registers(self):
+        count = int(round(self.lux / self.LUX_PER_COUNT))
+        count = max(0, min(0xFFFF, count))
+        return [count >> 8 & 0xFF, count & 0xFF]
+
+    def i2c_read(self, address, count):
+        registers = self._registers()
+        start = max(0, int(address))
+        return [registers[i] if i < len(registers) else 0 for i in range(start, start + count)]
+
+    def i2c_write(self, address, data):
+        return True  # a mode command changes nothing: the light level is fixed
 
 
 class ServoBank:
@@ -800,6 +879,14 @@ COMPONENT_REGISTRY = {
         world, address=device.address,
         channels={binding.channel: spec.shape.joint_index(binding.joint)
                   for binding in spec.bindings if binding.device == device.id}),
+    "bme280": lambda world, device, spec: Bme280Sim(
+        world,
+        temperature=device.params.get("temperature", 22.5),
+        humidity=device.params.get("humidity", 58.0),
+        pressure=device.params.get("pressure", 1013.25),
+        base=device.params.get("base", 0x00)),
+    "bh1750": lambda world, device, spec: Bh1750Sim(
+        world, lux=device.params.get("lux", 450.0)),
 }
 
 
@@ -899,35 +986,6 @@ def spider_joint_args(joints):
         values[12],
         values[13],
     )
-
-
-def scene_legs(state):
-    """Per-leg joint values in the scene's own leg order.
-
-    The scene places legs by id, so this returns one entry per leg with its
-    hip, thigh and claw angle -- no positional reordering, no assumption that
-    there are four legs.
-    """
-    scene = state.get("scene") or {}
-    legs = scene.get("legs") or []
-    objects = {item.get("id"): item for item in state.get("objects") or []
-               if item.get("type") == "leg"}
-    out = []
-    for leg in legs:
-        joints = (objects.get(leg.get("id")) or {}).get("joints") or {}
-        out.append({
-            "id": leg.get("id"),
-            "x": leg.get("x"), "z": leg.get("z"), "yaw": leg.get("yaw"),
-            "hip": joints.get("hip", leg.get("hipNeutral", 0.0)),
-            "thigh": joints.get("thigh", leg.get("thighNeutral", 0.0)),
-            "claw": joints.get("claw", leg.get("clawNeutral", 0.0)),
-            "hipNeutral": leg.get("hipNeutral", 90.0),
-            "thighNeutral": leg.get("thighNeutral", 180.0),
-            "clawNeutral": leg.get("clawNeutral", 25.0),
-            "thighMirror": bool(leg.get("thighMirror", False)),
-            "thighOffset": leg.get("thighOffset", 0.0),
-        })
-    return out
 
 
 # The named palette a world spec may pick from. A spec names a colour; the

@@ -1,0 +1,269 @@
+# 四足蜘蛛 · 仿真世界声明
+#
+# 这是 _spider_spec() 的声明式等价物：世界只描述"空间与外观"，
+# 舵机、关节、通道绑定都来自结构 SQL（A2/spider_sim.sql）。
+#
+# 结构管物理拓扑，world 管尺寸、颜色、相机。两者一起才能建出一个世界。
+#
+# 挂到 dnfs：
+#   [robots.sim-spider]
+#   structure = "A2/spider_sim.sql"
+#   world     = "A2/spider_world.toml"
+#
+# 校验：python -c "import tomllib; d=tomllib.load(open('demos/sim_spider/spider_world.toml','rb')); print(d['name'])"
+
+spec_version = 1
+name = "sim-spider"
+seed = 0
+description = "Four-legged spider with a 2-DOF gimbal camera (sim://spider)"
+dt = 0.0166666667
+
+# 关节：结构与 spec 各说一半。结构给行程(limit)和安装偏差(offset)，
+# spec 给顺序、中位和角色。同名的关节以结构为准。
+[[joints]]
+id = "s1"
+index = 0
+neutral = 90.0
+role = "hip"
+leg = "rb"
+
+[[joints]]
+id = "s2"
+index = 1
+neutral = 0.0
+role = "thigh"
+leg = "rb"
+
+[[joints]]
+id = "s11"
+index = 2
+neutral = 25.0
+role = "claw"
+leg = "rb"
+
+[[joints]]
+id = "s3"
+index = 3
+neutral = 90.0
+role = "hip"
+mirror = true
+leg = "lb"
+
+[[joints]]
+id = "s4"
+index = 4
+neutral = 0.0
+role = "thigh"
+leg = "lb"
+
+[[joints]]
+id = "s12"
+index = 5
+neutral = 25.0
+role = "claw"
+leg = "lb"
+
+[[joints]]
+id = "s5"
+index = 6
+neutral = 90.0
+role = "hip"
+leg = "lf"
+
+[[joints]]
+id = "s6"
+index = 7
+neutral = 0.0
+role = "thigh"
+leg = "lf"
+
+[[joints]]
+id = "s13"
+index = 8
+neutral = 25.0
+role = "claw"
+leg = "lf"
+
+[[joints]]
+id = "s7"
+index = 9
+neutral = 90.0
+role = "hip"
+mirror = true
+leg = "rf"
+
+[[joints]]
+id = "s8"
+index = 10
+neutral = 0.0
+role = "thigh"
+leg = "rf"
+
+[[joints]]
+id = "s14"
+index = 11
+neutral = 25.0
+role = "claw"
+leg = "rf"
+
+[[joints]]
+id = "s9"
+index = 12
+neutral = 90.0
+role = "gimbal_yaw"
+
+[[joints]]
+id = "s10"
+index = 13
+neutral = 90.0
+role = "gimbal_pitch"
+
+# 腿的几何：髋的外旋角、髋轴位置。关节名由结构提供，这里只声明配对关系。
+[[legs]]
+id = "rb"
+yaw = -5.7
+hip_x = 0.072
+hip_z = 0.088
+joints = ["s1", "s2", "s11"]
+
+[[legs]]
+id = "lb"
+yaw = -174.3
+hip_x = -0.072
+hip_z = 0.088
+joints = ["s3", "s4", "s12"]
+
+[[legs]]
+id = "lf"
+yaw = 174.3
+hip_x = -0.072
+hip_z = -0.088
+joints = ["s5", "s6", "s13"]
+
+[[legs]]
+id = "rf"
+yaw = 5.7
+hip_x = 0.072
+hip_z = -0.088
+joints = ["s7", "s8", "s14"]
+
+[limits]
+max_objects = 64
+max_joints = 16
+max_props = 64
+
+[state]
+x = 0.0
+y = 0.120
+z = 0.0
+yaw = 0.0
+roll = 0.0
+pitch = 0.0
+
+[physics]
+model = "quadruped_kinematic"
+gravity = 9.81
+friction = 2.5
+max_rate = 180.0
+stance_tolerance = 0.003
+hip_arm = 0.080
+limb = 0.068
+body_drop = 0.10
+splay = 10.0
+
+# support_groups 和腿的几何同样来自结构，这里不声明。
+
+# 设备、通道绑定、关节都来自结构 SQL：
+#   pose-0 (0x40, sim://imu) · servo-0 (0x20, sim://servo)
+#   pca9685-0 (0x40, sim://spider) + 14 路通道 -> s1..s14
+
+# 4 根相机标定柱：前后各两根，颜色两两不同，转一圈能看出视差。
+[[props]]
+id = "pillar_ne_near"
+kind = "camera_pillar"
+position = [2.2, 0.0, 4.5]
+height = 1.4
+color = "amber"
+
+[[props]]
+id = "pillar_nw_near"
+kind = "camera_pillar"
+position = [-2.2, 0.0, 4.5]
+height = 1.4
+color = "sky"
+
+[[props]]
+id = "pillar_ne_far"
+kind = "camera_pillar"
+position = [2.2, 0.0, 8.0]
+height = 1.4
+color = "green"
+
+[[props]]
+id = "pillar_nw_far"
+kind = "camera_pillar"
+position = [-2.2, 0.0, 8.0]
+height = 1.4
+color = "red"
+
+# 4 个地面标记：贴着机身四角，公转时能看出地面在动。
+[[props]]
+id = "marker_ne"
+kind = "floor_marker"
+position = [0.6, 0.001, 0.6]
+color = "amber"
+
+[[props]]
+id = "marker_nw"
+kind = "floor_marker"
+position = [-0.6, 0.001, 0.6]
+color = "sky"
+
+[[props]]
+id = "marker_se"
+kind = "floor_marker"
+position = [0.6, 0.001, -0.6]
+color = "green"
+
+[[props]]
+id = "marker_sw"
+kind = "floor_marker"
+position = [-0.6, 0.001, -0.6]
+color = "red"
+
+[camera]
+id = "spider_cam"
+width = 640
+height = 480
+
+[view]
+order = ["rb", "rf", "lb", "lf"]
+clear_color = "slate_950"
+camera_distance = 1.1
+camera_height = 0.15
+camera_pitch = -24.0
+
+# 机身：长方体底盘。
+[view.body]
+primitive = "cube"
+position = [0.0, 0.150, 0.0]
+scale = [1.6, 0.6, 2.0]
+color = "blue_600"
+
+# 传感器舱：机身前端的一个小方块。
+[view.sensor_pod]
+primitive = "cube"
+position = [0.0, 0.188, -0.055]
+scale = [0.55, 0.32, 0.55]
+color = "cyan_400"
+
+# 云台：两自由度，位置在机身前端。
+[view.gimbal]
+primitive = "gimbal_2dof"
+position = [0.0, 0.214, -0.055]
+
+[view.floor]
+primitive = "rectangle"
+extent = 4.0
+grid_lines = 21
+grid_step = 0.2

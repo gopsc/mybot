@@ -1,0 +1,118 @@
+# 智能花盆 · 仿真世界声明
+#
+# 一个独立设备：花盆本体带两个环境传感器，没有运动关节。
+#
+#   BME280 @ 0x76  — 温度 / 湿度 / 气压
+#   BH1750 @ 0x23  — 环境光照
+#
+# 两者都挂在 sim://planter 上，由 SimWorld 应答，不碰硬件。
+# 读数固定（见 pymybot/sim.py 的 Bme280Sim / Bh1750Sim），
+# 因为每次都变的读数是没法写测试也没法调控制环的。
+#
+# 校验：python -c "import tomllib; d=tomllib.load(open('demos/sim_planter/planter.toml','rb')); print(d['name'])"
+
+spec_version = 1
+name = "sim-planter"
+seed = 0
+description = "Smart planter: BME280 (climate) and BH1750 (light) on one I2C bus"
+dt = 0.0166666667
+
+# 花盆没有运动部件，关节表留空；传感器走设备注册表，不走关节表。
+joints = []
+
+[limits]
+max_objects = 16
+max_joints = 8
+max_props = 16
+
+[state]
+x = 0.0
+y = 0.0
+z = 0.0
+yaw = 0.0
+roll = 0.0
+pitch = 0.0
+
+# 花盆不漏、不翻、不受力：静止物体，物理只提供位置。
+[physics]
+model = "static_support"
+
+# 没有关节。传感器走设备注册表，不走关节表。
+[[devices]]
+id = "bme280-0"
+type = "bme280"
+bus = "i2c"
+path = "sim://planter"
+address = "0x76"
+temperature = 22.5
+humidity = 58.0
+pressure = 1013.25
+
+[[devices]]
+id = "bh1750-0"
+type = "bh1750"
+bus = "i2c"
+path = "sim://planter"
+address = "0x23"
+lux = 450.0
+
+# 花盆摆在机器人前方偏右，相机和 3D 视图都看得到。
+[view]
+order = []
+clear_color = "slate_950"
+# 花盆只有 14cm 高，站远一点、俯视一点才看得全。
+camera_distance = 0.55
+camera_height = 0.30
+camera_pitch = -22.0
+
+# 盆体：一个略收口的圆柱。
+[view.pot]
+primitive = "cylinder"
+position = [0.0, 0.06, 0.0]
+scale = [1.4, 1.2, 1.4]
+color = "amber"
+
+# 土面：填在盆口内侧，比盆体略小一档，俯视时能看到深色土层和一薄圈盆壁。
+[view.soil]
+primitive = "cylinder"
+position = [0.0, 0.117, 0.0]
+scale = [1.28, 0.03, 1.28]
+color = "slate_950"
+
+# 叶丛：三片竖起的薄片，从土面往上长。
+[view.leaf_a]
+primitive = "cube"
+position = [0.0, 0.165, 0.0]
+scale = [0.12, 1.0, 0.6]
+color = "green"
+
+[view.leaf_b]
+primitive = "cube"
+position = [0.04, 0.145, 0.02]
+scale = [0.12, 0.6, 0.5]
+color = "green"
+
+[view.leaf_c]
+primitive = "cube"
+position = [-0.035, 0.14, -0.02]
+scale = [0.12, 0.5, 0.45]
+color = "green"
+
+# 传感器贴片：BME280 嵌在盆壁外侧，BH1750 露在盆沿上沿。
+[view.sensor_bme]
+primitive = "cube"
+position = [0.07, 0.065, 0.0]
+scale = [0.06, 0.2, 0.2]
+color = "cyan"
+
+[view.sensor_bh1750]
+primitive = "cube"
+position = [0.0, 0.133, -0.077]
+scale = [0.2, 0.08, 0.06]
+color = "sky"
+
+[view.floor]
+primitive = "plane"
+extent = 1.6
+grid_lines = 17
+grid_step = 0.1

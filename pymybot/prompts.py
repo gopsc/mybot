@@ -609,7 +609,12 @@ class PromptLibrary:
             if len(value) > MAX_PROMPT_TOTAL:
                 already_truncated.add(name)
         order = ("0", "10", "operator", "97", "98", "99", "guide", "project", "context", "intent", "100")
-        sections = [name for name in order if name in layers or optional[name]]
+        # A slot is used when a layer fills it or the caller supplied text.
+        # ``optional`` holds only the five runtime slots, so a numbered slot
+        # with no layer must not be looked up there -- that raised KeyError
+        # on any library missing a layer the order names.
+        sections = [name for name in order
+                    if name in layers or optional.get(name)]
         frames = {}
         for name in sections:
             if name in layers:
