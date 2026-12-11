@@ -370,7 +370,7 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 | 相机读世界道具 | `pymybot/sim.py`：`render_camera(world, ..., camera=...)` | 不再硬编码四根柱子；道具来自 `world.props`，颜色走命名调色板，网格范围/焦距/俯仰参数来自 `CameraSpec` |
 | 命名调色板 | `pymybot/sim.py`：`PALETTE` + `palette_rgb()` | spec 只给颜色名，RGB 值在仓库里，远端无法注入任意样式 |
 | 场景数据 | `pymybot/sim.py`：`snapshot()["scene"]` | legs（id/坐标/yaw/中立角/镜像）、props、order、clearColor、parts；坐标已换算成视图单位（毫米） |
-| 归一化腿角 | `pymybot/sim.py`：`scene_legs(state)` | 按 leg id 配对角度，**不再需要位置重排** |
+| 归一化腿角 | `pymybot/gui/jointmap.py`：`scene_legs(state)` | 按 leg id 配对角度，**不再需要位置重排**；只读字典，不依赖仿真 |
 | QML 数据驱动 | `pymybot/gui/assets/robot_scene.qml` | `Repeater3D { model: view.sceneLegs.length }`，移除 `model: 4` 与内联 `conf` 数组；按 `conf.id` 解析角度 |
 | 前端接线 | `pymybot/gui/scene3d.py`：`set_scene()`；`app.py` | 优先用 `objects` 驱动；`spider_joint_args` 降级为旧协议回退 |
 | snapshot 版本 | `pymybot/sim.py` | `schema_version` 1 → 2 |

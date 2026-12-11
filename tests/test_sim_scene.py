@@ -9,8 +9,8 @@ import hashlib
 
 import pytest
 
-from pymybot.sim import (PALETTE, build_rig, palette_rgb, render_camera,
-                         scene_legs)
+from pymybot.gui.jointmap import scene_legs
+from pymybot.sim import PALETTE, build_rig, palette_rgb, render_camera
 from pymybot.world_spec import PropSpec
 
 

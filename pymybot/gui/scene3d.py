@@ -18,7 +18,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
-from .jointmap import LEG_COUNT
+from .jointmap import LEG_COUNT, scene_legs
 
 _QML = Path(__file__).parent / "assets" / "robot_scene.qml"
 
@@ -117,9 +117,11 @@ class RobotScene3D(QWidget):
         body (which legs, where they mount, their neutral angles) and feeds
         the current angles. Returns False when the snapshot carries no scene,
         which tells the caller to fall back to the legacy four-leg protocol.
-        """
-        from ..sim import scene_legs
 
+        The snapshot dictionary is the whole contract: the view needs nothing
+        from the simulation beyond it, which is what lets a recorded one be
+        replayed or a hand-written one be drawn.
+        """
         scene = (state or {}).get("scene") or {}
         legs = scene.get("legs") or []
         if not legs:
