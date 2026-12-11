@@ -598,6 +598,7 @@ class SimWorld:
                 "thighNeutral": thigh.neutral,
                 "clawNeutral": claw.neutral,
                 "thighMirror": bool(thigh.mirror),
+                "thighOffset": thigh.offset,
             })
         props = [{"id": prop.id, "kind": prop.kind,
                   "position": [round(prop.position[0] * 1000.0, 1),
@@ -918,6 +919,7 @@ def scene_legs(state):
             "thighNeutral": leg.get("thighNeutral", 180.0),
             "clawNeutral": leg.get("clawNeutral", 25.0),
             "thighMirror": bool(leg.get("thighMirror", False)),
+            "thighOffset": leg.get("thighOffset", 0.0),
         })
     return out
 

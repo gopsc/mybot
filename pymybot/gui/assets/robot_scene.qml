@@ -58,23 +58,28 @@ View3D {
         }
         return 90
     }
-    function thighOf(slot) { return angleAt(legThigh, slot, 180) }
+    function thighOf(slot) { return angleAt(legThigh, slot, 0) }
     function thighNeutralOf(slot) {
         for (var i = 0; i < sceneLegs.length; i++) {
             if (sceneLegs[i].id === slot) return sceneLegs[i].thighNeutral
         }
-        return 180
+        return 0
     }
-    // How far a thigh has moved from its own neutral, in the direction the
-    // servo turns it. Every leg is measured against its neutral, so a leg whose
-    // resting angle is 0 and one whose resting angle is 180 both read 0 when
-    // they have not moved.
+    function thighOffsetOf(slot) {
+        for (var i = 0; i < sceneLegs.length; i++) {
+            if (sceneLegs[i].id === slot) return sceneLegs[i].thighOffset || 0
+        }
+        return 0
+    }
+    // How far a thigh has swung away from upright, in the command's own terms.
+    // The reported angle has been through the driver: the mechanical offset was
+    // added and a backwards-wired servo mirrored it. Undo both, then compare
+    // against the neutral, which is a command and needs no conversion. This is
+    // the same rule the body physics uses, so the view and the physics agree.
     function thighDelta(slot) {
-        var moved = view.mirrorOf(slot) ? view.thighOf(slot)
-                                        : (180 - view.thighOf(slot))
-        var rest = view.mirrorOf(slot) ? view.thighNeutralOf(slot)
-                                       : (180 - view.thighNeutralOf(slot))
-        return moved - rest
+        var moved = view.mirrorOf(slot) ? (180 - view.thighOf(slot))
+                                        : view.thighOf(slot)
+        return moved - view.thighOffsetOf(slot) - view.thighNeutralOf(slot)
     }
     function clawOf(slot) { return angleAt(legClaw, slot, 25) }
     function mirrorOf(slot) { return angleAt(legThighMirror, slot, false) }
