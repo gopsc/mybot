@@ -3,7 +3,15 @@ from pymybot.sim import SPIDER_NEUTRAL, SimWorld
 
 
 def _world(targets=None):
-    return SimWorld(joints=list(SPIDER_NEUTRAL), targets=list(targets or SPIDER_NEUTRAL))
+    """A spider world at rest, with optional targets.
+
+    Left to its own devices the world starts from its neutrals, which is where a
+    robot waits before an action. Setting ``targets`` moves individual joints.
+    """
+    world = SimWorld()
+    if targets is not None:
+        world.targets = list(targets)
+    return world
 
 
 def _settle(world, seconds=2.0):
@@ -52,7 +60,7 @@ def test_folded_legs_lower_the_body():
 
 def test_asymmetric_legs_create_roll():
     targets = list(SPIDER_NEUTRAL)
-    targets[1] = 20.0   # right-back thigh folded -> that side rides lower
+    targets[1] = 60.0   # right-back thigh folded -> that side rides lower
     world = _world(targets)
     _settle(world, 2.0)
     assert abs(world.roll) > 0.01
@@ -78,14 +86,13 @@ def test_physics_is_deterministic():
 
 
 def test_thigh_angle_lifts_the_limb():
-    """Physical thigh 180 deg is the vertical stand; lowering it lifts the limb.
+    """A thigh at its neutral stands upright; moving it away lowers the body.
 
-    Servo.lua reverses the thigh servos, so the action angle s*.A rising drives the
-    physical angle down from 180 -- the leg must rise, not sink.
+    The stand's thigh value is the neutral one, so the limb hangs straight. Any
+    other value leans it away from vertical and shortens the reach.
     """
     world = _world()
-    world.joints[1] = 180.0
     standing = world._leg_support(0)
-    world.joints[1] = 150.0
+    world.joints[1] = 30.0
     lifted = world._leg_support(0)
     assert lifted < standing - 0.005

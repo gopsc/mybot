@@ -8,7 +8,7 @@ that still resolves a rig assembled the old way.
 import pytest
 
 from pymybot.hal import HALManager
-from pymybot.sim import (PCA9685Sim, PoseSensor, SPIDER_NEUTRAL, ServoBank,
+from pymybot.sim import (PCA9685Sim, PoseSensor, ServoBank, _driven,
                          SimRig, SimWorld, build_rig, default_rig,
                          default_spider_rig)
 
@@ -25,8 +25,10 @@ def test_spider_profile_binds_each_device_to_its_bus():
     assert isinstance(rig.device("i2c", 0x40, path="sim://spider"), PCA9685Sim)
     assert isinstance(rig.device("i2c", 0x40, path="sim://imu"), PoseSensor)
     assert isinstance(rig.device("i2c", 0x20, path="sim://servo"), ServoBank)
-    assert rig.world.joints == list(SPIDER_NEUTRAL)
-    assert rig.world.targets == list(SPIDER_NEUTRAL)
+    # The robot starts at its neutrals, which the driver reports after applying
+    # the mechanical offset, the limit and any mount reversal.
+    assert rig.world.joints == [_driven(j.neutral, j) for j in rig.world.shape.joints]
+    assert rig.world.targets == rig.world.joints
 
 
 def test_the_same_address_may_serve_two_buses():

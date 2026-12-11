@@ -39,17 +39,55 @@ SPIDER_SERVO_CHANNELS = (
 )
 
 # Standing pose for the demo rig: 4 legs x (hip, thigh, claw) + gimbal.
-# rb/lf thigh servos are reversed (max<0): physical 180 deg is the vertical limb.
-# lb/rf are forward-mounted, so their vertical/standing physical angle is 0 deg.
-# THIGH_MIRROR marks the forward-mounted legs so the body physics and the 3D
-# scene both flip those two and every leg shares one "lift" convention.
-THIGH_MIRROR = (False, True, False, True)  # rb, lb, lf, rf
+# ``mirror`` means the servo is wired backwards, which is what the structure
+# says with a negative limit: s2/s6 count their angle the other way round, so a
+# command of 0 reads back as 180. Both are the vertical limb.
+THIGH_MIRROR = (False, False, False, False)  # rb, lb, lf, rf
 # The hips are mounted the same way round as the thighs: the structure gives
 # s1/s5 a positive limit and s3/s7 a negative one, so those two count their
 # angle the other way. Without this a script that commands one angle for all
 # four legs swings two of them the opposite way and the body leans.
 HIP_MIRROR = (False, True, False, True)   # rb, lb, lf, rf
-SPIDER_NEUTRAL = [90.0, 180.0, 25.0, 90.0, 0.0, 25.0, 90.0, 180.0, 25.0, 90.0, 0.0, 25.0, 90.0, 90.0]
+# Mechanical zeros from the structure's offset column, keyed by actuator name.
+# The driver adds them before limiting and reversing, so a resting pose has to
+# pass through the same path or a still robot and an acting one would be
+# measured in two different units.
+SPIDER_OFFSETS = {
+    "s1": -5.0, "s2": 0.0, "s3": 30.0, "s4": 25.0, "s5": 0.0, "s6": 0.0,
+    "s7": 30.0, "s8": 0.0, "s9": 0.0, "s10": 0.0, "s11": 0.0, "s12": 0.0,
+    "s13": 55.0, "s14": 0.0,
+}
+
+
+def _commanded(angle, joint):
+    """Undo the driver so two legs given one command report the same number."""
+    reading = 180.0 - angle if joint.mirror else angle
+    return reading - joint.offset
+
+
+def _driven(angle, joint):
+    """What a servo reports for a commanded angle.
+
+    Mirrors ``Servo.lua``: add the mechanical offset, clamp to the limit, and
+    mirror the result when the servo is wired backwards.
+    """
+    value = angle + joint.offset
+    limit = abs(joint.limits[1]) if joint.limits else 180.0
+    value = max(0.0, min(limit, value))
+    return 180.0 - value if joint.mirror else value
+
+
+def _thigh_lift(angle, joint):
+    """How far a thigh stands away from the straight-down limb, in degrees.
+
+    The stored angle is what the servo reports, and a backwards-wired servo
+    counts the other way: a command of 0 reads back as 180 there. Both mean the
+    same upright limb, so undo the wiring before measuring the lift -- then one
+    command is one posture on every leg.
+    """
+    commanded = 180.0 - angle if joint.mirror else angle
+    return commanded - joint.offset - joint.neutral
+SPIDER_NEUTRAL = [90.0, 0.0, 25.0, 90.0, 0.0, 25.0, 90.0, 0.0, 25.0, 90.0, 0.0, 25.0, 90.0, 90.0]
 
 # Quadruped geometry in metres, matching demo modules and robot_scene.qml.
 # Order matches SPIDER_CHANNELS: right-back, left-back, left-front, right-front.
@@ -111,11 +149,13 @@ def _spider_shape():
                 role=role,
                 mirror=(role == "thigh" and THIGH_MIRROR[leg_index])
                        or (role == "hip" and HIP_MIRROR[leg_index]),
+                offset=SPIDER_OFFSETS.get(index_to_servo[index], 0.0),
                 leg=leg_id))
     for offset, (_joint_id, role) in enumerate(_GIMBAL_JOINTS):
         index = len(_LEG_ORDER) * len(_LEG_ROLES) + offset
         joints.append(JointSpec(id=index_to_servo[index], index=index,
-                                neutral=SPIDER_NEUTRAL[index], role=role))
+                                neutral=SPIDER_NEUTRAL[index], role=role,
+                                offset=SPIDER_OFFSETS.get(index_to_servo[index], 0.0)))
     legs = []
     for leg_index, leg_id in enumerate(_LEG_ORDER):
         yaw, hip_x, hip_z = LEG_GEOMETRY[leg_index]
@@ -246,7 +286,7 @@ class SimWorld:
         if self.shape is None:
             self.shape = SPIDER_SHAPE
         if self.joints is None:
-            self.joints = list(self.shape.neutrals)
+            self.joints = [_driven(j.neutral, j) for j in self.shape.joints]
         if self.targets is None:
             self.targets = list(self.joints)
 
@@ -344,9 +384,8 @@ class SimWorld:
         # their angle the other way, so the same commanded value is a different
         # swing on those legs unless the sign is undone here.
         hip_spec = self.shape.joint_by_id(spec.joints[0])
-        swing = hip - hip_spec.neutral
-        theta = math.radians(-swing if hip_spec.mirror else swing)
-        elevation = thigh if thigh_spec.mirror else (180.0 - thigh)
+        theta = math.radians(_commanded(hip, hip_spec) - hip_spec.neutral)
+        elevation = _thigh_lift(thigh, thigh_spec)
         phi = math.radians(physics.splay + elevation)
         neutral = math.radians(physics.splay)
         height = (physics.stand_height
@@ -457,8 +496,9 @@ class SimWorld:
         thigh = (self.joints[thigh_index] if thigh_index < len(self.joints)
                  else thigh_spec.neutral)
         beta = math.radians(spec.yaw)
-        theta = math.radians(hip - 90.0)
-        elevation = thigh if thigh_spec.mirror else (180.0 - thigh)
+        hip_spec = self.shape.joint_by_id(spec.joints[0])
+        theta = math.radians(_commanded(hip, hip_spec) - hip_spec.neutral)
+        elevation = _thigh_lift(thigh, thigh_spec)
         phi = math.radians(physics.splay + elevation)
         reach = physics.hip_arm + physics.limb * math.sin(phi)
         # The hip swings the whole leg about the chassis X axis, so the foot's x

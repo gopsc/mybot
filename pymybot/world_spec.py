@@ -137,6 +137,10 @@ class JointSpec:
     mirror: bool = False
     leg: str | None = None
     limits: tuple[float, float] | None = None
+    # Mechanical zero the driver adds before limiting and reversing. A resting
+    # pose has to go through it too, or standing still and taking an action
+    # would be measured in two different units.
+    offset: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -293,7 +297,7 @@ _STATE_KEYS = ("x", "y", "z", "yaw", "roll", "pitch")
 _PHYSICS_KEYS = ("model", "gravity", "friction", "substep_hz", "max_rate",
                  "stance_tolerance", "hip_arm", "limb", "body_drop", "splay",
                  "stand_height", "ground_height", "support_groups")
-_JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits")
+_JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "offset")
 _LEG_KEYS = ("id", "yaw", "hip_x", "hip_z", "joints")
 _DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base")
 _BINDING_KEYS = ("device", "channel", "joint")
@@ -375,7 +379,9 @@ def _parse_joints(raw, limits, where):
                 raise WorldSpecError(f"{where}[{position}].limits must be ordered low, high")
             limits_pair = values
         joints.append(JointSpec(id=joint_id, index=index, neutral=neutral, role=role,
-                                mirror=mirror, leg=leg, limits=limits_pair))
+                                mirror=mirror, leg=leg, limits=limits_pair,
+                                offset=_number(item.get("offset", 0.0),
+                                               f"{where}[{position}].offset")))
     if sorted(seen_indexes) != list(range(len(joints))):
         raise WorldSpecError(f"{where} indexes must be unique and cover 0..{len(joints) - 1}")
     return tuple(joints)
@@ -769,7 +775,7 @@ def apply_structure(spec, structure_text, *, bus_map=None):
 
     joints = []
     for index, entry in enumerate(topology.servos):
-        name, maximum, _minimum, _offset, controller, channel = entry
+        name, maximum, _minimum, offset_text, controller, channel = entry
         declared = spec_joints.get(name)
         neutral = declared.neutral if declared is not None else 0.0
         role = declared.role if declared is not None else "aux"
@@ -781,8 +787,10 @@ def apply_structure(spec, structure_text, *, bus_map=None):
         # The index is spatial, not topological: the spec owns it, and the
         # structure row order is only the fallback for a joint nobody placed.
         joint_index = declared.index if declared is not None else index
+        # The structure owns the mechanical zero: it is a property of the build.
+        offset = _structure_offset(offset_text)
         joints.append(JointSpec(id=name, index=joint_index, neutral=neutral, role=role,
-                                mirror=mirror, leg=leg, limits=limits))
+                                mirror=mirror, leg=leg, limits=limits, offset=offset))
 
     extra = set(spec_joints) - {joint.id for joint in joints}
     if extra:
@@ -863,4 +871,13 @@ def _negative(value):
         return float(value) < 0
     except (TypeError, ValueError):
         return False
+
+
+def _structure_offset(value):
+    """Read a structure's offset column, treating "-" as no offset."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
 

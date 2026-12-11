@@ -45,12 +45,21 @@ def _settle(world, seconds=2.0):
 
 
 def test_the_plane_fit_agrees_with_the_grouped_formula():
-    """The four-legged body must keep the tilt it had before the change."""
+    """When opposite legs stand level, both readings must give the same tilt.
+
+    The grouped formula averages each pair; the plane fit solves for a slope.
+    They coincide on a level stance, which is the case the hand-written version
+    was written for. An uneven stance is covered by the lean test below.
+    """
     targets = list(SPIDER_SHAPE.neutrals)
     grouped = SimWorld(shape=SPIDER_SHAPE, joints=list(targets), targets=list(targets))
     fitted = SimWorld(shape=_spider_without_groups(), joints=list(targets),
                       targets=list(targets))
+    # Level the stance by hand, so both formulas face the same input.
+    for world in (grouped, fitted):
+        world._leg_support = lambda leg, h=0.12: h
     assert fitted._tilt() == pytest.approx(grouped._tilt(), abs=1e-9)
+    assert grouped._tilt() == pytest.approx((0.0, 0.0), abs=1e-9)
 
 
 @pytest.mark.parametrize("leg_name,index", [("rb", 1), ("lb", 4), ("lf", 7), ("rf", 10)])

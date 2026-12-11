@@ -123,13 +123,13 @@
       89.912,
       149.678,
       25.0,
+      60.0,
+      25.0,
+      25.0,
       90.0,
       0.0,
-      25.0,
-      90.0,
-      180.0,
-      25.0,
-      90.0,
+      80.0,
+      60.0,
       0.0,
       25.0,
       -45.0,
@@ -139,19 +139,19 @@
       {
         "id": "body",
         "transform": {
-          "pitch": 0.0166,
-          "roll": -0.0166,
-          "x": -0.0022,
-          "y": 0.1131,
-          "yaw": -0.0001,
-          "z": -0.0027
+          "pitch": 0.0984,
+          "roll": -0.0984,
+          "x": -0.0019,
+          "y": 0.0971,
+          "yaw": 0.0065,
+          "z": -0.0002
         },
         "type": "body"
       },
       {
         "foot": [
-          0.1505,
-          0.1841
+          0.1376,
+          0.1596
         ],
         "id": "rb",
         "joints": {
@@ -169,8 +169,8 @@
         "id": "lb",
         "joints": {
           "claw": 25.0,
-          "hip": 90.0,
-          "thigh": 0.0
+          "hip": 60.0,
+          "thigh": 25.0
         },
         "type": "leg"
       },
@@ -181,9 +181,9 @@
         ],
         "id": "lf",
         "joints": {
-          "claw": 25.0,
+          "claw": 80.0,
           "hip": 90.0,
-          "thigh": 180.0
+          "thigh": 0.0
         },
         "type": "leg"
       },
@@ -195,7 +195,7 @@
         "id": "rf",
         "joints": {
           "claw": 25.0,
-          "hip": 90.0,
+          "hip": 60.0,
           "thigh": 0.0
         },
         "type": "leg"
@@ -298,12 +298,12 @@
       }
     ],
     "pose": {
-      "pitch": 0.0166,
-      "roll": -0.0166,
-      "x": -0.0022,
-      "y": 0.1131,
-      "yaw": -0.0001,
-      "z": -0.0027
+      "pitch": 0.0984,
+      "roll": -0.0984,
+      "x": -0.0019,
+      "y": 0.0971,
+      "yaw": 0.0065,
+      "z": -0.0002
     },
     "scene": {
       "clearColor": "slate_950",
@@ -316,7 +316,7 @@
           "id": "rb",
           "limbLength": 68.0,
           "thighMirror": false,
-          "thighNeutral": 180.0,
+          "thighNeutral": 0.0,
           "x": 72.0,
           "y": 120.0,
           "yaw": -50.7,
@@ -329,7 +329,7 @@
           "hipNeutral": 90.0,
           "id": "lb",
           "limbLength": 68.0,
-          "thighMirror": true,
+          "thighMirror": false,
           "thighNeutral": 0.0,
           "x": -72.0,
           "y": 120.0,
@@ -344,7 +344,7 @@
           "id": "lf",
           "limbLength": 68.0,
           "thighMirror": false,
-          "thighNeutral": 180.0,
+          "thighNeutral": 0.0,
           "x": -72.0,
           "y": 120.0,
           "yaw": 129.3,
@@ -357,7 +357,7 @@
           "hipNeutral": 90.0,
           "id": "rf",
           "limbLength": 68.0,
-          "thighMirror": true,
+          "thighMirror": false,
           "thighNeutral": 0.0,
           "x": 72.0,
           "y": 120.0,
@@ -510,21 +510,21 @@
     "t": 1.0,
     "velocity": {
       "x": 0.0,
-      "y": 0.0139,
+      "y": 0.0043,
       "z": 0.0
     }
   },
   "spider_joints_before_step": [
-    90.0,
-    180.0,
+    85.0,
+    0.0,
+    25.0,
+    60.0,
+    25.0,
     25.0,
     90.0,
     0.0,
-    25.0,
-    90.0,
-    180.0,
-    25.0,
-    90.0,
+    80.0,
+    60.0,
     0.0,
     25.0,
     90.0,
@@ -537,16 +537,16 @@
       "yaw": 90.0
     },
     "joints": [
-      90.0,
-      180.0,
+      85.0,
+      0.0,
+      25.0,
+      60.0,
+      25.0,
       25.0,
       90.0,
       0.0,
-      25.0,
-      90.0,
-      180.0,
-      25.0,
-      90.0,
+      80.0,
+      60.0,
       0.0,
       25.0,
       90.0,
@@ -573,8 +573,8 @@
         "id": "rb",
         "joints": {
           "claw": 25.0,
-          "hip": 90.0,
-          "thigh": 180.0
+          "hip": 85.0,
+          "thigh": 0.0
         },
         "type": "leg"
       },
@@ -586,8 +586,8 @@
         "id": "lb",
         "joints": {
           "claw": 25.0,
-          "hip": 90.0,
-          "thigh": 0.0
+          "hip": 60.0,
+          "thigh": 25.0
         },
         "type": "leg"
       },
@@ -598,9 +598,9 @@
         ],
         "id": "lf",
         "joints": {
-          "claw": 25.0,
+          "claw": 80.0,
           "hip": 90.0,
-          "thigh": 180.0
+          "thigh": 0.0
         },
         "type": "leg"
       },
@@ -612,7 +612,7 @@
         "id": "rf",
         "joints": {
           "claw": 25.0,
-          "hip": 90.0,
+          "hip": 60.0,
           "thigh": 0.0
         },
         "type": "leg"
@@ -733,7 +733,7 @@
           "id": "rb",
           "limbLength": 68.0,
           "thighMirror": false,
-          "thighNeutral": 180.0,
+          "thighNeutral": 0.0,
           "x": 72.0,
           "y": 120.0,
           "yaw": -50.7,
@@ -746,7 +746,7 @@
           "hipNeutral": 90.0,
           "id": "lb",
           "limbLength": 68.0,
-          "thighMirror": true,
+          "thighMirror": false,
           "thighNeutral": 0.0,
           "x": -72.0,
           "y": 120.0,
@@ -761,7 +761,7 @@
           "id": "lf",
           "limbLength": 68.0,
           "thighMirror": false,
-          "thighNeutral": 180.0,
+          "thighNeutral": 0.0,
           "x": -72.0,
           "y": 120.0,
           "yaw": 129.3,
@@ -774,7 +774,7 @@
           "hipNeutral": 90.0,
           "id": "rf",
           "limbLength": 68.0,
-          "thighMirror": true,
+          "thighMirror": false,
           "thighNeutral": 0.0,
           "x": 72.0,
           "y": 120.0,
@@ -935,13 +935,13 @@
     89.912109375,
     149.677734375,
     25.0,
+    60.0,
+    25.0,
+    25.0,
     90.0,
     0.0,
-    25.0,
-    90.0,
-    180.0,
-    25.0,
-    90.0,
+    80.0,
+    60.0,
     0.0,
     25.0,
     -45.0,
