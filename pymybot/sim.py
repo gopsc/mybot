@@ -92,10 +92,10 @@ SPIDER_NEUTRAL = [90.0, 0.0, 25.0, 90.0, 0.0, 25.0, 90.0, 0.0, 25.0, 90.0, 0.0, 
 # Quadruped geometry in metres, matching demo modules and robot_scene.qml.
 # Order matches SPIDER_CHANNELS: right-back, left-back, left-front, right-front.
 LEG_GEOMETRY = (
-    (-50.7, 0.072, 0.088),     # rb: outward yaw (deg), hip x, hip z
-    (-129.3, -0.072, 0.088),   # lb
-    (129.3, -0.072, -0.088),   # lf
-    (50.7, 0.072, -0.088),     # rf
+    (-5.7, 0.072, 0.088),      # rb: outward yaw (deg), hip x, hip z
+    (-174.3, -0.072, 0.088),   # lb
+    (174.3, -0.072, -0.088),   # lf
+    (5.7, 0.072, -0.088),      # rf
 )
 HIP_ARM = 0.080      # hip axis -> thigh pivot (outboard)
 LIMB = 0.068         # thigh pivot -> claw tip

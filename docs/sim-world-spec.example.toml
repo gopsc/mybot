@@ -154,28 +154,28 @@ role = "gimbal_pitch"
 
 [[legs]]
 id = "rb"
-yaw = -50.7
+yaw = -5.7
 hip_x = 0.072
 hip_z = 0.088
 joints = ["s1", "s2", "s11"]
 
 [[legs]]
 id = "lb"
-yaw = -129.3
+yaw = -174.3
 hip_x = -0.072
 hip_z = 0.088
 joints = ["s3", "s4", "s12"]
 
 [[legs]]
 id = "lf"
-yaw = 129.3
+yaw = 174.3
 hip_x = -0.072
 hip_z = -0.088
 joints = ["s5", "s6", "s13"]
 
 [[legs]]
 id = "rf"
-yaw = 50.7
+yaw = 5.7
 hip_x = 0.072
 hip_z = -0.088
 joints = ["s7", "s8", "s14"]
