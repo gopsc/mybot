@@ -1,0 +1,85 @@
+# 矩阵动作程序的形式化验证（Z3）
+
+[English](README.md) · [形式化规范](../docs/mt-formal-spec.zh-CN.md) · [原生运行时 ABI](../docs/mt-runtime-abi.zh-CN.md)
+
+`formal/` 模块基于 **Z3**（`z3-solver`）提供两层机器可检验的正确性保障：
+1. **36 条语言级安全证明义务**：覆盖 `.mt` 语义规则与编译器优化不变量；
+2. **逐程序翻译验证**（`pymybot compile --verify-z3`）：对具体机器人脚本产出的 **MT-CIR** 以及 **经 `-O2` 优化后的实际 LLVM IR** 进行 SMT 校验。
+
+---
+
+## 快速开始
+
+```sh
+python -m pip install -e ".[compiler,formal]"
+
+# 运行全部 36 条语言级 Z3 证明
+python -m formal.run_proofs
+
+# 运行正向证明与反向变异测试（验证破坏语义时必出反例）
+python -m pytest -q tests/test_formal_z3.py
+
+# 编译并对具体脚本执行 Z3 全链路验证（语言 + CIR + 优化后 LLVM IR）
+pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z3 -o action.ll
+```
+
+### 证明执行机制（[`model.py`](model.py)）
+
+每条验证条件均执行**两阶段反证检查**（单次求解超时 30 秒）：
+1. **前提一致性检查（要求 `sat`）：** 单独求解假设前提，确认前提不自相矛盾，杜绝“空洞证明（vacuous proof）”。
+2. **结论反证检查（要求 `unsat`）：** 加入 `Not(conclusion)` 并要求返回 `unsat`，证明在建模域内不存在任何反例。若返回 `sat`（附具体反例模型）或 `unknown`，均以 `VerificationError` 失败关闭。
+
+---
+
+## 1. 语言级证明义务（共 `36` 条）
+
+实现位于 [`theorems.py`](theorems.py) 与 [`scheduler.py`](scheduler.py)：
+
+| 类别 | 证明名称 | 证明内容 |
+| --- | --- | --- |
+| **表达式类型系统（2）** | `expression.preservation`、`expression.frontend_table` | 在全部 6 种值标签（`N/T/B/O/A/Z`）与接收端上下文上，受检求值派发与类型判定一致；直接导入并穷举验证生产代码 [`operator_type()`](../pymybot/compiler/types.py) 的每条运算签名。 |
+| **IEEE-754 双精度与 `fmod`（6）** | `float64.guard`、`float64.divisor`、`float64.division`、`float64.dispatch_sink`、`float64.struct_sink`、`fmod.truncating_remainder` | 基于 Z3 `FPSort(11, 53)`（就近舍入偶）：有序区间检查 `[-DBL_MAX, +DBL_MAX]` 精确等价于有限编码；除数守卫同时拦截 `+0.0` 与 `-0.0`；受检写入在派发缓冲和 `@Struct` 叶节点上保持有限性不变式；在实数域精化截断取余 `fmod`。 |
+| **注册表、作用域与 `@Reflex`（4）** | `registry.protected_write`、`registry.protected_absorb`、`scope.exact_restoration`、`reflex.confinement` | 受保护的 `flow_refs` 与非标量硬件/守护不可被覆盖或遮蔽；词法块退出精确恢复声明名同时保留外部捕获；`@Reflex` 退出回滚整个调用方存储（含 `@Struct` 替换），仅调用处显式捕获可写入 `sink.last`。 |
+| **`@Parallel` 协作并发（6）** | `parallel.active_noninterference`、`parallel.completion_visibility`、`parallel.pc_refinement`、`parallel.unique_next`、`parallel.hole_scan`、`parallel.error_unwind_confinement` | 活动分支间私有写入彼此隔离；已完成分支立即向父层发布且未遮蔽读可见；可恢复 PC 状态机与参考轮转器等价（有界 2 分支 × 0..2 行）且下一个可运行分支唯一、空槽扫描受分支数秩函数约束；任一分支失败时丢弃全部未提交覆盖而保留已提交父层状态。 |
+| **`@Merge` 与纵向继承（7）** | `merge.device_disjointness`、`merge.negative_phase_seed`、`inheritance.desugaring`、`merge.output_bounds`、`merge.negative_phase_induction`、`inheritance.desugaring_induction`、`merge.negative_phase_seed_scan` | 源码表头设备不相交；在 `MAX_MERGED_ROWS` / `MAX_MERGED_CELLS` 守卫下所有展平索引不越界；同时给出具体与**无界归纳证明**（最高 20,000 行）覆盖负相位向前播种与 `-` 继承（跳过 vs. 补 `0.0`）。 |
+| **资源与预算上限（4）** | `resource.depth`、`resource.output_budget`、`resource.fold_debit_induction`、`resource.fold_debit_threshold` | 活动与挂起守卫总深度始终 $\le 32$；输出收集器保持 10,000 条与 8 MiB 上限；O(1) 常量折叠批量扣步与逐次扣 1 步等价且在完全相同的阈值触发耗尽。 |
+| **编译快路径与回执记账（7）** | `lowering.fold_identity`、`lowering.capture_aware_load`、`lowering.literal_cache_key`、`lowering.static_header_cache`、`lowering.inplace_slot_update`、`resource.compact_json_size`、`edge.streaming_receipt_equiv` | 位级精确的 `x * +1.0`；无别名捕获的加载前递；`ScalarLoads` 键安全；静态表头缓存失效条件；带代次（含回绕与舍入）的原地 binary64 槽更新；UTF-8 紧凑 JSON 字节数精确记账；流式回执状态机与去空白 `"OK"` 及规范化紧凑字节准入等价。 |
+
+---
+
+## 2. 逐程序编译验证（`pymybot compile --verify-z3`）
+
+### 阶段 A：源码 → MT-CIR（[`verify_cir.py`](verify_cir.py)）
+
+| 证明名称 | 对当前编译程序的校验内容 |
+| --- | --- |
+| `cir.budget_cycles` | 从 CIR 控制流图（含 `@while`、轨迹表循环、`@Parallel` 与全 Reflex 过近似调用边）移除预算检查节点后，证明剩余图严格无环。 |
+| `cir.row_atomicity` | 证明每一行中所有 `EVAL_*` / `PARAM_SET` / 捕获下标冻结均严格先于该行任何 `DISPATCH_DEVICE` / `CAPTURE_APPLY`。 |
+| `cir.row_and_branch_refinement` | 从展开源码树独立重建控制结构、表头激活位、继承源、精确 binary64 轨迹常量（含 `-0.0` 符号位）、捕获计划与分支/Reflex 顺序并逐点比对。 |
+| `cir.expression_graphs` | 校验单元格、动态表头、捕获下标与惰性 `@Vars` 初值对应的全部寄存器图与源 AST 及字面量位模式一致。 |
+| `cir.constant_folds` | 对生产 `fold_constants()` 折叠的每棵子树在 Z3 binary64 中独立重算，验证精确 IEEE-754 位、有限性与解释器步数一致。 |
+
+### 阶段 B：`-O2` 优化后的实际 LLVM IR（[`verify_llvm.py`](verify_llvm.py)、[`llvm_ssa.py`](llvm_ssa.py)）
+
+直接解析 LLVM 优化管线之后的最终模块（通过目标数据布局与实际加载的虚表槽位识别副作用，而不轻信元数据注释）：
+
+| 证明名称 | 对优化后 LLVM 模块的校验内容 |
+| --- | --- |
+| `llvm.budget_cycles` | 验证 `-O2` 优化未消除任何 CFG 循环、`@Parallel` 取模游标回绕或可恢复入口/挂起 PC 上的预算或原子停止检查。 |
+| `llvm.fp_guards` | 验证每条存活的 `fdiv`/`frem` 指令均由 `±0.0` 除数守卫支配，且其结果在流入任何汇点或分支前必经 `[-DBL_MAX, +DBL_MAX]` 有限性检查。 |
+| `llvm.effect_order` | 按 boxed、native 与 planned 三种 ABI 能力特化 CFG，校验内联 `row_values` 清零的精确地址与字节宽、行内先求值后派发顺序、融合 `row_dispatch`/`reflex_return` 捕获 PC、预绑定 Reflex 标记，以及 `numeric_table` 资格、常量表位与回退路径。 |
+| `llvm.unwind_balance` | 追踪步进、表达式、捕获及特化函数中的每条负数错误返回路径，确认必须经过 `unwind` 清理调用，禁止漏清理直接返回。 |
+| `llvm.ssa_refinement` | 将每个类型特化 `mt_ssa_*` 辅助函数的结果存储与 CIR 数值/布尔寄存器图做符号等价比对，涵盖短路 phi、IEEE-754 舍入、负零符号位、精确二次幂乘除改写与有限交换律。 |
+
+---
+
+## 3. 信任边界（TCB）与反向变异测试
+
+| 层级 | 保障方式 |
+| --- | --- |
+| 语言类型规则、binary64 守卫、作用域/Reflex/Parallel 模型、合并/继承归纳、缓存与回执记账 | **Z3 机器证明（`unsat`）** |
+| 源码 → MT-CIR 降级与常量折叠 | **逐次编译 Z3 翻译验证（`verify_cir.py`）** |
+| 优化后 LLVM IR 控制流、浮点守卫、副作用顺序、错误清理、SSA 算术 | **逐次编译 Z3 翻译验证（`verify_llvm.py`、`llvm_ssa.py`）** |
+| 词法/语法树、C 运行时（`mybot_edge.c`、`mt_json.c`）、`_native_fastpaths.c`、LLVM 目标机器码生成、C 编译器与硬件驱动 | **信任边界 / 工程测试保障**：差分回放（`tests/test_compiler_diff.py`、`tests/compiler_oracle.py`）、800 组 JSON 回执模糊测试（`tests/test_compiler_edge_receipts.py`）、C11 `-Werror` + ASan/UBSan（`tests/test_compiler_edge_runtime.py`） |
+
+**反向变异测试（[`tests/test_formal_z3.py`](../tests/test_formal_z3.py)）：** 故意注入缺陷——放宽 `operator_type`、删除循环检查点（CIR 与优化后 LLVM）、将捕获前移到求值之前、反转 `@Parallel` 顺序、将轨迹 `0.0` 翻转为 `-0.0`、篡改折叠位或步数、交换操作数、缩短行清零字节数、破坏除数/有限守卫、删去 unwind 清理、少计 UTF-8 回执字节——并断言每项变异都必须让 Z3 返回 `sat` 并给出反例。

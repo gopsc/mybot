@@ -18,3 +18,7 @@ Thumbs.db
 /assets/
 /.tmp/
 /ppt_work/
+
+# In-place build of the optional runtime extension.
+/pymybot/_native_fastpaths*.so
+/pymybot/_native_fastpaths*.pyd

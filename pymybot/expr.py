@@ -207,9 +207,22 @@ def _binary(op: str, a: ResolvedValue, b: ResolvedValue) -> Value:
 
 
 class _Parser:
-    def __init__(self, text: str):
+    def __init__(self, text: str, *, compat=True, locations=None):
+        self.compat = compat
+        self.locations = locations
         self.text, self.pos, self.depth, self.ops = text, 0, 0, 0
         self.identifiers: set[str] = set()
+
+    def mark(self, node, start, end):
+        if self.locations is not None:
+            self.locations[id(node)] = (start, end)
+        return node
+
+    def start(self, node):
+        return self.locations[id(node)][0] if self.locations is not None else 0
+
+    def end(self, node):
+        return self.locations[id(node)][1] if self.locations is not None else 0
 
     def fail(self, message: str) -> None:
         excerpt = repr(self.text[:120]) + ("..." if len(self.text) > 120 else "")
@@ -268,15 +281,23 @@ class _Parser:
                     todo.extend([("combine", op, nodes.pop(), frame[1]),
                                  ("expression", priority + 1)])
             elif stage == "combine":
-                nodes.append((frame[1], frame[2], nodes.pop()))
+                right = nodes.pop()
+                nodes.append(self.mark((frame[1], frame[2], right), self.start(frame[2]), self.end(right)))
                 todo.append(("binary", frame[3]))
             elif stage == "close":
                 if self.peek() != frame[1]:
                     self.fail(f"expected {frame[1]!r}")
                 self.pos += 1
                 self.depth -= 1
+                if self.locations is not None:
+                    self.mark(nodes[-1], frame[2], self.pos)
             elif stage == "index":
-                nodes.append(self.selector("index", frame[1], nodes.pop()))
+                if self.peek() != "]":
+                    self.fail("expected ']'")
+                self.pos += 1
+                self.depth -= 1
+                nodes.append(self.mark(self.selector("index", frame[1], nodes.pop()),
+                                       self.start(frame[1]), self.pos))
             elif stage == "postfix":
                 c = self.peek()
                 if c == ".":
@@ -287,38 +308,47 @@ class _Parser:
                     if not match:
                         self.fail("expected field identifier after '.'")
                     self.pos = match.end()
-                    nodes.append(self.selector("field", nodes.pop(), match.group()))
+                    left = nodes.pop()
+                    nodes.append(self.mark(self.selector("field", left, match.group()), self.start(left), self.pos))
                     todo.append(frame)
                 elif c == "[":
                     self.operator()
                     self.open_group()
-                    todo.extend([frame, ("index", nodes.pop()), ("close", "]"),
-                                 ("expression", 1)])
+                    todo.extend([frame, ("index", nodes.pop()), ("expression", 1)])
                 else:
                     node = nodes.pop()
-                    if frame[1]:
-                        node = ("negate", node)
-                    if frame[2]:
-                        node = ("not", node)
+                    for operation, offset in frame[1]:
+                        node = self.mark((operation, node), offset, self.end(node))
                     nodes.append(node)
             else:  # primary
                 # Keep the source grammar's unary-run parity and ordering.
                 # Reference roots deliberately do not accept any unary signs.
-                negative, nots = False, False
+                signs = []
+                negate = logical_not = None
+                start = self.pos
                 if not frame[1]:
                     while True:
                         self.whitespace()
                         c = self.peek()
-                        if c == "+":
-                            self.pos += 1
-                        elif c == "-":
-                            negative = not negative
-                            self.pos += 1
-                        elif c == "!" and self.text[self.pos:self.pos + 2] != "!=":
-                            nots = not nots
-                            self.pos += 1
-                        else:
+                        if c not in {"+", "-", "!"} or self.text.startswith("!=", self.pos):
                             break
+                        if self.compat:
+                            if c == "-":
+                                negate = self.pos if negate is None else None
+                            elif c == "!":
+                                logical_not = self.pos if logical_not is None else None
+                        else:
+                            self.operator()
+                            signs.append(({"+": "positive", "-": "negate", "!": "not"}[c], self.pos))
+                        self.pos += 1
+                if self.compat:
+                    if negate is not None:
+                        signs.append(("negate", start))
+                    if logical_not is not None:
+                        signs.append(("not", start))
+                else:
+                    signs.reverse()
+                start = self.pos
                 c = self.peek()
                 if frame[1]:
                     match = _IDENT.match(self.text, self.pos)
@@ -326,30 +356,30 @@ class _Parser:
                         self.fail("reference must start with an identifier")
                     self.pos = match.end()
                     self.identifiers.add(match.group())
-                    nodes.append(("variable", match.group()))
+                    nodes.append(self.mark(("variable", match.group()), start, self.pos))
                 elif not c:
                     self.fail("unexpected end of expression")
                 elif c == "(":
                     self.open_group()
-                    todo.extend([("postfix", negative, nots), ("close", ")"),
+                    todo.extend([("postfix", signs), ("close", ")", start),
                                  ("expression", 1)])
                     continue
                 elif c == '"':
-                    nodes.append(("literal", self.string()))
+                    nodes.append(self.mark(("literal", self.string()), start, self.pos))
                 elif match := _DECIMAL.match(self.text, self.pos):
                     self.pos = match.end()
                     value = float(match.group())
                     if not math.isfinite(value):
                         self.fail("invalid numeric literal (non-finite)")
-                    nodes.append(("literal", value))
+                    nodes.append(self.mark(("literal", value), start, self.pos))
                 elif match := _IDENT.match(self.text, self.pos):
                     # A hyphen is subtraction, never part of an identifier.
                     self.pos = match.end()
                     self.identifiers.add(match.group())
-                    nodes.append(("variable", match.group()))
+                    nodes.append(self.mark(("variable", match.group()), start, self.pos))
                 else:
                     self.fail(f"unexpected character {c!r}")
-                todo.append(("postfix", negative, nots))
+                todo.append(("postfix", signs))
         return nodes.pop()
 
     def string(self) -> str:
@@ -375,9 +405,9 @@ class _Parser:
 
 
 class Expression:
-    def __init__(self, body: str):
+    def __init__(self, body: str, *, compat=True, locations=None):
         self.body = body
-        parser = _Parser(body)
+        parser = _Parser(body, compat=compat, locations=locations)
         parser.whitespace()
         if parser.pos == len(body):
             parser.fail("empty expression")
@@ -398,9 +428,9 @@ class Expression:
 class Reference:
     """An identifier and selectors, suitable for a capture assignment target."""
 
-    def __init__(self, text: str):
-        parser = _Parser(text)
-        node = parser.parse(reference=True)
+    def __init__(self, text: str, *, compat=True, locations=None):
+        parser = _Parser(text, compat=compat, locations=locations)
+        self._root = node = parser.parse(reference=True)
         parser.whitespace()
         if parser.pos != len(text):
             parser.fail("unexpected trailing input in reference")
@@ -434,6 +464,8 @@ def _evaluate(root, resolve: Callable[[str], ResolvedValue]) -> ResolvedValue:
             todo.extend([(node, 1), (node[1], 0)])
         elif op == "field":
             values.append(_checked_value(select_member(values.pop(), node[2])))
+        elif op == "positive":
+            values.append(_numeric(values.pop(), "+"))
         elif op in {"negate", "not"}:
             value = values.pop()
             values.append(-_numeric(value, "-") if op == "negate" else not _logical(value, "!"))

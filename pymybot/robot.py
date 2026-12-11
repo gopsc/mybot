@@ -11,7 +11,7 @@ from pathlib import Path
 from .actions import ActionRunner
 from .errors import DriverError, ScriptError
 from .expr import Expression, expr_body
-from .hardware import Alias, Budget, DriverVariable, FLOW, Metadata, Number, Registry, parse_digits, safe_ident
+from .hardware import Alias, Budget, DriverVariable, FLOW, Metadata, NativeStopEvent, Number, Registry, parse_digits, safe_ident
 from .include import expand_includes
 from .matrix import Matrix, parse_matrices
 from .paths import asset_path
@@ -66,7 +66,7 @@ class Robot:
         self.bindings = check_bindings(vars)
         self.module_paths = module_roots(module_paths)
         self.registry = Registry()
-        self.stop_event = stop_event if stop_event is not None else threading.Event()
+        self.stop_event = stop_event if stop_event is not None else NativeStopEvent()
         self.camera_src_root = camera_src_root
         self.allow_hardware = allow_hardware
         self.sim = sim
@@ -426,12 +426,24 @@ class Robot:
         else:
             self.tables[table] = Matrix(table, [["name"], [name]])
 
-    def run(self, script_text, *, base_dir=".", vars=None, timeout=180, cancel=None):
+    def run(self, script_text, *, base_dir=".", vars=None, timeout=180, cancel=None, backend="auto"):
         with self._lock:
             if self.state != "Active":
                 raise ScriptError("Robot is not active")
-            matrices = expand_includes(parse_matrices(check_script(script_text)), Path(base_dir), vars)
+            check_script(script_text)
+            if backend not in {"auto", "interpreter", "llvm"}:
+                raise ScriptError(f"Unknown execution backend {backend!r}")
+            executable = None
             budget = Budget(self.stop_event, timeout, cancel)
+            budget.check()
+            if backend != "interpreter":
+                from .compiler.backend import llvm_available, prepare
+                if llvm_available():
+                    executable = prepare(script_text, self.tables, base_dir, vars)
+                elif backend == "llvm":
+                    raise ScriptError("LLVM execution requires pymybot[compiler] and executable memory")
+            matrices = (executable.matrices if executable is not None else
+                        expand_includes(parse_matrices(script_text), Path(base_dir), vars))
             with self.registry.session():
                 runner = ActionRunner(self.registry, budget)
                 runner.declare_scalars(matrices)
@@ -449,7 +461,7 @@ class Robot:
                 for var in driver_vars:
                     var.budget = budget
                 try:
-                    return runner.run(matrices)
+                    return runner.run(matrices) if executable is None else executable.run(runner)
                 finally:
                     for var in driver_vars:
                         var.budget = None

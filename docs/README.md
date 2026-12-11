@@ -6,7 +6,11 @@
 | --- | --- |
 | [使用指南 (Chinese)](Introduce.md) | install, run a first action, and use the GUI, agent and MCP entries |
 | [Architecture](architecture.md) | understand the layers, runtime flow and package map |
-| [CLI reference](cli.md) | run commands, parse JSON, use `serve` |
+| [CLI reference](cli.md) | run commands, compile actions, parse JSON, use `serve` |
+| [MT formal specification](mt-formal-spec.md) · [简体中文](mt-formal-spec.zh-CN.md) | formal grammar, typing rules, operational semantics, and bounds of `.mt` |
+| [Native MT runtime ABI](mt-runtime-abi.md) · [简体中文](mt-runtime-abi.zh-CN.md) | integrate compiled `.mt` actions with standalone C11 edge hosts or custom runtimes |
+| [Formal verification (Z3)](../formal/README.md) · [简体中文](../formal/README.zh-CN.md) | Z3 language proofs, CIR validation, and post-`-O2` LLVM IR checks |
+| [Compiler benchmarks](benchmarks/mt-compiler.md) · [简体中文](benchmarks/mt-compiler.zh-CN.md) | interpreter vs. LLVM JIT vs. standalone C11 edge latency and ARM object sizes |
 | [MCP](mcp.md) | expose pymybot to MCP clients and give the agent external MCP tools |
 | [GUI guide](gui.md) | install, configure and operate the window |
 | [Agent roles](roles.md) | create and load role-owned prompts, skills, MCP and resumable history |

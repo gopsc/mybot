@@ -17,12 +17,13 @@ python -m pymybot doctor
 | `pymybot` | Open the GUI (default entry) | No |
 | `pymybot --no-gui ...` | Terminal agent or controller command | Depending on command |
 | `pymybot gui` | Explicit GUI entry | No |
-| `pymybot check --robot SQL [--input MT]` | Static validation of SQL, modules, references and MT/Include syntax | No |
+| `pymybot check --robot SQL [--input MT]` | Validate structure SQL, modules, and expanded MT schemas, expressions and known types | No |
 | `pymybot discover [--buses i2c,spi,uart,ftdi] [--probe]` | Read-only host device enumeration with structure SQL hints | No |
 | `pymybot hardware --robot SQL` | List declared hardware and metadata | No |
 | `pymybot scripts [--scripts-dir DIR]` | List `.mt` action scripts | No |
 | `pymybot query --robot SQL --sql "..."` | `SHOW TABLES;` or `SELECT * FROM table [WHERE ...];` | No |
-| `pymybot run --robot SQL --input MT` | Activate, run one action, deactivate | Yes |
+| `pymybot compile --robot SQL --input MT --emit FORMAT` | Emit MT-CIR or verified LLVM artifacts | No |
+| `pymybot run --robot SQL --input MT [--backend BACKEND]` | Activate, run one action, deactivate | Yes |
 | `pymybot sample --robot SQL --name VAR` | Read a named variable (`--count`, `--interval-ms`) | Yes |
 | `pymybot apply-sql --robot SQL --sql "..."` | Apply restricted SQL to a temporary session | Yes |
 | `pymybot agent ...` | PydanticAI task/REPL | Via approved tools |
@@ -49,6 +50,46 @@ and match the kind's suffix (`.sql`, `.mt`, `.py`/`.lua`); symlinks, absolute
 paths and traversal are rejected. For direct controller commands, a relative
 `--robot`/`--input` name that does not exist relative to the current directory
 falls back to the bundled `robots/` or `scripts/` root.
+
+## Compiling Matrix Actions
+
+Install the optional compiler and verification extras with `python -m pip install 'pymybot[compiler,formal]'`.
+`pymybot check --input action.mt` works with the base installation; add `--robot robot.sql`
+and your `--module-path` to validate device references against a structure without activating
+hardware. `compile` reads the SQL schema without loading driver modules and prints one JSON
+object on stdout with the artifact path, target triple, SHA-256 digests, and proof results.
+
+```sh
+pymybot compile --robot robot.sql --input action.mt --emit cir --verify-z3 -o action.cir.json
+pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z3 --stats -o action.ll
+pymybot compile --robot robot.sql --input action.mt --emit obj --target aarch64-unknown-linux-gnu -o action.o
+pymybot run --robot robot.sql --input action.mt --backend llvm
+```
+
+- **Formats:** `--emit cir` (MT-CIR JSON), `--emit ll` (LLVM IR), `--emit bc` (verified bitcode),
+  `--emit obj` (relocatable object), and `--emit so` (ELF shared library; requires target GCC or
+  `ld.lld`). Native formats place the C11 runtime headers and sources beside the output file.
+- **Cross-targets:** Supports `x86_64`, `aarch64`, `armv7`, `armv6` (e.g. Raspberry Pi Zero), and
+  `riscv64` (RV64GC / LP64D). Standalone C hosts can use either the full-language `mt_run_edge`
+  entry (JSON or typed HAL receipts) or the lightweight `mt_run_numeric` trajectory entry.
+  See the [native runtime ABI](mt-runtime-abi.md) ([简体中文](mt-runtime-abi.zh-CN.md)) and
+  [formal specification](mt-formal-spec.md) ([简体中文](mt-formal-spec.zh-CN.md)).
+- **Backends & caching:** `Robot.run(script, backend="auto")` uses MCJIT when LLVM is installed
+  and falls back cleanly to `backend="interpreter"`. Up to eight compiled images are cached in
+  memory (with dependency re-checks for `@Include`/`@Merge`). Set `PYMYBOT_MT_CACHE` to a private,
+  user-owned directory to reuse verified bitcode across processes. Static checking and AOT
+  compilation enforce strict unary typing; live execution preserves compatibility unary parity.
+- **Verification & diagnostics:** Run `python -m formal.run_proofs` for the 36 language-level Z3
+  obligations. Passing `--verify-z3` to `compile` adds per-program MT-CIR checks (and post-optimization
+  LLVM IR checks for native formats). `--stats` reports native SSA specialization, dynamic
+  fallback, and trajectory fusion counts. See the [verification guide](../formal/README.md)
+  ([简体中文](../formal/README.zh-CN.md)).
+- **Benchmarks:** Run `python tools/bench_dsl_compiler.py --repeat 9 --hal-floor` to compare
+  the Python interpreter, in-process LLVM JIT, and standalone C11 edge hosts (JSON and typed HAL),
+  or pass `--no-edge` for in-process backends only. See the
+  [compiler benchmark report](benchmarks/mt-compiler.md) ([简体中文](benchmarks/mt-compiler.zh-CN.md)).
+  Editable installs with a C compiler and Python headers automatically build the optional
+  `_native_fastpaths` extension; source installs without a C compiler fall back to pure Python.
 
 ## Agent roles
 
