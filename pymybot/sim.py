@@ -523,6 +523,7 @@ class SimWorld:
         robot.
         """
         view = self.view or ViewSpec()
+        physics = self.shape.physics
         legs = []
         for index, leg in enumerate(self.shape.legs):
             hip = self.shape.joint_by_id(leg.joints[0])
@@ -534,7 +535,13 @@ class SimWorld:
                 # faces the viewer the way the camera sees it.
                 "x": round(leg.hip_x * 1000.0, 1),
                 "z": round(leg.hip_z * 1000.0, 1),
+                "y": round(physics.stand_height * 1000.0, 1),
                 "yaw": round(leg.yaw, 1),
+                # Link lengths, so the rendered limb reaches as far as the
+                # simulated one. Without these the view draws its own idea of a
+                # leg and the feet land somewhere the physics never puts them.
+                "armLength": round(physics.hip_arm * 1000.0, 1),
+                "limbLength": round(physics.limb * 1000.0, 1),
                 "hipNeutral": hip.neutral,
                 "thighNeutral": thigh.neutral,
                 "clawNeutral": claw.neutral,

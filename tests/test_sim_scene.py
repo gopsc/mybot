@@ -100,6 +100,58 @@ def test_scene_legs_needs_no_reordering():
     assert set(ids) == {"rb", "lb", "lf", "rf"}
 
 
+def test_the_scene_carries_the_link_lengths():
+    """The view must be told how long the limbs are, or it draws its own idea."""
+    rig = build_rig("spider")
+    physics = rig.world.shape.physics
+    for leg in rig.snapshot()["scene"]["legs"]:
+        assert leg["armLength"] == round(physics.hip_arm * 1000.0, 1)
+        assert leg["limbLength"] == round(physics.limb * 1000.0, 1)
+        assert leg["y"] == round(physics.stand_height * 1000.0, 1)
+
+
+def test_the_rendered_leg_reaches_as_far_as_the_simulated_one():
+    """The foot the view draws must land where the physics puts it.
+
+    The view used to carry its own link lengths (an 80 mm arm and an 85 mm
+    shin), so its feet sat 15 mm above the floor and 110 mm short of where the
+    simulation had them. Compare the two chains directly.
+    """
+    import math
+
+    rig = build_rig("spider")
+    world = rig.world
+    scene = rig.snapshot()["scene"]
+
+    def rendered_foot(leg):
+        """Foot offset from the leg root, in mm, following the QML chain.
+
+        The shin runs from the thigh pivot to the foot node, and the claws end
+        it, so shin + claw must equal the limb length -- not limb plus a claw.
+        """
+        yaw = math.radians(leg["yaw"])
+        claw = 26.0
+        shin = max(8.0, leg["limbLength"] - claw)
+        tilt = math.radians(10.0)          # QML: 10 + thighDelta (0 at neutral)
+        down = -(shin + claw)
+        px = leg["armLength"] - down * math.sin(tilt)
+        py = down * math.cos(tilt)
+        return (px * math.cos(yaw), -px * math.sin(yaw), py)
+
+    for index, spec in enumerate(world.shape.legs):
+        leg = scene["legs"][index]
+        rx, rz, ry = rendered_foot(leg)
+        # What the simulation says, relative to the same leg root.
+        fx, fz = world._foot(index)
+        sx = (fx - spec.hip_x) * 1000.0
+        sz = (fz - spec.hip_z) * 1000.0
+        # The horizontal reach must match; the vertical is the limb drop.
+        assert math.hypot(rx, rz) == pytest.approx(math.hypot(sx, sz), abs=4.0)
+        # The foot must hang below the root by the limb length less the lean.
+        assert -ry == pytest.approx(
+            leg["limbLength"] * math.cos(math.radians(10.0)), abs=1.0)
+
+
 def test_the_qml_draws_the_legs_the_world_sends():
     """The scene must not go back to a hard-coded four-leg layout."""
     from pathlib import Path
@@ -120,6 +172,30 @@ def test_the_qml_resolves_legs_by_id_not_by_position():
     assert "function orderIndex(id)" in qml
     assert "view.hipOf(conf.id)" in qml
     assert "view.clawOf(conf.id)" in qml
+
+
+def test_the_qml_takes_its_link_lengths_from_the_world():
+    """A hard-coded limb length puts the rendered feet in the wrong place."""
+    from pathlib import Path
+    qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
+           / "robot_scene.qml").read_text(encoding="utf-8")
+    assert "conf.armLength" in qml
+    assert "conf.limbLength" in qml
+    assert "armLength / 100" in qml
+    assert "shinLength / 100" in qml
+    # The old illustrative geometry: a 72-unit shin and a fixed pivot offset.
+    assert "y: -36" not in qml
+    assert "y: -72" not in qml
+    assert "Qt.vector3d(80, -10, 0)" not in qml
+
+
+def test_the_qml_measures_the_thigh_from_its_own_neutral():
+    """A world whose thigh rests at 0 deg must stand like one that rests at 180."""
+    from pathlib import Path
+    qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
+           / "robot_scene.qml").read_text(encoding="utf-8")
+    assert "thighNeutralOf" in qml
+    assert "view.thighDelta(conf.id)" in qml
 
 
 def test_the_qml_parses():

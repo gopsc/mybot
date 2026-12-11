@@ -309,42 +309,54 @@
       "clearColor": "slate_950",
       "legs": [
         {
+          "armLength": 80.0,
           "clawNeutral": 25.0,
           "hipNeutral": 90.0,
           "id": "rb",
+          "limbLength": 68.0,
           "thighMirror": false,
           "thighNeutral": 180.0,
           "x": 72.0,
+          "y": 120.0,
           "yaw": -50.7,
           "z": 88.0
         },
         {
+          "armLength": 80.0,
           "clawNeutral": 25.0,
           "hipNeutral": 90.0,
           "id": "lb",
+          "limbLength": 68.0,
           "thighMirror": true,
           "thighNeutral": 0.0,
           "x": -72.0,
+          "y": 120.0,
           "yaw": -129.3,
           "z": 88.0
         },
         {
+          "armLength": 80.0,
           "clawNeutral": 25.0,
           "hipNeutral": 90.0,
           "id": "lf",
+          "limbLength": 68.0,
           "thighMirror": false,
           "thighNeutral": 180.0,
           "x": -72.0,
+          "y": 120.0,
           "yaw": 129.3,
           "z": -88.0
         },
         {
+          "armLength": 80.0,
           "clawNeutral": 25.0,
           "hipNeutral": 90.0,
           "id": "rf",
+          "limbLength": 68.0,
           "thighMirror": true,
           "thighNeutral": 0.0,
           "x": 72.0,
+          "y": 120.0,
           "yaw": 50.7,
           "z": -88.0
         }
@@ -710,42 +722,54 @@
       "clearColor": "slate_950",
       "legs": [
         {
+          "armLength": 80.0,
           "clawNeutral": 25.0,
           "hipNeutral": 90.0,
           "id": "rb",
+          "limbLength": 68.0,
           "thighMirror": false,
           "thighNeutral": 180.0,
           "x": 72.0,
+          "y": 120.0,
           "yaw": -50.7,
           "z": 88.0
         },
         {
+          "armLength": 80.0,
           "clawNeutral": 25.0,
           "hipNeutral": 90.0,
           "id": "lb",
+          "limbLength": 68.0,
           "thighMirror": true,
           "thighNeutral": 0.0,
           "x": -72.0,
+          "y": 120.0,
           "yaw": -129.3,
           "z": 88.0
         },
         {
+          "armLength": 80.0,
           "clawNeutral": 25.0,
           "hipNeutral": 90.0,
           "id": "lf",
+          "limbLength": 68.0,
           "thighMirror": false,
           "thighNeutral": 180.0,
           "x": -72.0,
+          "y": 120.0,
           "yaw": 129.3,
           "z": -88.0
         },
         {
+          "armLength": 80.0,
           "clawNeutral": 25.0,
           "hipNeutral": 90.0,
           "id": "rf",
+          "limbLength": 68.0,
           "thighMirror": true,
           "thighNeutral": 0.0,
           "x": 72.0,
+          "y": 120.0,
           "yaw": 50.7,
           "z": -88.0
         }
