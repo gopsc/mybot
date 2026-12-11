@@ -113,6 +113,6 @@ color = "sky"
 
 [view.floor]
 primitive = "plane"
-extent = 8.0
-grid_lines = 21
-grid_step = 0.4
+extent = 1.6
+grid_lines = 17
+grid_step = 0.1

@@ -224,6 +224,21 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The 3D view stays blank until the selected robot's own world has loaded. It
+  used to open on the built-in profile and swap a moment later, which on a slow
+  source meant a flash of a two-metre quadruped before the planter appeared.
+- Picking a robot in the GUI now shows its world at once, through a new
+  `sim.preview` call. The only other path that built a world was `agent.ask`, so
+  a drop-down choice cost a model call and a tool loop before anything moved.
+- The floor grid follows the world's `grid_step`. It was fixed at 200 mm for
+  every world, which made a 14 cm planter a speck against grid squares four
+  times its width.
+- The quadruped's floor markers and camera pillars were hard-coded at its own
+  scale and drew over every world; they now come from the world's props, so a
+  world that declares none gets none.
+- The camera re-frames when the world changes. The orbit controller kept the
+  angle and distance the user last dragged to, which belong to the previous
+  world's scale and made a planter look like scattered fragments.
 - The 3D view no longer undoes the servo mount a second time. `Servo.lua` has
   already applied the calibration and flipped the backwards-wired servos, so the
   angle a joint reports is the physical angle; the view subtracted the offset and

@@ -14,6 +14,12 @@ View3D {
     property var sceneLegs: []
     property var sceneProps: []
     property var sceneParts: []
+    // The grid the floor is drawn with, in scene millimetres. A world that
+    // describes a 14 cm planter needs a finer grid than one describing a
+    // two-metre quadruped, so the spacing comes from the world.
+    property real gridStep: 200
+    property int gridLines: 21
+    readonly property int gridHalf: Math.floor(gridLines / 2)
     property var sceneOrder: []
     // Values per leg, in sceneLegs order, refreshed by set_scene().
     property var legAngles: []
@@ -107,6 +113,11 @@ View3D {
     property real bodyZ: 0
     property real cameraDistance: 1100
     property real cameraHeight: 150
+    // Nothing is shown until a world has been loaded. A viewer that opens before
+    // its robot is ready would otherwise draw the built-in profile and then swap
+    // to the real one a moment later -- a flash of the wrong device at the wrong
+    // scale. set_scene() raises this; nothing lowers it.
+    property bool sceneReady: false
     property real cameraPitch: -24
     anchors.fill: parent
     environment: SceneEnvironment {
@@ -459,55 +470,44 @@ View3D {
     Node {
         y: 1
         Repeater3D {
-            model: 21
+            model: view.gridLines
             delegate: Model {
                 source: "#Cube"
-                position: Qt.vector3d(0, 0, (index - 10) * 200)
-                scale: Qt.vector3d(40, 0.06, 0.06)
+                position: Qt.vector3d(0, 0, (index - view.gridHalf) * view.gridStep)
+                scale: Qt.vector3d(view.gridStep * 0.2, 0.06, 0.06)
                 materials: PrincipledMaterial { baseColor: "#475569"; roughness: 1.0 }
             }
         }
         Repeater3D {
-            model: 21
+            model: view.gridLines
             delegate: Model {
                 source: "#Cube"
-                position: Qt.vector3d((index - 10) * 200, 0, 0)
-                scale: Qt.vector3d(0.06, 0.06, 40)
+                position: Qt.vector3d((index - view.gridHalf) * view.gridStep, 0, 0)
+                scale: Qt.vector3d(0.06, 0.06, view.gridStep * 0.2)
                 materials: PrincipledMaterial { baseColor: "#475569"; roughness: 1.0 }
             }
         }
     }
 
-    // asymmetric floor markers: orbiting visibly moves the ground
-    Model {
-        source: "#Cylinder"
-        y: 1
-        scale: Qt.vector3d(2.4, 0.02, 2.4)
-        materials: PrincipledMaterial { baseColor: "#2b3a4d"; roughness: 0.9 }
-    }
-    Model {
-        source: "#Cylinder"
-        position: Qt.vector3d(600, 1, 600)
-        scale: Qt.vector3d(0.5, 0.02, 0.5)
-        materials: PrincipledMaterial { baseColor: "#f59e0b"; roughness: 0.8 }
-    }
-    Model {
-        source: "#Cylinder"
-        position: Qt.vector3d(-600, 1, 600)
-        scale: Qt.vector3d(0.5, 0.02, 0.5)
-        materials: PrincipledMaterial { baseColor: "#38bdf8"; roughness: 0.8 }
-    }
-    Model {
-        source: "#Cylinder"
-        position: Qt.vector3d(600, 1, -600)
-        scale: Qt.vector3d(0.5, 0.02, 0.5)
-        materials: PrincipledMaterial { baseColor: "#4ade80"; roughness: 0.8 }
-    }
-    Model {
-        source: "#Cylinder"
-        position: Qt.vector3d(-600, 1, -600)
-        scale: Qt.vector3d(0.5, 0.02, 0.5)
-        materials: PrincipledMaterial { baseColor: "#f87171"; roughness: 0.8 }
+    // The props a world declares: camera pillars, floor markers. A world with
+    // none -- a lone planter -- draws no markers at all, where before every
+    // world got the quadruped's, sized for a two-metre robot and so wide on a
+    // 14 cm planter that they covered it.
+    Repeater3D {
+        model: view.sceneProps
+        delegate: Model {
+            required property var modelData
+            property var prop: modelData
+            source: view.propSource(prop && prop.kind === "camera_pillar" ? "cylinder"
+                                                                          : "cylinder")
+            position: view.propPosition(prop ? prop.px : 0, prop ? prop.py : 0,
+                                        prop ? prop.pz : 0)
+            scale: Qt.vector3d(prop ? prop.sx : 1, prop ? prop.sy : 1, prop ? prop.sz : 1)
+            materials: PrincipledMaterial {
+                baseColor: view.propColor(prop ? prop.color : undefined)
+                roughness: 0.8
+            }
+        }
     }
 
     // Everything the world declares as a scene part: a smart planter, a camera
@@ -532,8 +532,20 @@ View3D {
     }
 
     OrbitCameraController {
+        id: orbitController
         anchors.fill: parent
         camera: camera
         origin: orbit
+    }
+
+    // A world states where its camera stands, but the controller owns the
+    // camera once the user drags, and it keeps that state across a world swap.
+    // Re-frame whenever a new world arrives, so a planter is not viewed from
+    // wherever a two-metre robot was last orbited to.
+    function resetView() {
+        orbit.y = view.cameraHeight
+        orbit.eulerRotation.x = view.cameraPitch
+        orbit.eulerRotation.y = 0
+        camera.position = Qt.vector3d(0, 0, view.cameraDistance)
     }
 }

@@ -193,10 +193,15 @@ class Server:
         """One sim world shared by the robot, the agent and GUI subscribers.
 
         ``structure`` is the robot's SQL, and it is the authority for each
-        servo's calibrated offset and its wiring direction. Passing it on the
-        first call keeps the shared world faithful to the hardware; a later
-        call cannot change a world that already exists, which is why the first
-        caller to bring a structure wins.
+        servo's calibrated offset, its wiring direction and which devices exist.
+        Passing it on the first call keeps the shared world faithful to the
+        hardware; a later call cannot change a world that already exists, which
+        is why the first caller to bring a structure wins.
+
+        With no structure the profile is the only thing that can describe a
+        body, so the spider profile stands in: a viewer that subscribes before a
+        session is activated still gets something to look at, and activating a
+        session replaces it with the world the session actually brought.
         """
         with self._sim_lock:
             if self.sim is None:
@@ -617,6 +622,46 @@ class Server:
                 var.budget = old
 
     # -- sim ---------------------------------------------------------------
+    async def m_sim_preview(self, ident, params, cancel):
+        """Load a robot's world for the viewer, without activating a session.
+
+        Picking a robot in the GUI should change what is on screen at once. The
+        only other path that builds a world is ``agent.ask``, which means a
+        model call and a tool loop before anything moves -- far too slow for a
+        drop-down. This builds the world directly and hands it to the viewer;
+        activating a session later replaces it as usual.
+        """
+        robot = params.text("robot")
+        source = params.text("source") or "filesystem"
+        module_paths = params.strings("modulePaths") or None
+        world_path = params.text("world")
+        if source == "dnfs":
+            robot, module_paths, _scripts, _prompts, dnfs_world = _resolve_dnfs(
+                params, robot, module_paths)
+            world_path = world_path or dnfs_world
+        if not robot and not world_path:
+            return {"ok": False, "reason": "no robot or world named"}
+        structure = None
+        if robot:
+            try:
+                structure = await asyncio.to_thread(read_file, robot)
+            except OSError as exc:
+                if not world_path:
+                    raise RpcError(INVALID_PARAMS, f"cannot read robot {robot}: {exc}") from None
+        sim = None
+        if world_path:
+            sim = await asyncio.to_thread(_world_rig, world_path, structure)
+        if sim is None:
+            # No world of its own: the profile plus the structure is all there is.
+            sim = await asyncio.to_thread(self.sim_rig, structure)
+        else:
+            with self._sim_lock:
+                self.sim = sim
+        scene = sim.snapshot().get("scene") or {}
+        return {"ok": True, "legs": len(scene.get("legs") or []),
+                "parts": len(scene.get("parts") or {}),
+                "world": world_path or ""}
+
     async def m_sim_subscribe(self, ident, params, cancel):
         """Start (or keep) a throttled ``sim.state`` stream for GUI clients."""
         interval = params.integer("intervalMs", 16, 1000, default=66)

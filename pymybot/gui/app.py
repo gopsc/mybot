@@ -728,8 +728,11 @@ class App(QMainWindow):
         chosen, _ = QFileDialog.getOpenFileName(
             self, "选择机器人结构", self.cfg.workspace or default_workspace(), "SQL (*.sql)")
         if chosen and not self._stopping:
+            changed = chosen != self.cfg.robot
             self.cfg.robot = chosen
             self.refresh_context()
+            if changed:
+                self._preview_world()
 
     def _pick_dnfs_robot(self):
         workspace = self.cfg.workspace or default_workspace()
@@ -747,8 +750,14 @@ class App(QMainWindow):
         start = names.index(current) if current in names else 0
         chosen, accepted = QInputDialog.getItem(self, "选择 dnfs 机器人", "机器人名", names, start, False)
         if accepted and chosen and not self._stopping:
+            changed = chosen != (self.cfg.dnfs_robot or "").strip()
             self._set_dnfs_robot(chosen)
             self.refresh_context()
+            if changed:
+                # Show the new robot's world at once. Restarting serve would take
+                # seconds and would still only rebuild the profile, because the
+                # world is built from the session's own structure.
+                self._preview_world()
 
     def _load_role_list(self):
         current = self.cfg.role
@@ -848,6 +857,51 @@ class App(QMainWindow):
         entry = getattr(self, "context_entries", {}).get("dnfs_robot")
         if entry is not None and entry.text().strip() != self.cfg.dnfs_robot:
             entry.setText(self.cfg.dnfs_robot)
+
+    def _preview_world(self):
+        """Show the selected robot in the 3D view right away.
+
+        Building the world is a local operation, so the viewer switches in
+        milliseconds instead of waiting for an agent turn. A failure is only
+        reported in the log: the robot itself will say what is wrong when it is
+        actually loaded.
+        """
+        client = self.serve
+        self._log(f"[gui] 预览请求：serve={'有' if client else '无'} "
+                  f"stopping={self._stopping} source={self.cfg.source} "
+                  f"robot={self.cfg.dnfs_robot!r}\n")
+        if client is None or self._stopping:
+            return
+        workspace = self.cfg.workspace or default_workspace()
+        params = {
+            "robot": self._robot_path(),
+            "source": self.cfg.source,
+            "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
+            "dnfsRobot": self.cfg.dnfs_robot,
+        }
+
+        def run():
+            try:
+                return client.request("sim.preview", params)
+            except RpcError as exc:
+                return {"ok": False, "reason": str(exc)}
+
+        def done(value, error):
+            if error is not None:
+                self._log(f"[gui] 世界预览失败：{error}\n")
+                # Waiting forever is worse than showing the profile: reveal it
+                # and let the log carry the reason.
+                self.scene3d.allow_show(True)
+                return
+            info = value or {}
+            self._log(f"[gui] 世界预览：ok={info.get('ok')} legs={info.get('legs')} "
+                      f"parts={info.get('parts')} world={info.get('world') or '-'}"
+                      f"{' 原因=' + str(info.get('reason')) if info.get('reason') else ''}\n")
+            # The robot's own world is in place (or there is no better one to
+            # wait for), so let the view appear.
+            self.scene3d.allow_show(True)
+
+        self._background(run, done)
 
     def _load_dnfs_robot_list(self):
         workspace = self.cfg.workspace or default_workspace()
@@ -1012,6 +1066,10 @@ class App(QMainWindow):
         self.serve = client
         self.agent_available = bool(info.get("agent"))
         self._subscribe_sim(client)
+        # Show the selected robot straight away. Without this the view shows the
+        # built-in profile until something else builds a world, and a robot that
+        # was picked before launching only appeared after a conversation.
+        self._preview_world()
         self.mcp_available = bool(info.get("mcp"))
         self.serve_state = f"就绪（协议 {info.get('protocol')}）"
         self._log(f"[gui] serve 就绪：{json.dumps(info, ensure_ascii=False)}\n")
