@@ -7,15 +7,66 @@ import QtQuick3D.Helpers
 // follows the state feed: it never moves on its own.
 View3D {
     id: view
-    property var legAngles: [0, 0, 0, 0]
-    property var legHip: [90, 90, 90, 90]
-    // Vertical/standing thigh angle: 180 for reversed rb/lf, 0 for forward lb/rf.
-    property var legThigh: [180, 0, 0, 180]
-    // rb/lf thigh servos are reversed (max<0) but lb/rf are forward; their
-    // physical angle runs the other way, so those two legs use the mirrored
-    // branch of the thigh rotation (order: rb, rf, lb, lf).
-    property var legThighMirror: [false, true, true, false]
-    property var legClaw: [25, 25, 25, 25]
+    // Everything below is data the world sends: the legs it carries and where
+    // they mount, their neutral angles, and the static scene props. The view
+    // reads it instead of assuming a four-legged robot, so a world that
+    // declares six legs or none renders without touching this file.
+    property var sceneLegs: []
+    property var sceneProps: []
+    property var sceneOrder: []
+    // Values per leg, in sceneLegs order, refreshed by set_scene().
+    property var legAngles: []
+    property var legHip: []
+    property var legThigh: []
+    property var legThighMirror: []
+    property var legClaw: []
+    property var legX: []
+    property var legYaw: []
+    property var legZ: []
+
+    // Index of a leg id inside sceneOrder, or -1. The world's own leg order is
+    // not the scene's, so the view resolves by id instead of by position.
+    function orderIndex(id) {
+        for (var i = 0; i < sceneOrder.length; i++) {
+            if (sceneOrder[i] === id) return i
+        }
+        return -1
+    }
+    function angleAt(list, slot, fallback) {
+        for (var i = 0; i < sceneLegs.length; i++) {
+            if (sceneLegs[i].id === slot) return list[i]
+        }
+        return fallback
+    }
+    function hipOf(slot) { return angleAt(legHip, slot, 90) }
+    // How far a joint has turned from its neutral, straight from the angle the
+    // servo reports. Servo.lua has already applied the calibration and the
+    // backwards mount, so the reading is the physical angle: subtracting the
+    // neutral gives the travel, and the joint is drawn at that travel. Undoing
+    // the same mount here would cancel it back out and send the leg the wrong
+    // way.
+    function hipDelta(slot) {
+        return view.hipOf(slot) - view.hipNeutralOf(slot)
+    }
+    function hipNeutralOf(slot) {
+        for (var i = 0; i < sceneLegs.length; i++) {
+            if (sceneLegs[i].id === slot) return sceneLegs[i].hipNeutral
+        }
+        return 90
+    }
+    function thighOf(slot) { return angleAt(legThigh, slot, 0) }
+    function thighNeutralOf(slot) {
+        for (var i = 0; i < sceneLegs.length; i++) {
+            if (sceneLegs[i].id === slot) return sceneLegs[i].thighNeutral
+        }
+        return 0
+    }
+    // Same rule as the hip: the reading is already the physical angle, so the
+    // travel is just the distance from neutral.
+    function thighDelta(slot) {
+        return view.thighOf(slot) - view.thighNeutralOf(slot)
+    }
+    function clawOf(slot) { return angleAt(legClaw, slot, 25) }
     property real gimbalYaw: 0
     property real gimbalPitch: -5
     property real bodyRoll: 0
@@ -230,15 +281,25 @@ View3D {
         // fixed outboard; the leg is one rigid limb ending in a claw (the third
         // servo opens/closes it).
         Repeater3D {
-            model: 4
+            model: view.sceneLegs.length
             delegate: Node {
-                property var conf: [
-                    { x: 72, z: 88, yaw: -50.7 },
-                    { x: 72, z: -88, yaw: 50.7 },
-                    { x: -72, z: 88, yaw: -129.3 },
-                    { x: -72, z: -88, yaw: 129.3 }
-                ]
-                position: Qt.vector3d(conf[index].x, 120, conf[index].z)
+                property var conf: view.sceneLegs[index]
+                position: Qt.vector3d(conf.x, conf.y, conf.z)
+
+                // Link lengths in millimetres, from the world. A Cube or
+                // Cylinder is 100 units tall, so a length maps to scale/100.
+                property real armLength: conf.armLength
+                // The whole vertical span from the hip axis to the claw tip.
+                // stand_height - dropLength is where the feet meet the ground,
+                // so scaling the limb by this keeps the robot standing on the
+                // floor instead of hanging above it.
+                property real dropLength: conf.dropLength !== undefined
+                                          ? conf.dropLength : conf.limbLength
+                // The claws are a fixed visual size; the shin takes the rest.
+                // Counting the claws twice would put the foot short of the
+                // floor by half their length.
+                property real clawLength: 26
+                property real shinLength: Math.max(8, dropLength - clawLength)
 
                 // hip servo body, fixed to the chassis, shaft along X
                 Model {
@@ -253,7 +314,11 @@ View3D {
                 }
                 Node {
                     y: -12
-                    eulerRotation.x: view.legHip[index] - 90
+                    // The hip swings its whole leg around a vertical shaft, so
+                    // the foot travels in the floor plane. Turning it about a
+                    // horizontal axis would lift the leg instead, which reads
+                    // as the body collapsing onto a flattened stance.
+                    eulerRotation.y: view.hipDelta(conf.id)
 
                     Model {
                         source: "#Cylinder"
@@ -266,12 +331,12 @@ View3D {
                         }
                     }
                     Node {
-                        eulerRotation.y: conf[index].yaw
+                        eulerRotation.y: conf.yaw
 
                         Model {
                             source: "#Cube"
-                            position: Qt.vector3d(40, -6, 0)
-                            scale: Qt.vector3d(0.80, 0.08, 0.09)
+                            position: Qt.vector3d(armLength / 2, -6, 0)
+                            scale: Qt.vector3d(armLength / 100, 0.08, 0.09)
                             materials: PrincipledMaterial {
                                 baseColor: "#475569"
                                 metalness: 0.7
@@ -279,15 +344,18 @@ View3D {
                             }
                         }
                         Node {
-                            position: Qt.vector3d(80, -10, 0)
+                            position: Qt.vector3d(armLength, 0, 0)
                             // Servo.lua reverses the thigh servos (max<0): physical
                             // 180 deg is vertical/standing; smaller angles lift it.
-                            eulerRotation.z: 10 + (view.legThighMirror[index] ? view.legThigh[index] : (180 - view.legThigh[index]))
+                            // Measured from this leg's own neutral (the spec's
+                            // thighNeutral), so forward-mounted legs whose rest is
+                            // 0 deg stand the same way as reversed ones at 180.
+                            eulerRotation.z: 10 + view.thighDelta(conf.id)
 
                             Model {
                                 source: "#Cylinder"
-                                y: -36
-                                scale: Qt.vector3d(0.10, 0.72, 0.10)
+                                y: -shinLength / 2
+                                scale: Qt.vector3d(0.10, shinLength / 100, 0.10)
                                 materials: PrincipledMaterial {
                                     baseColor: "#9aa7b4"
                                     metalness: 0.7
@@ -295,7 +363,7 @@ View3D {
                                 }
                             }
                             Node {
-                                y: -72
+                                y: -shinLength
                                 Model {
                                     source: "#Cylinder"
                                     y: -4
@@ -307,11 +375,11 @@ View3D {
                                     }
                                 }
                                 Node {
-                                    eulerRotation.z: view.legClaw[index] * 0.5
+                                    eulerRotation.z: view.clawOf(conf.id) * 0.5
                                     Model {
                                         source: "#Cube"
-                                        position: Qt.vector3d(0, -13, 0)
-                                        scale: Qt.vector3d(0.07, 0.26, 0.10)
+                                        position: Qt.vector3d(0, -clawLength / 2, 0)
+                                        scale: Qt.vector3d(0.07, clawLength / 100, 0.10)
                                         materials: PrincipledMaterial {
                                             baseColor: "#94a3b8"
                                             metalness: 0.8
@@ -320,11 +388,11 @@ View3D {
                                     }
                                 }
                                 Node {
-                                    eulerRotation.z: -view.legClaw[index] * 0.5
+                                    eulerRotation.z: -view.clawOf(conf.id) * 0.5
                                     Model {
                                         source: "#Cube"
-                                        position: Qt.vector3d(0, -13, 0)
-                                        scale: Qt.vector3d(0.07, 0.26, 0.10)
+                                        position: Qt.vector3d(0, -clawLength / 2, 0)
+                                        scale: Qt.vector3d(0.07, clawLength / 100, 0.10)
                                         materials: PrincipledMaterial {
                                             baseColor: "#94a3b8"
                                             metalness: 0.8

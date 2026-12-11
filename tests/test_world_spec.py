@@ -1,0 +1,364 @@
+"""World spec parsing and strict validation.
+
+A spec is data an operator (or a dnfs tree) hands to the simulator, so the
+parser is the trust boundary: it must reject anything it does not fully
+understand rather than half-load a world.
+"""
+from pathlib import Path
+
+import pytest
+
+from pymybot.sim import build_rig, build_rig_from_spec, _spider_spec
+from pymybot.world_spec import (WorldSpecError, apply_structure,
+                                 load_world_spec, parse_structure_topology,
+                                 parse_world_spec)
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "docs" / "sim-world-spec.example.toml"
+
+MINIMAL = """\
+spec_version = 1
+name = "unit"
+[[joints]]
+id = "a"
+index = 0
+neutral = 0.0
+role = "hip"
+"""
+
+
+def _with(body):
+    return MINIMAL + body
+
+
+def _joints(spec):
+    return [(j.id, j.index, j.neutral, j.role, j.mirror, j.leg)
+            for j in spec.shape.joints]
+
+
+def _legs(spec):
+    return [(l.id, l.yaw, l.hip_x, l.hip_z, l.joints) for l in spec.shape.legs]
+
+
+def _devices(spec):
+    return [(d.id, d.type, d.bus, d.path, d.address, tuple(sorted(d.params.items())))
+            for d in spec.devices]
+
+
+def _bindings(spec):
+    return sorted((b.device, b.channel, b.joint) for b in spec.bindings)
+
+
+def _props(spec):
+    return [(p.id, p.kind, p.position, p.height, p.color) for p in spec.props]
+
+
+def test_a_minimal_spec_parses():
+    spec = parse_world_spec(MINIMAL)
+    assert spec.name == "unit"
+    assert len(spec.shape.joints) == 1
+    assert spec.shape.joints[0].id == "a"
+    assert spec.shape.neutrals == [0.0]
+
+
+def test_the_shipped_example_parses():
+    spec = load_world_spec(EXAMPLE)
+    assert spec.name == "sim-spider"
+    assert len(spec.shape.joints) == 14
+    assert len(spec.shape.legs) == 4
+    assert len(spec.bindings) == 14
+    assert len(spec.devices) == 3
+
+
+def test_the_example_matches_the_built_in_spider_world():
+    """The documented example and the built-in profile must not drift apart."""
+    parsed = load_world_spec(EXAMPLE)
+    built = _spider_spec()
+    assert _joints(parsed) == _joints(built)
+    assert _legs(parsed) == _legs(built)
+    assert _devices(parsed) == _devices(built)
+    assert _bindings(parsed) == _bindings(built)
+    assert _props(parsed) == _props(built)
+    assert parsed.camera == built.camera
+    assert parsed.view.order == built.view.order
+    assert parsed.view.parts == built.view.parts
+
+
+def test_a_loaded_spec_builds_the_same_rig_as_the_built_in_profile():
+    loaded = build_rig_from_spec(load_world_spec(EXAMPLE))
+    built = build_rig("spider")
+    assert loaded.world.joints == built.world.joints
+    assert loaded.world.snapshot() == built.world.snapshot()
+    assert loaded.devices() == built.devices()
+
+
+def test_an_unknown_top_level_key_is_rejected():
+    with pytest.raises(WorldSpecError, match="unknown key"):
+        parse_world_spec(_with("\nnot_a_field = 1\n"))
+
+
+def test_an_unsupported_version_is_rejected():
+    with pytest.raises(WorldSpecError, match="not supported"):
+        parse_world_spec(MINIMAL.replace("spec_version = 1", "spec_version = 2"))
+
+
+def test_a_missing_name_is_rejected():
+    with pytest.raises(WorldSpecError, match="requires 'name'"):
+        parse_world_spec(MINIMAL.replace('name = "unit"\n', ""))
+
+
+def test_a_duplicate_joint_id_is_rejected():
+    body = '[[joints]]\nid = "a"\nindex = 1\nneutral = 0.0\nrole = "aux"\n'
+    with pytest.raises(WorldSpecError, match="duplicates"):
+        parse_world_spec(_with(body))
+
+
+def test_joint_indexes_must_cover_the_range():
+    body = '[[joints]]\nid = "b"\nindex = 0\nneutral = 0.0\nrole = "aux"\n'
+    with pytest.raises(WorldSpecError, match="duplicates"):
+        parse_world_spec(_with(body))
+
+
+def test_a_dangling_binding_joint_is_rejected():
+    body = """\
+[[devices]]
+id = "d"
+type = "servo_bank"
+bus = "i2c"
+path = "sim://x"
+address = "0x20"
+[[bindings]]
+device = "d"
+channel = 1
+joint = "nope"
+"""
+    with pytest.raises(WorldSpecError, match="unknown joint"):
+        parse_world_spec(_with(body))
+
+
+def test_a_dangling_binding_device_is_rejected():
+    body = '[[bindings]]\ndevice = "nope"\nchannel = 1\njoint = "a"\n'
+    with pytest.raises(WorldSpecError, match="unknown device"):
+        parse_world_spec(_with(body))
+
+
+def test_a_duplicate_bus_slot_is_rejected():
+    body = """\
+[[devices]]
+id = "one"
+type = "servo_bank"
+bus = "i2c"
+path = "sim://x"
+address = "0x20"
+[[devices]]
+id = "two"
+type = "servo_bank"
+bus = "i2c"
+path = "sim://x"
+address = "0x20"
+"""
+    with pytest.raises(WorldSpecError, match="duplicates bus slot"):
+        parse_world_spec(_with(body))
+
+
+def test_an_unknown_component_type_is_rejected():
+    body = ('[[devices]]\nid = "d"\ntype = "laser"\nbus = "i2c"\n'
+            'path = "sim://x"\naddress = "0x20"\n')
+    with pytest.raises(WorldSpecError, match="must be one of"):
+        parse_world_spec(_with(body))
+
+
+def test_a_physical_bus_path_is_rejected():
+    body = ('[[devices]]\nid = "d"\ntype = "servo_bank"\nbus = "i2c"\n'
+            'path = "/dev/i2c-1"\naddress = "0x20"\n')
+    with pytest.raises(WorldSpecError, match="must be a sim:// bus"):
+        parse_world_spec(_with(body))
+
+
+def test_an_unknown_colour_is_rejected():
+    body = ('[[props]]\nid = "p"\nkind = "floor_marker"\n'
+            'position = [0.0, 0.0, 0.0]\ncolor = "hotpink"\n')
+    with pytest.raises(WorldSpecError, match="must be one of"):
+        parse_world_spec(_with(body))
+
+
+def test_an_out_of_range_number_is_rejected():
+    with pytest.raises(WorldSpecError, match="must be <="):
+        parse_world_spec(MINIMAL.replace('name = "unit"', 'name = "unit"\ndt = 5.0'))
+
+
+def test_a_leg_referencing_an_unknown_joint_is_rejected():
+    body = ('[[legs]]\nid = "l"\nyaw = 0.0\nhip_x = 0.0\nhip_z = 0.0\n'
+            'joints = ["a", "b", "c"]\n')
+    with pytest.raises(WorldSpecError, match="unknown joint"):
+        parse_world_spec(_with(body))
+
+
+def test_a_support_group_referencing_an_unknown_leg_is_rejected():
+    body = '[physics]\nsupport_groups = { left = ["nope"] }\n'
+    with pytest.raises(WorldSpecError, match="unknown leg"):
+        parse_world_spec(_with(body))
+
+
+def test_a_camera_referencing_an_unknown_joint_is_rejected():
+    body = '[camera]\nyaw_joint = "nope"\n'
+    with pytest.raises(WorldSpecError, match="unknown joint"):
+        parse_world_spec(_with(body))
+
+
+def test_too_many_props_are_rejected():
+    body = ('[limits]\nmax_props = 1\n'
+            '[[props]]\nid = "p1"\nkind = "floor_marker"\nposition = [0.0, 0.0, 0.0]\n'
+            '[[props]]\nid = "p2"\nkind = "floor_marker"\nposition = [1.0, 0.0, 0.0]\n')
+    with pytest.raises(WorldSpecError, match="over the limit"):
+        parse_world_spec(_with(body))
+
+
+def test_too_many_joints_are_rejected():
+    body = ('[limits]\nmax_joints = 1\n'
+            '[[joints]]\nid = "b"\nindex = 1\nneutral = 0.0\nrole = "aux"\n')
+    with pytest.raises(WorldSpecError, match="over the limit"):
+        parse_world_spec(_with(body))
+
+
+def test_a_missing_file_is_reported():
+    with pytest.raises(WorldSpecError, match="cannot read world spec"):
+        load_world_spec(EXAMPLE.with_name("does-not-exist.toml"))
+
+
+def test_broken_toml_is_reported():
+    with pytest.raises(WorldSpecError, match="not valid TOML"):
+        parse_world_spec("spec_version = \n")
+
+
+def test_a_spec_may_not_carry_a_code_path():
+    """No key may smuggle in a path, a URL or an import."""
+    with pytest.raises(WorldSpecError, match="unknown key"):
+        parse_world_spec(_with('\nsource = "https://example.com/world"\n'))
+
+
+# ------------------------------------------------------- structure topology
+
+PHYSICAL_STRUCTURE = """\
+CREATE TABLE I2C (name String, path String);
+INSERT INTO I2C (name, path) VALUES ('i2c-1', '/dev/i2c-1');
+CREATE TABLE PCA9685 (name String, I2C String, address String);
+INSERT INTO PCA9685 (name, I2C, address) VALUES ('pca9685-0', '$i2c-1', '0x40');
+CREATE TABLE Servo (name String, max String, min String, offset String,
+                    controller String, channel String);
+INSERT INTO Servo (name, max, min, offset, controller, channel)
+  VALUES ('s1', 90, -, -5, 'pca9685-0', 11);
+INSERT INTO Servo (name, max, min, offset, controller, channel)
+  VALUES ('s2', -180, -, 0, 'pca9685-0', 12);
+"""
+
+DEMO_STRUCTURE = (Path(__file__).resolve().parents[1] / "demos" / "sim_spider"
+                  / "spider_sim.sql").read_text(encoding="utf-8")
+
+_MODULE_PATHS = [Path(__file__).resolve().parents[1] / "demos" / "sim_spider" / "modules",
+                  Path(__file__).resolve().parent / "fixtures" / "basic"]
+
+# A spec whose joint matches the structure below.
+STRUCT_SPEC = """\
+spec_version = 1
+name = "unit"
+[[joints]]
+id = "s1"
+index = 0
+neutral = 0.0
+role = "hip"
+"""
+
+
+def test_a_structure_yields_its_topology():
+    topology = parse_structure_topology(PHYSICAL_STRUCTURE)
+    assert topology.servo_names == ("s1", "s2")
+    assert topology.controllers == (("pca9685-0", "i2c-1", "0x40"),)
+    assert topology.buses == (("i2c-1", "/dev/i2c-1"),)
+    assert topology.bus_path("i2c-1") == "/dev/i2c-1"
+
+
+def test_a_physical_bus_needs_an_explicit_mapping():
+    """A simulation cannot open /dev/i2c-1, so the mapping must be stated."""
+    with pytest.raises(WorldSpecError, match="which a simulation cannot open"):
+        apply_structure(parse_world_spec(STRUCT_SPEC), PHYSICAL_STRUCTURE)
+
+
+def test_a_mapped_bus_becomes_a_simulation_bus():
+    merged = apply_structure(parse_world_spec(STRUCT_SPEC), PHYSICAL_STRUCTURE,
+                             bus_map={"i2c-1": "sim://spider"})
+    assert [(d.id, d.type, d.path, d.address) for d in merged.devices] == [
+        ("pca9685-0", "pca9685", "sim://spider", 0x40)]
+    assert [(b.device, b.channel, b.joint) for b in merged.bindings] == [
+        ("pca9685-0", 11, "s1"), ("pca9685-0", 12, "s2")]
+
+
+def test_the_structure_owns_the_joint_count():
+    merged = apply_structure(parse_world_spec(STRUCT_SPEC), PHYSICAL_STRUCTURE,
+                             bus_map={"i2c-1": "sim://spider"})
+    assert [joint.id for joint in merged.shape.joints] == ["s1", "s2"]
+
+
+def test_a_spec_may_not_invent_a_joint():
+    spec = parse_world_spec(STRUCT_SPEC + '\n[[joints]]\nid = "ghost"\nindex = 1\n'
+                             'neutral = 0.0\nrole = "aux"\n')
+    with pytest.raises(WorldSpecError, match="joints the structure does not have"):
+        apply_structure(spec, PHYSICAL_STRUCTURE, bus_map={"i2c-1": "sim://spider"})
+
+
+def test_a_conflicting_binding_is_rejected():
+    """The spec may be self-consistent and still contradict the structure."""
+    spec = parse_world_spec(STRUCT_SPEC + '\n[[joints]]\nid = "s2"\nindex = 1\n'
+                             'neutral = 0.0\nrole = "aux"\n\n'
+                             '[[devices]]\nid = "pca9685-0"\ntype = "pca9685"\n'
+                             'bus = "i2c"\npath = "sim://spider"\naddress = "0x40"\n\n'
+                             '[[bindings]]\ndevice = "pca9685-0"\nchannel = 11\njoint = "s2"\n')
+    with pytest.raises(WorldSpecError, match="the structure drives"):
+        apply_structure(spec, PHYSICAL_STRUCTURE, bus_map={"i2c-1": "sim://spider"})
+
+
+def test_a_conflicting_controller_address_is_rejected():
+    spec = parse_world_spec(STRUCT_SPEC + '\n[[devices]]\nid = "pca9685-0"\n'
+                             'type = "pca9685"\nbus = "i2c"\npath = "sim://spider"\n'
+                             'address = "0x41"\n')
+    with pytest.raises(WorldSpecError, match="but the structure says"):
+        apply_structure(spec, PHYSICAL_STRUCTURE, bus_map={"i2c-1": "sim://spider"})
+
+
+def test_a_structure_and_a_spec_build_the_same_world_as_the_built_in_one():
+    """The demo structure plus the demo spec must rebuild the built-in rig."""
+    spec = load_world_spec(EXAMPLE)
+    merged = build_rig_from_spec(spec, structure=DEMO_STRUCTURE)
+    built = build_rig("spider")
+    assert merged.world.snapshot() == built.world.snapshot()
+    assert merged.devices() == built.devices()
+
+
+def test_the_demo_structure_topology_matches_the_built_in_world():
+    topology = parse_structure_topology(DEMO_STRUCTURE)
+    built = _spider_spec()
+    assert len(topology.servos) == 14
+    assert topology.controllers == (("pca9685-0", "i2c-sim", "0x40"),)
+    # Every channel the structure declares reaches a joint of the built-in body.
+    channels = {binding.channel: binding.joint for binding in built.bindings}
+    for _name, _max, _min, _offset, _controller, channel in topology.servos:
+        assert int(channel) in channels
+
+
+def test_a_robot_builds_its_world_from_a_spec():
+    """The Robot takes a world spec and assembles the rig from it."""
+    from pymybot.robot import Robot
+    structure = DEMO_STRUCTURE
+    spec = load_world_spec(EXAMPLE)
+    robot = Robot(structure, module_paths=_MODULE_PATHS, world_spec=spec)
+    assert robot.sim is not None
+    assert robot.sim.world.snapshot() == build_rig("spider").world.snapshot()
+    assert robot.sim.devices() == build_rig("spider").devices()
+
+
+def test_a_robot_without_a_world_keeps_the_default_profile():
+    from pymybot.robot import Robot
+    robot = Robot(DEMO_STRUCTURE, module_paths=_MODULE_PATHS)
+    assert robot.sim is None
+    assert robot.hal.sim.world.snapshot() == build_rig("spider").world.snapshot()
+
+

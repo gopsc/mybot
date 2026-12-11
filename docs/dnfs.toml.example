@@ -38,6 +38,13 @@ root      = 869
 structure = "A2/spider1.sql"
 modules   = ["basic"]
 scripts   = ["spider", { group = "PTU_2", subdir = "spider" }]
+# Optional: the world spec of the simulated body -- the joints, the legs, the
+# physics, the devices and the scene. It is data, never code: the component
+# behaviour stays in the simulator, so a remote tree cannot introduce new
+# behaviour. The structure stays the authority for the topology; the world
+# adds what a structure cannot say. A malformed world is refused before it
+# reaches the cache.
+# world    = "A2/spider.world.toml"
 # Optional: Agent prompt layers for this robot (equivalent to --dnfs-prompts).
 # The node's numbered children (000/010/097/098/099/100) compose in order.
 prompts   = "mybot/qing/spider_prompts"

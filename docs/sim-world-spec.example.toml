@@ -1,0 +1,383 @@
+# World spec v1 — 现有 default_spider_rig() 的等价声明式表达
+#
+# 这是 docs/sim-world-spec.md 的可解析示例（DRAFT，未被任何运行时代码加载）。
+# 校验：python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml','rb')); print(d['name'])"
+#
+# 与 pymybot/sim.py 的对应关系见 docs/sim-world-spec.md 7.1 迁移对照表。
+# 说明：本 world 只含 PCA9685Sim（0x40）。另一个内置 world（sim-default）
+# 含 pose_sensor@0x40 + servo_bank@0x20；两者地址冲突，不能共存于同一 world，
+# 正是草案 Q2/Q3 要解决的分叉。
+
+spec_version = 1
+name = "sim-spider"
+seed = 0
+description = "Four-legged spider with a 2-DOF gimbal camera (sim://spider)"
+dt = 0.0166666667
+
+[limits]
+max_objects = 64
+max_joints = 16
+max_props = 64
+
+[state]
+x = 0.0
+y = 0.120
+z = 0.0
+yaw = 0.0
+roll = 0.0
+pitch = 0.0
+
+[physics]
+model = "quadruped_kinematic"
+gravity = 9.81
+friction = 2.5
+substep_hz = 120
+max_rate = 180.0
+stance_tolerance = 0.003
+hip_arm = 0.080
+limb = 0.068
+body_drop = 0.10
+splay = 10.0
+# 取代 _advance() 里写死的 (1,2)/(0,3) 索引
+support_groups = { left = ["lb", "lf"], right = ["rb", "rf"], front = ["lf", "rf"], back = ["rb", "lb"] }
+
+# ---- 14 joints: index = snapshot().joints 下标；neutral 来自 SPIDER_NEUTRAL ----
+
+[[joints]]
+id = "s1"
+index = 0
+neutral = 90.0
+offset = 0.0
+role = "hip"
+leg = "rb"
+
+[[joints]]
+id = "s2"
+index = 1
+neutral = 0.0
+role = "thigh"
+mirror = false
+leg = "rb"
+
+[[joints]]
+id = "s11"
+index = 2
+neutral = 25.0
+role = "claw"
+leg = "rb"
+
+[[joints]]
+id = "s3"
+index = 3
+neutral = 90.0
+offset = 0.0
+role = "hip"
+mirror = true
+leg = "lb"
+
+[[joints]]
+id = "s4"
+index = 4
+neutral = 0.0
+offset = 0.0
+role = "thigh"
+mirror = false
+leg = "lb"
+
+[[joints]]
+id = "s12"
+index = 5
+neutral = 25.0
+role = "claw"
+leg = "lb"
+
+[[joints]]
+id = "s5"
+index = 6
+neutral = 90.0
+role = "hip"
+leg = "lf"
+
+[[joints]]
+id = "s6"
+index = 7
+neutral = 0.0
+role = "thigh"
+mirror = false
+leg = "lf"
+
+[[joints]]
+id = "s13"
+index = 8
+neutral = 25.0
+offset = 0.0
+role = "claw"
+leg = "lf"
+
+[[joints]]
+id = "s7"
+index = 9
+neutral = 90.0
+offset = 0.0
+role = "hip"
+mirror = true
+leg = "rf"
+
+[[joints]]
+id = "s8"
+index = 10
+neutral = 0.0
+role = "thigh"
+mirror = false
+leg = "rf"
+
+[[joints]]
+id = "s14"
+index = 11
+neutral = 25.0
+role = "claw"
+leg = "rf"
+
+[[joints]]
+id = "s9"
+index = 12
+neutral = 90.0
+role = "gimbal_yaw"
+
+[[joints]]
+id = "s10"
+index = 13
+neutral = 90.0
+role = "gimbal_pitch"
+
+# ---- 4 legs: geometry 来自 LEG_GEOMETRY (yaw deg, hip_x m, hip_z m) ----
+
+[[legs]]
+id = "rb"
+yaw = -5.7
+hip_x = 0.072
+hip_z = 0.088
+joints = ["s1", "s2", "s11"]
+
+[[legs]]
+id = "lb"
+yaw = -174.3
+hip_x = -0.072
+hip_z = 0.088
+joints = ["s3", "s4", "s12"]
+
+[[legs]]
+id = "lf"
+yaw = 174.3
+hip_x = -0.072
+hip_z = -0.088
+joints = ["s5", "s6", "s13"]
+
+[[legs]]
+id = "rf"
+yaw = 5.7
+hip_x = 0.072
+hip_z = -0.088
+joints = ["s7", "s8", "s14"]
+
+# ---- HAL devices: 取代 default_spider_rig() 的 attach("i2c", 0x40, ...) ----
+
+[[devices]]
+id = "pose-0"
+type = "pose_sensor"
+bus = "i2c"
+path = "sim://imu"
+address = "0x40"
+base = "0x40"
+
+[[devices]]
+id = "servo-0"
+type = "servo_bank"
+bus = "i2c"
+path = "sim://servo"
+address = "0x20"
+
+[[devices]]
+id = "pca9685-0"
+type = "pca9685"
+bus = "i2c"
+path = "sim://spider"
+address = "0x40"
+frame = "pca9685_v1"
+
+# ---- 通道绑定: 取代 SPIDER_CHANNELS，且与 spider_sim.sql 的 channel 列一一对应 ----
+
+[[bindings]]
+device = "pca9685-0"
+channel = 11
+joint = "s1"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 12
+joint = "s2"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 13
+joint = "s11"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 8
+joint = "s3"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 9
+joint = "s4"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 10
+joint = "s12"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 6
+joint = "s5"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 5
+joint = "s6"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 4
+joint = "s13"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 14
+joint = "s7"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 15
+joint = "s8"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 7
+joint = "s14"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 3
+joint = "s9"
+
+[[bindings]]
+device = "pca9685-0"
+channel = 2
+joint = "s10"
+
+# ---- 静态物品: 相机与 3D 场景共用。position 一律米 ----
+# camera_pillar 对应 render_camera() 的四根彩色立柱（线段，height = 1.4 m）。
+# floor_marker 对应 robot_scene.qml:378-407 的地面标记（原 ±600 mm，此处 ±0.6 m）。
+# 两组物品在现状中坐标/色值都不同，v1 如实保留，不假设等价。
+
+[[props]]
+id = "pillar_ne_near"
+kind = "camera_pillar"
+position = [2.2, 0.0, 4.5]
+height = 1.4
+color = "amber"
+
+[[props]]
+id = "pillar_nw_near"
+kind = "camera_pillar"
+position = [-2.2, 0.0, 4.5]
+height = 1.4
+color = "sky"
+
+[[props]]
+id = "pillar_ne_far"
+kind = "camera_pillar"
+position = [2.2, 0.0, 8.0]
+height = 1.4
+color = "green"
+
+[[props]]
+id = "pillar_nw_far"
+kind = "camera_pillar"
+position = [-2.2, 0.0, 8.0]
+height = 1.4
+color = "red"
+
+[[props]]
+id = "marker_ne"
+kind = "floor_marker"
+position = [0.6, 0.001, 0.6]
+color = "amber"
+
+[[props]]
+id = "marker_nw"
+kind = "floor_marker"
+position = [-0.6, 0.001, 0.6]
+color = "sky"
+
+[[props]]
+id = "marker_se"
+kind = "floor_marker"
+position = [0.6, 0.001, -0.6]
+color = "green"
+
+[[props]]
+id = "marker_sw"
+kind = "floor_marker"
+position = [-0.6, 0.001, -0.6]
+color = "red"
+
+# ---- 仿真相机: 取代 render_camera() 里的写死常量 ----
+
+[camera]
+id = "spider_cam"
+yaw_joint = "s9"
+pitch_joint = "s10"
+width = 640
+height = 480
+eye_height = 0.10
+focal_scale = 0.9
+near = 0.08
+grid_extent = 12
+yaw_neutral = 90.0
+pitch_neutral = 90.0
+pitch_scale = 0.85
+pitch_offset = -0.10
+pitch_limit = 1.35
+
+# ---- 3D 呈现参数: 纯数据，QML delegate 仍内置 ----
+# position 用米，delegate 内做 x1000 转 Qt 单位；scale 为无量纲。
+# order 显式表达 robot_scene.qml 的腿序 rb/rf/lb/lf，取代 spider_joint_args() 重排。
+
+[view]
+order = ["rb", "rf", "lb", "lf"]
+clear_color = "slate_950"
+
+[view.body]
+primitive = "cube"
+position = [0.0, 0.150, 0.0]
+scale = [1.6, 0.6, 2.0]
+color = "blue_600"
+
+[view.sensor_pod]
+primitive = "cube"
+position = [0.0, 0.188, -0.055]
+scale = [0.55, 0.32, 0.55]
+color = "cyan_400"
+
+[view.gimbal]
+primitive = "gimbal_2dof"
+position = [0.0, 0.214, -0.055]
+
+[view.floor]
+primitive = "rectangle"
+extent = 4.0
+grid_lines = 21
+grid_step = 0.2

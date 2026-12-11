@@ -60,7 +60,7 @@ def module_roots(paths=None):
 
 class Robot:
     def __init__(self, sql_text, *, module_paths=None, camera_src_root=None, stop_event=None, allow_hardware=False,
-                 vars=None, sim=None):
+                 vars=None, sim=None, world_spec=None):
         from .hal import HALManager
         self.tables = load_structure(check_script(sql_text))
         self.bindings = check_bindings(vars)
@@ -69,6 +69,11 @@ class Robot:
         self.stop_event = stop_event if stop_event is not None else NativeStopEvent()
         self.camera_src_root = camera_src_root
         self.allow_hardware = allow_hardware
+        if sim is None and world_spec is not None:
+            # A world spec owns the space and the physics; the structure owns
+            # the topology, so the two are merged into the rig here.
+            from .sim import build_rig_from_spec
+            sim = build_rig_from_spec(world_spec, structure=sql_text)
         self.sim = sim
         self.hal = HALManager(camera_src_root=camera_src_root, sim=sim)
         self.state = "Loaded"
@@ -296,7 +301,7 @@ class Robot:
                     raise DriverError("Cannot reactivate while a daemon worker is still exiting")
                 from .hal import HALManager
                 # Reactivation must keep the injected world; dropping it would
-                # route sim:// buses to a fresh default rig and silently swallow writes.
+                # route sim:// buses to a fresh shared rig and silently swallow writes.
                 self.hal = HALManager(camera_src_root=self.camera_src_root, sim=self.sim)
             self.registry = Registry()
             self._metas = {}

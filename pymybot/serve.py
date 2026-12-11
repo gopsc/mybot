@@ -18,7 +18,7 @@ import threading
 import time
 
 from . import __version__
-from .errors import AgentInterrupted, BudgetExceeded
+from .errors import AgentInterrupted, BudgetExceeded, ScriptError
 from .hardware import Budget, ensure_ok, safe_ident
 from .robot import Robot
 from .security import MAX_BODY, SecurityError, checked_text, dumps, read_file
@@ -120,7 +120,10 @@ def agent_available():
 
 
 def _resolve_dnfs(params, robot, module_paths):
-    """Materialise a dnfs robot for an RPC request; returns (structure, mods, scripts, prompts)."""
+    """Materialise a dnfs robot for an RPC request.
+
+    Returns (structure, mods, scripts, prompts, world).
+    """
     from .source import DnfsSource, SourceError, load_dnfs_config
     robot_name = params.text("dnfsRobot") or robot
     try:
@@ -131,7 +134,20 @@ def _resolve_dnfs(params, robot, module_paths):
     spec = config.robots.get(robot_name)
     prompts = spec.prompts if spec is not None else None
     return (str(layout.structure), [str(path) for path in layout.module_paths],
-            str(layout.scripts_dir), prompts)
+            str(layout.scripts_dir), prompts, str(layout.world) if layout.world else None)
+
+
+def _world_rig(world_path, structure_text):
+    """Build a rig from a world spec, or None when no world was named."""
+    if not world_path:
+        return None
+    from .sim import build_rig_from_spec
+    from .world_spec import WorldSpecError, load_world_spec
+    try:
+        spec = load_world_spec(world_path)
+    except WorldSpecError as exc:
+        raise RpcError(INVALID_PARAMS, f"world spec: {exc}") from None
+    return build_rig_from_spec(spec, structure=structure_text)
 
 
 class Server:
@@ -173,12 +189,26 @@ class Server:
     def notify(self, method, params):
         self.send({"method": method, "params": params})
 
-    def sim_rig(self):
-        """One sim world shared by the robot, the agent and GUI subscribers."""
+    def sim_rig(self, structure=None):
+        """One sim world shared by the robot, the agent and GUI subscribers.
+
+        ``structure`` is the robot's SQL, and it is the authority for each
+        servo's calibrated offset and its wiring direction. Passing it on the
+        first call keeps the shared world faithful to the hardware; a later
+        call cannot change a world that already exists, which is why the first
+        caller to bring a structure wins.
+        """
         with self._sim_lock:
             if self.sim is None:
-                from .sim import default_spider_rig
-                self.sim = default_spider_rig()
+                from .sim import build_rig
+                from .world_spec import WorldSpecError
+                try:
+                    self.sim = build_rig("spider", structure=structure)
+                except (WorldSpecError, ScriptError):
+                    # A structure the world cannot read should not stop the
+                    # viewer; the robot load will report the real problem, and
+                    # the profile is still a usable body.
+                    self.sim = build_rig("spider")
             return self.sim
 
     async def ask_client(self, method, params):
@@ -347,8 +377,11 @@ class Server:
         allow_hardware = params.flag("allowHardware")
         bindings = params.bindings("vars")
         scripts_dir = params.text("scriptsDir")
+        world_path = params.text("world")
         if (params.text("source") or "filesystem") == "dnfs":
-            robot_path, module_paths, scripts_dir, _prompts = _resolve_dnfs(params, robot_path, module_paths)
+            robot_path, module_paths, scripts_dir, _prompts, dnfs_world = _resolve_dnfs(
+                params, robot_path, module_paths)
+            world_path = world_path or dnfs_world
         self.require_owner("session")
         if self.deactivating is not None:
             raise RpcError(BUSY, "Session is deactivating")
@@ -361,8 +394,14 @@ class Server:
 
         def activate():
             path = Path(robot_path).absolute()
-            robot = Robot(read_file(path), module_paths=module_paths, camera_src_root=camera,
-                          allow_hardware=allow_hardware, vars=bindings, sim=self.sim_rig())
+            text = read_file(path)
+            sim = _world_rig(world_path, text) or self.sim_rig(text)
+            if sim is not self.sim:
+                # The 3D view subscribes to this process' world, so a session
+                # that brings its own world replaces it.
+                self.sim = sim
+            robot = Robot(text, module_paths=module_paths, camera_src_root=camera,
+                          allow_hardware=allow_hardware, vars=bindings, sim=sim)
             robot.structure_path = str(path)
             holder["robot"] = robot
             if cancel.is_set():
@@ -599,9 +638,13 @@ class Server:
                 rig.world.step(dt)
                 state = rig.snapshot()
                 # ``t`` advances every tick; only push when the pose changes so
-                # an idle robot does not flood the GUI at the frame rate.
+                # an idle robot does not flood the GUI at the frame rate. The
+                # object list covers the props too, so a scene change reaches
+                # the client even when no joint moved.
                 key = (tuple(state["joints"]), tuple(state["pose"].values()),
-                       state["gimbal"]["yaw"], state["gimbal"]["pitch"])
+                       state["gimbal"]["yaw"], state["gimbal"]["pitch"],
+                       tuple((item["id"], tuple(item.get("position", ())))
+                             for item in state["objects"]))
                 if key != last:
                     last = key
                     try:
@@ -683,15 +726,19 @@ class Server:
             "allowFileWrites": params.flag("allowFileWrites"),
             "enableDnfs": params.flag("enableDnfs"), "dnfsConfig": params.text("dnfsConfig", cap=4096),
             "dnfsPrompts": params.text("dnfsPrompts", cap=4096),
+            "world": params.text("world", cap=4096),
             "debugToolErrors": params.flag("debugToolErrors"),
         }
         if is_dnfs:
-            structure, mods, scripts_dir, prompts = _resolve_dnfs(params, key["robot"], key["modulePaths"])
+            structure, mods, scripts_dir, prompts, world = _resolve_dnfs(
+                params, key["robot"], key["modulePaths"])
             key["robot"] = structure
             key["modulePaths"] = mods
             key["scriptsDir"] = scripts_dir
             if prompts and not key.get("dnfsPrompts"):
                 key["dnfsPrompts"] = prompts
+            if world and not key.get("world"):
+                key["world"] = world
         self.require_owner("agent")
         if self.agent_lock.locked():
             raise RpcError(BUSY, "Another agent turn is running")
@@ -799,11 +846,23 @@ class Server:
                                              role=role.name if role is not None else "")
             skills_dir = role.skills_dir if role is not None else (key["skillsDir"] or default_skills_root())
             skills = SkillsLibrary(skills_dir, required=role is not None or key["skillsDir"] is not None)
+            structure = None
+            if key.get("robot"):
+                try:
+                    structure = read_file(key["robot"])
+                except OSError:
+                    # The rig can still stand up from its profile; the robot
+                    # itself will report the missing file when it loads.
+                    structure = None
+            sim = self.sim_rig(structure)
+            if key.get("world"):
+                sim = _world_rig(key["world"], read_file(key["robot"])) or sim
+                self.sim = sim
             executor = RobotExecutor(key["robot"], module_paths=key["modulePaths"] or None,
                                      camera_src_root=key["cameraSrcDir"], scripts_dir=key["scriptsDir"],
                                      allow_hardware=key["allowHardware"], read_vars=key["readVars"],
                                      camera_vars=key["cameraVars"], vars=key["vars"], skills=skills,
-                                     sim=self.sim_rig(),
+                                     sim=sim,
                                      workspace_dir=workspace, enable_shell=key["enableShell"],
                                      sandbox=config.sandbox_mode, debug_tool_errors=config.debug_tool_errors)
 

@@ -175,10 +175,15 @@ class HALManager:
 
     @property
     def sim(self):
-        """Shared simulation rig backing ``sim://`` buses (lazily initialised)."""
+        """Shared simulation rig backing ``sim://`` buses (lazily initialised).
+
+        The rig holds the generic devices plus the ``sim://spider`` PCA9685,
+        so the CLI and the GUI drive the same world: the bus path selects the
+        device instead of the caller picking a different rig.
+        """
         if self._sim_rig is None:
-            from .sim import default_rig
-            self._sim_rig = default_rig()
+            from .sim import build_rig
+            self._sim_rig = build_rig("spider")
         return self._sim_rig
 
     def call(self, operation: str, *args, cancel_check=None,
@@ -466,9 +471,14 @@ class HALManager:
                 else:
                     out = b""
             elif r.backend == "sim":
-                device = self.sim.device("i2c", address)
+                # Devices are bound to one bus, so a structure that reaches for
+                # a device it did not declare fails here instead of quietly
+                # talking to the wrong chip. A rig assembled with the generic
+                # ``attach`` still resolves on the address-only key.
+                device = self.sim.device("i2c", address, path=r.key[2])
                 if device is None:
-                    raise IOError("sim I2C device is not attached")
+                    raise IOError(f"sim I2C device is not attached: address 0x{address:02x} "
+                                  f"on {r.key[2]}")
                 if write and device.i2c_write(address, list(write)) is False:
                     raise IOError("sim I2C write NACK")
                 out = self._bytes(device.i2c_read(address, n), n, n) if n else b""
@@ -533,7 +543,7 @@ class HALManager:
             elif r.backend == "sim":
                 device = self.sim.device("spi", r.key[2])
                 if device is None:
-                    raise IOError("sim SPI device is not attached")
+                    raise IOError(f"sim SPI device is not attached: {r.key[2]}")
                 transfer = getattr(device, "spi_xfer", None)
                 reply = [0] * len(data) if transfer is None else transfer(list(data))
                 normalized = list(reply[:len(data)]) + [0] * max(0, len(data) - len(reply))

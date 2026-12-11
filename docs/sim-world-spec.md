@@ -1,0 +1,431 @@
+# World spec schema 草案（DRAFT）
+
+> 状态：**设计 + 分阶段实施**。P0（回归基线 + 统一装配入口）、Q2（一个世界）、Q3（设备绑定总线）、P1（spec 数据层 + 几何数据化 + snapshot v2）、P1.5（结构成为拓扑权威）、P2（spec 接入运行时）、P3（视图解耦）已实施；P4（通用物理）待办。
+> 目的：把 `sim://` 仿真世界从「一只写死的四足蜘蛛」变成「由声明式数据描述的可扩展物品集合」，并为后续 dnfs 分发留出接口。
+> 日期：2026-12-11 · 关联：[P3 仿真设计](p3-simulation-design.md) · [架构](architecture.md) · [CLI](cli.md)
+
+---
+
+## 1. 目标与非目标
+
+**目标**
+
+1. 世界里的物理对象、器件、道具、呈现参数都由**一份声明式 spec** 描述，消除 `sim.py` / `robot_scene.qml` / `render_camera` 三处几何副本。
+2. 新增一个物品 = 改数据；新增一类物品的行为 = 在仓库注册一个组件类型（可信代码）。
+3. 结构 SQL 器件与世界关节之间的**绑定显式化**，取代硬编码的 `SPIDER_CHANNELS`。
+4. spec 可由 dnfs 分发，复用现有的缓存 / 指纹 / 离线回退，且不扩大信任边界。
+5. 迁移过程中现有蜘蛛行为 **bit-for-bit 不变**（以快照回归基线约束）。
+
+**非目标（本草案明确不做）**
+
+- 不做通用刚体物理引擎替换（MuJoCo / PyBullet 属 P4）。v1 的物理仍是**四足运动学**，只是参数来自 spec。
+- 不把 Python / Lua / QML 代码放进 dnfs。spec 里没有任何可执行内容。
+- 不做任意 mesh / 贴图加载。v1 只允许内置 primitive 与命名色。
+- 不改 `sim://` 的授权语义：仍属非物理后端，不需要 `--allow-hardware`。
+- 不改 MT、结构 SQL、驱动契约。
+
+---
+
+## 2. 设计原则
+
+| # | 原则 | 含义 |
+| --- | --- | --- |
+| 1 | 数据，不是代码 | spec 是 TOML；`type` 只能取仓库注册表里的枚举值。校验器拒绝任何 `path` / `import` / `exec` / `source` / `url` 类字段。 |
+| 2 | 单一真值 | 几何、颜色、位姿只在 spec 里写一次；物理步进、GUI、相机都从 `snapshot().objects` 读。 |
+| 3 | 行为留在仓库 | 组件类型的 `step` / `render` / QML delegate 是可信进程内代码；dnfs 只提供实例与参数。 |
+| 4 | 显式绑定 | `(bus, path, address, channel) → joint id` 写进 `[[bindings]]`，不再靠数组下标暗示。 |
+| 5 | 版本化 + 确定性 | `spec_version`、`seed`、固定 `dt` 必填；`snapshot` 带 `schema_version`。版本不匹配直接报错，不静默迁移。 |
+| 6 | 有界 | 对象 / 关节 / 道具数量受 `[limits]` 约束，超时与体积上限复用 `pymybot/security.py` 的 `read_file`。 |
+
+**关于「脚本形式」的取舍**：若「脚本」指文本化描述文件，本草案即采纳；若指可执行脚本，明确拒绝。`docs/security.md` 已声明 Python 驱动是**非沙箱的可信进程内代码**，而 dnfs 是远端内容——把世界描述做成可执行代码等于给远端开一扇进程内执行门，且比现有驱动（尚需过 compile/validate 门禁）更松。QML 从远端加载同理会执行 JS，`--dnfs-prompts` 那种「信任远端树、禁用哈希校验」的豁免不适用于此处。
+
+---
+
+## 3. 文件、发现与信任边界
+
+| 项 | 约定 |
+| --- | --- |
+| 格式 | TOML（`tomllib`，标准库，与 `config.toml` / `dnfs.toml` 一致，不新增依赖） |
+| 文件名 | `*.world.toml`，建议 `world/<name>.world.toml` |
+| 本地来源 | `--world FILE`（新增全局选项），或 `[defaults].world` |
+| dnfs 来源 | `[robots.<name>]` 新增 `world = "path/to/node.toml"`；**映射由操作者写**，远端树不能自指定 |
+| 下载 | 复用 `DnfsSource._resolve_path()` 解析单节点，写入 `cache/world.toml`，纳入现有 `_fingerprint()`；离线回退沿用现逻辑 |
+| 读取 | `security.read_file(path, cap=64 * 1024)`；UTF-8，容忍 BOM，与 `load_dnfs_config` 一致 |
+| 校验 | 严格白名单：未知键、类型不符、越界、悬空引用、重复 id 一律 `SourceError`，不静默忽略（风格对齐 `_parse_robot`） |
+| 禁止 | 任意文件路径、URL、外部 mesh、颜色字面量、表达式、代码块。颜色只允许**命名色枚举**，由仓库映射到 RGB |
+
+`Layout` 增加 `world: Path | None`（`pymybot/source.py:106`）；`RobotSpec` 增加同名字段（`source.py:145`）；`_parse_robot()` 增加 `world` 的严格解析（`source.py:194`）。
+
+---
+
+## 4. Schema v1
+
+### 4.1 顶层
+
+| 字段 | 类型 | 必填 | 默认 | 约束 / 说明 |
+| --- | --- | --- | --- | --- |
+| `spec_version` | int | 是 | — | v1 必须为 `1`；不匹配直接拒绝 |
+| `name` | str | 是 | — | `[A-Za-z0-9_-]{1,64}`；用于日志与 `doctor` |
+| `seed` | int | 是 | — | 确定性随机源，固定步长复现用 |
+| `description` | str | 否 | `""` | ≤ 256 字符，纯文本 |
+| `dt` | float | 否 | `1/60` | `0 < dt <= 0.1` |
+| `[limits]` | table | 否 | 见下 | 上限约束 |
+| `[state]` | table | 否 | 见下 | 初始位姿与速度 |
+| `[physics]` | table | 是 | — | 物理模型与参数 |
+| `[[joints]]` | array | 是 | — | ≥1 且 ≤ `max_joints` |
+| `[[legs]]` | array | 否 | `[]` | v1 四足运动学专用；无腿世界可省略 |
+| `[[devices]]` | array | 是 | — | HAL 器件实例 |
+| `[[bindings]]` | array | 否 | `[]` | 器件通道 → 关节 |
+| `[[props]]` | array | 否 | `[]` | 静态场景物品（相机 + 3D 共享） |
+| `[camera]` | table | 否 | — | 仿真相机参数 |
+| `[view]` | table | 否 | — | 3D 呈现参数（纯数据） |
+
+### 4.2 `[limits]` / `[state]` / `[physics]`
+
+| 段·字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `limits.max_objects` | int | 64 | `snapshot().objects` 上限 |
+| `limits.max_joints` | int | 16 | 对齐现有 `MAX_JOINTS = 16` |
+| `limits.max_props` | int | 64 | 防远端数据撑爆 `Repeater3D` |
+| `state.x/y/z/yaw` | float | `0/0.12/0/0` | 初始位姿；对齐 `SimWorld` dataclass |
+| `state.roll/pitch` | float | `0.0` | 初始姿态角 |
+| `physics.model` | str | — | v1 **只允许** `quadruped_kinematic` |
+| `physics.gravity/friction` | float | `9.81/2.5` | 对齐 `SimWorld` |
+| `physics.substep_hz` | float | `120` | 固定子步 |
+| `physics.max_rate` | float | `180.0` | 关节角速度上限（deg/s） |
+| `physics.stance_tolerance` | float | `0.003` | 落足判定 |
+| `physics.hip_arm/limb/body_drop` | float | `0.080/0.068/0.10` | 连杆尺寸（米） |
+| `physics.splay` | float | `10.0` | 中立姿态外倾角（deg） |
+| `physics.stand_height` | float | `0.12` | 站立高度基准（米） |
+| `physics.ground_height` | float | `0.02` | 无腿时身体贴地的高度（米） |
+| `physics.support_groups` | table | — | `left/right/front/back` 各为 leg id 数组。**可选**：声明后按分组平均计算倾侧；不声明则按腿的安装位置做平面拟合 |
+
+### 4.3 `[[joints]]`
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `id` | str | 是 | 稳定标识，如 `rb.hip`；全局唯一 |
+| `index` | int | 是 | `snapshot().joints` 数组下标；**v1 兼容字段**，要求 `0..N-1` 连续且唯一，v2 可废弃 |
+| `neutral` | float | 是 | 中立角，取代 `SPIDER_NEUTRAL` |
+| `role` | str | 是 | 枚举：`hip` / `thigh` / `claw` / `gimbal_yaw` / `gimbal_pitch` / `aux` |
+| `mirror` | bool | 否 `false` | 该关节是否前向安装，取代 `THIGH_MIRROR` |
+| `leg` | str | 否 | 所属 leg id；`gimbal_*` 与 `aux` 可省略 |
+| `limits` | `[float,float]` | 否 | 角度钳制；不写则不钳制（保留现有 `Servo.lua` 的钳制职责） |
+
+### 4.4 `[[legs]]`
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | str | 唯一，如 `rb` |
+| `yaw` | float | 安装偏航角（deg），取代 `LEG_GEOMETRY` 第 1 列 |
+| `hip_x` / `hip_z` | float | 髋安装位置（米），取代第 2/3 列 |
+| `joints` | `[str,str,str]` | 依次引用 hip / thigh / claw 的 joint id；**引用必须存在** |
+
+### 4.5 `[[devices]]` / `[[bindings]]`
+
+`[[devices]]`：`id`（唯一）、`type`（注册表枚举）、`bus`（`i2c`/`spi`）、`path`（必须是 `sim://...` 或 `sim-*`，**禁止物理路径**）、`address`（如 `"0x40"`）、`type` 专属参数（`frame` / `base`）。
+
+v1 注册表：
+
+| type | 对应现有类 | 必需参数 |
+| --- | --- | --- |
+| `pose_sensor` | `PoseSensor` | `base` |
+| `servo_bank` | `ServoBank` | — |
+| `pca9685` | `PCA9685Sim` | `frame = "pca9685_v1"` |
+
+> 仿真**相机不属于 `[[devices]]`**：现有 `hal.py:1172-1176` 的 `camera_capture` 分支直接调 `render_camera()`，不经过 `SimRig.device()`。它由独立的 `[camera]` 段描述。
+
+`[[bindings]]`：`device`（引用 device id）、`channel`（int）、`joint`（引用 joint id）。校验器保证三者齐全、channel 在合法范围、joint 存在。
+
+> **重要约束**：现有 `HALManager` 按 `(kind, address)` 查设备（`hal.py:469`），不区分 `path`。因此 v1 校验器要求**同一 world 内 `(bus, address)` 唯一**。这直接暴露了现状分叉：`default_rig()` 把 0x40 当 `PoseSensor`，`default_spider_rig()` 把 0x40 当 `PCA9685Sim`。见 §10 开放问题 Q2。
+
+### 4.6 `[[props]]` / `[camera]` / `[view]`
+
+`[[props]]`：`id`、`kind`（`camera_pillar` / `floor_marker`）、`position`（`[x,y,z]`，**统一单位：米**）、`height`（可选）、`color`（命名色枚举）。相机渲染与 QML 场景共用同一份列表。
+
+`[camera]`：`id`、`yaw_joint` / `pitch_joint`（引用 joint id）、`width` / `height`，以及现有 `render_camera()` 里写死的姿态/投影常量——`eye_height`（0.10）、`focal_scale`（0.9）、`near`（0.08）、`grid_extent`（12）、`yaw_neutral` / `pitch_neutral`（90.0 / 90.0）、`pitch_scale`（0.85）、`pitch_offset`（-0.10）、`pitch_limit`（1.35）。纯绘制常量（背景色、地平线线宽）v1 留在代码里，不搬运。
+
+`[view]`：只描述**部件类型 + 位姿 + 尺寸 + 命名色**，QML delegate 仍内置。v1 不做逐颗螺丝建模——gimbal 的层次结构由内置 delegate 固定，参数来自 spec。`view.order` 显式列出腿的渲染顺序，**取代 `spider_joint_args()` 的隐式重排**。
+
+> **现状事实核查**：`render_camera` 的四根柱子在**米**制坐标 `(±2.2, 4.5/8.0)`；`robot_scene.qml:378-407` 的地面标记在**毫米**制坐标 `(±600, ±600)`（即 ±0.6 m），色值也不同。二者是**两组独立物品**，不能假设等价。v1 如实保留两组 `props`，P3 再决定是否统一。
+
+---
+
+## 5. Snapshot v2 契约
+
+现有字段全部保留（GUI 与 6 个测试文件依赖），**追加**两个字段：
+
+```json
+{
+  "schema_version": 1,
+  "t": 0.0,
+  "pose": {"x": 0, "y": 0.12, "z": 0, "yaw": 0, "roll": 0, "pitch": 0},
+  "velocity": {"x": 0, "y": 0, "z": 0},
+  "contact": true,
+  "joints": [90.0, 180.0, "..."],
+  "gimbal": {"yaw": 90.0, "pitch": 90.0},
+  "objects": [
+    {"id": "body", "type": "body", "transform": {"x": 0, "y": 0.12, "z": 0}},
+    {"id": "rb", "type": "leg", "joints": {"hip": 90, "thigh": 180, "claw": 25}},
+    {"id": "pillar_ne_far", "type": "camera_pillar", "position": [2.2, 0, 4.5]}
+  ]
+}
+```
+
+规则：`objects` 有序、`id` 唯一、长度 ≤ `limits.max_objects`、每项 ≤ 2 KiB；`type` 只允许注册表枚举。
+
+已实施（§8.4）：`objects` 实际包含 `body`（带 `transform`）、每条 `leg`（带 `joints` 字典与 `foot` 坐标）、`gimbal`（带 `joints` 字典）与每个 `prop`（带 `position`/`height`/`color`）。顶层 `gimbal` 字段同时接线到真实关节，不再是没人写入的死值。
+
+**`serve.py` 的变更检测 key 必须纳入 `objects`**：否则静态物品变化永远推送不到 GUI。已改为把 `(id, position)` 一并纳入。
+
+---
+
+## 6. 完整示例
+
+[`sim-world-spec.example.toml`](sim-world-spec.example.toml) 把当前 `default_spider_rig()` 的世界**逐字段等价表达**为 v1 spec：14 joints、4 legs、14 bindings、2 组 props、相机与呈现参数。该文件可被 `tomllib.load()` 直接解析，未来可直接作为 P1 的 fixture。
+
+校验命令（草案阶段可手工验证）：
+
+```sh
+python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml','rb')); print(d['name'], len(d['joints']), len(d['bindings']))"
+```
+
+---
+
+## 7. 迁移对照表
+
+> 「阶段」对应 §8。行号基于 `main@b4a3b5f`。**本阶段不改任何代码**，此表供评审与后续排期。
+
+### 7.1 `pymybot/sim.py`
+
+| 位置 | 现状硬编码 | 目标 spec 字段 / 组件 | 阶段 |
+| --- | --- | --- | --- |
+| `:14-15` | `MAX_JOINTS=16` / `DEFAULT_JOINTS=4` | `[limits].max_joints` / `[[joints]]` 长度 | P1 |
+| `:19-25` | `SPIDER_CHANNELS` 通道→下标映射 | `[[bindings]]` + `[[joints]].index` | P1 |
+| `:32` | `THIGH_MIRROR` 四元组 | `[[joints]].mirror` | P1 |
+| `:33` | `SPIDER_NEUTRAL` 14 个角 | `[[joints]].neutral` | P1 |
+| `:37-42` | `LEG_GEOMETRY` 四腿几何 | `[[legs]].yaw/hip_x/hip_z` | P1 |
+| `:43-47` | `HIP_ARM/LIMB/SPLAY/BODY_DROP/STANCE_TOLERANCE` | `[physics].hip_arm/limb/splay/body_drop/stance_tolerance` | P1 |
+| `:79-99` | `SimWorld` dataclass 默认值 | `[state]` + `[physics]` | P1 |
+| `:102-117` | `_leg_support`：`leg*3`、`THIGH_MIRROR[leg]` | 按 `[[legs]].joints` 取 id，读 `joint.mirror` | P1 |
+| `:119-120` | `_support_height` 固定 `/4.0` | `len(legs)` | P1 |
+| `:141` | `_advance` 的 `range(4)` | `len(legs)` | P1 |
+| `:158-163` | left/right/front/back 写死索引 `(1,2)/(0,3)` | `[physics].support_groups` | P1 |
+| `:204-218` | `_foot` 读 `LEG_GEOMETRY[leg]` | `legs[id]` | P1 |
+| `:220-229` | `_planted` 的 `range(4)` | `len(legs)` | P1 |
+| `:242-254` | `snapshot()` 固定字段 | 追加 `schema_version` + `objects` | P1 |
+| `:257-280` | `PoseSensor(base=0x40)` | `[[devices]] type="pose_sensor" base=...` | P1 |
+| `:283-307` | `ServoBank` 地址 0x20 | `[[devices]] type="servo_bank"` | P1 |
+| `:310-357` | `PCA9685Sim` 默认 `SPIDER_CHANNELS` | `[[devices]] type="pca9685"` + `[[bindings]]` 注入 | P1 |
+| `:360-375` | `SimRig.attach()` 手工调用 | `build_rig(spec)` 按 spec 构建 | P0/P1 |
+| `:378-384` | `default_rig()`（0x40=PoseSensor, 0x20=ServoBank） | 内置 `sim-default.world.toml` | P0 |
+| `:387-392` | `default_spider_rig()`（0x40=PCA9685Sim） | 内置 `sim-spider.world.toml` | P0 |
+| `:395-413` | `spider_joint_args()` 14→4 腿重排 | 删除；GUI 直接按 `objects[].id` 取值 | P3 |
+| `:416-503` | `render_camera` 四根立柱坐标/颜色 | `[[props]] kind="camera_pillar"` | P3 |
+| `:479-489` | 地平线网格 `range(-12,13)` | `[camera].grid_extent` | P3 |
+
+### 7.2 `pymybot/gui/assets/robot_scene.qml`
+
+| 位置 | 现状硬编码 | 目标 | 阶段 |
+| --- | --- | --- | --- |
+| `:10-27` | `legAngles/legHip/legThigh/legThighMirror/legClaw` 五个长度 4 的数组属性 | 由 `objects` 驱动的 `worldObjects` model | P3 |
+| `:13-17` | 大腿中立角与镜像数组 | `[[joints]].neutral/mirror`，经 `objects` 传入 | P3 |
+| `:71-93` | body / sensor pod 的 `scale`、`position`、色值 | `[view].body` / `[view].sensor_pod` | P3 |
+| `:95-226` | 云台 10+ 个 `Model` 的固定坐标 | 内置 gimbal delegate + `[view].gimbal` 参数 | P3 |
+| `:232-241` | `Repeater3D { model: 4 }`、`conf[index]` 四腿坐标与 yaw | `Repeater3D { model: worldObjects }` + `[[legs]]` / `[view].order` | P3 |
+| `:256, :285, :310` | `legHip[index] - 90`、镜像分支、`legClaw[index]*0.5` | 由 `objects` 的 joint 值驱动；镜像逻辑收敛到一处 | P3 |
+| `:343-375` | 地面网格 21×21 | `[view].floor` 参数 | P3 |
+| `:378-407` | 4 个地面标记的坐标与色值 | `[[props]] kind="floor_marker"` | P3 |
+
+### 7.3 装配与消费链路
+
+| 位置 | 现状 | 目标 | 阶段 |
+| --- | --- | --- | --- |
+| `pymybot/hal.py:174-182` | `HALManager.sim` 懒加载 `default_rig()` | 构造时注入由 spec 构建的 rig；去掉隐式默认 | P0 |
+| `pymybot/hal.py:468-474` | `self.sim.device("i2c", address)` 按地址查 | v1 不变；spec 校验保证 `(bus,address)` 唯一 | P0 |
+| `pymybot/hal.py:533-540` | SPI 分支同理 | 不变 | — |
+| `pymybot/hal.py:363-364, :966` | `sim://` 路径识别 | 不变（spec 的 `path` 复用同一正则） | — |
+| `pymybot/hal.py:1172-1176` | `render_camera(self.sim.world, ...)` | 从 spec 读取 props 与相机参数 | P3 |
+| `pymybot/serve.py:176-182` | `sim_rig()` **无条件** `default_spider_rig()` | `build_rig(world_spec)`，按当前 robot 选 world | P0 |
+| `pymybot/serve.py:595-604` | `_sim_stream` 变更 key 只含 joints/pose/gimbal | key 纳入 `objects` | P1 |
+| `pymybot/gui/app.py:37, :1102` | `spider_joint_args(state["joints"])` → `set_spider` | 消费 `objects`，按 id 绑定 | P3 |
+| `pymybot/gui/scene3d.py:98-111` | `set_spider(hip, thigh, claw, yaw, pitch)` + `_four()` 截断到 4 | 保留为 v1 兼容包装，内部改为遍历 objects | P3 |
+| `pymybot/source.py:106-111` | `Layout` 三字段 | 增加 `world: Path \| None` | P2 |
+| `pymybot/source.py:145-151` | `RobotSpec` | 增加 `world` | P2 |
+| `pymybot/source.py:194-218` | `_parse_robot()` 解析 root/structure/modules/scripts/prompts | 增加 `world` 严格校验 | P2 |
+| `pymybot/source.py:378-385` | `_layout()` | 解析 `cache/world.toml` | P2 |
+| `pymybot/source.py:388-406` | `_download()` | 复用 `_resolve_path` 下载 world 单节点 | P2 |
+| `docs/dnfs.toml.example` | `[robots.*]` 五种字段 | 增加 `world` 说明与示例 | P2 |
+| `docs/cli.md` | 全局选项表 | 增加 `--world` | P2 |
+| `demos/sim_spider/README.md:77-78` | 注明 CLI 与 GUI rig 不一致 | 迁移后改写该段 | P0 |
+
+---
+
+## 8. 分期与验收
+
+| 阶段 | 内容 | 验收 |
+| --- | --- | --- |
+| **P0 基线** | 先固化回归快照基线；统一 rig 构建入口，消除 `default_rig` / `default_spider_rig` 分叉；内置两份 world spec，行为 bit-for-bit 不变 | 全部 sim 测试与原快照逐字节一致 |
+| **P1 数据化** | 实现 spec 解析 + 严格校验 + 组件类型注册表 + `build_rig()`；常量搬进数据；`snapshot` v2 | `tests/test_sim*.py` 全绿；新增 `test_world_spec.py` 覆盖非法键/悬空引用/越界/`(bus,address)` 冲突 |
+| **P2 dnfs** | `dnfs.toml` 加 `world`，复用缓存/指纹/离线回退；spec 与 structure SQL 同样过静态门禁 | `tests/test_dnfs_source.py` 扩展；断网时回退到上次缓存 |
+| **P3 视图解耦** | QML `Repeater3D` 动态实例；相机按 props 渲染；删除 `spider_joint_args` | `test_gui_scene3d.py` / `test_sim_camera.py` 全绿；加一个⑥腿世界能渲染且相机可见新道具 |
+| **P4 物理可插拔** | 通用连杆/约束或接 MuJoCo | 独立设计，不进第一版 |
+
+回归基线文件（P0 前置）：`tests/test_sim.py`、`test_sim_physics.py`（8 项，含确定性）、`test_sim_camera.py`（4 项）、`test_sim_demo.py`（3 项）、`test_gui_scene3d.py`（2 项）、`test_gui_jointmap.py`（3 项）。建议新增 `tests/fixtures/sim_baseline.json` 保存中立姿态 + 一次 `step(1.0)` 后的 `snapshot()`，作为「一字节不变」的判定依据。
+
+### 8.1 P0 实施记录（已完成）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 新增统一装配入口 | `pymybot/sim.py`：`build_rig(profile, *, world=None)`，`RIG_PROFILES = ("default", "spider")` | 唯一挂载设备的地方；`default_rig()` / `default_spider_rig()` 降级为兼容别名 |
+| 设备按总线寻址 | `pymybot/sim.py`：`SimRig.attach(..., path=None)` / `SimRig.device(kind, identity, path=None)` | 新增 `(kind, path, identity)` 键，保留 `(kind, identity)` 回退，旧 rig 解析结果不变 |
+| HAL 走统一入口 | `pymybot/hal.py`：`sim` 懒加载改 `build_rig("default")`；I2C sim 分支按 `(kind, path, address)` 查找 | SPI 分支原本就按 path 查，未改 |
+| serve 走统一入口 | `pymybot/serve.py`：`sim_rig()` 改 `build_rig("spider")` | GUI / serve / MCP 共享同一个世界 |
+| 回归基线 | 新增 `tests/fixtures/sim_baseline.json`、`tests/test_sim_baseline.py` | 固化中立姿态、PCA9685 解码、一次 `step(1.0)` 后的 snapshot、姿态传感器读值 |
+| 装配契约测试 | 新增 `tests/test_sim_rig.py` | 覆盖 profile 设备集、未知 profile 拒绝、调用方自带 world、兼容别名、路径优先查找、HAL 端到端 |
+
+**P0 未做（有意保留）**：`default` profile 的设备未声明总线路径，保持「任意总线可用」的通用语义；`spider` profile 额外绑定 `sim://spider`。Q2 的行为统一随后单独实施，见 §8.2。
+
+### 8.2 Q2 实施记录（已完成，含行为变化）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 总线路径决定设备 | `pymybot/sim.py`：`SimRig.attach_bus(kind, path, identity, device)` | 只注册 `(kind, path, identity)`，不替换共享设备 |
+| 蜘蛛 rig 成为超集 | `pymybot/sim.py`：`build_rig("spider")` | 挂通用 PoseSensor@0x40、ServoBank@0x20，再挂 `sim://spider` 专用 PCA9685@0x40 |
+| HAL 默认用统一 rig | `pymybot/hal.py`：`sim` 懒加载 → `build_rig("spider")` | CLI 与 GUI / serve / MCP 共享同一个世界 |
+| 查找语义变化 | `SimRig.device("i2c", 0x40)` | 不带路径返回通用姿态传感器；蜘蛛的 PCA9685 需带 `path="sim://spider"` |
+| 端到端验证 | `tests/test_sim_demo.py::test_demo_drives_the_joints_without_an_injected_world` | 不注入 world 的 run 真的写进关节目标 |
+| 真实 dnfs 验证 | 手工（qsont.me `sim-spider` 缓存 + 真实 Lua 驱动） | `s1` → 54.76（期望 55）、`s2` → 149.68（期望 150），关节离开中立姿态 |
+
+**行为变化（已在 CHANGELOG 明说）**：CLI `run` 面对 `sim://spider` 结构时，第一次真正驱动关节；此前 0x40 是只读姿态传感器，写入被静默吞掉而回执仍报 OK。`sim://spider` 之外的任何总线语义不变（仍拿到通用姿态传感器）。
+
+### 8.3 Q3 实施记录（已完成，严格绑定）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 设备绑定到总线 | `pymybot/sim.py`：`SimRig.attach_bus(kind, path, identity, device)` | 只注册 `(kind, path, identity)`；`attach(kind, identity, device)` 保留为「任意总线可用」的共享设备 |
+| 内置 profile 全部绑定 | `pymybot/sim.py`：`build_rig("default" / "spider")` | 姿态传感器 → `sim://imu`、舵机库 → `sim://servo`、PCA9685 → `sim://spider` |
+| 查找键 | `pymybot/hal.py` | I2C 按 `(kind, path, address)` 查找，命中失败再回退共享键 |
+| 可诊断报错 | `pymybot/hal.py` | `sim I2C device is not attached: address 0x40 on sim://other` |
+| 设备清单 | `pymybot/sim.py`：`SimRig.devices()` | 返回 `(kind, path, identity, type)` 行，供 doctor 与诊断使用 |
+
+**行为变化**：结构若访问 rig 未承载的总线（如 `sim://other`），transfer 失败并报出总线与地址，不再静默命中别的芯片。`sim://spider`、`sim://imu`、`sim://servo` 三条既有总线行为不变；真实 dnfs `sim-spider` 资产复验：`s1` → 54.76、`s2` → 149.68，与 Q2 一致。
+
+**与 P1 的衔接**：spec 的 `[[devices]]` 已有 `path` 字段，v1 校验器应把「`(bus,address)` 唯一」收紧为「`(bus,path,address)` 唯一」，正好匹配本阶段的绑定语义。
+
+### 8.4 P1 实施记录（已完成，数据化）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 新增数据层 | `pymybot/world_spec.py` | `JointSpec` / `LegSpec` / `PhysicsSpec` / `BodyShape` / `DeviceSpec` / `BindingSpec` / `PropSpec` / `CameraSpec` / `ViewSpec` / `WorldSpec`；`parse_world_spec()` / `load_world_spec()` |
+| 严格校验 | 同上 | 白名单键、类型与范围、id 唯一、引用完整、joint index 连续、`(bus,path,address)` 唯一、组件类型与颜色枚举、`path` 只允许 `sim://`；未知项一律 `WorldSpecError` |
+| 几何数据化 | `pymybot/sim.py` | `SimWorld` 由 `BodyShape` 驱动：`_leg_support` / `_foot` / `_planted` / `_support_height` / `_advance` 不再写死 4 腿 3 关节与 `LEG_GEOMETRY` / `THIGH_MIRROR` / `SPIDER_NEUTRAL` |
+| 组件注册表 | `pymybot/sim.py`：`COMPONENT_REGISTRY` | `pose_sensor` / `servo_bank` / `pca9685` 的行为留在仓库；spec 只能挑名字，不能引入新行为 |
+| 统一装配路径 | `pymybot/sim.py`：`build_rig_from_spec(spec)` | 内置 profile 与外部 spec 走同一条装配路径；`build_rig(profile, spec=...)` 亦可 |
+| snapshot v2 | `pymybot/sim.py`：`snapshot()` | 追加 `schema_version` 与 `objects`；`gimbal` 字段接线到真实关节 |
+| 推送与变更检测 | `pymybot/serve.py` | `sim.state` 的变更检测 key 纳入 `objects` 的 `(id, position)` |
+| 测试 | 新增 `tests/test_world_spec.py`（24 项） | 合法/非法 spec、悬空引用、重复 id、越界、设备冲突、未知枚举、示例与内置世界等价、加载后的 rig 与内置 rig 一致 |
+
+**物理行为零变化**：基线对比确认 `pose` / `velocity` / `joints` / `contact` / `t` 逐位一致，只有 `gimbal` 从死值 `{0, 0}` 变为真实关节值 `{90, 90}`，并新增 `schema_version` 与 `objects`。
+
+**内置世界与文档示例同源**：内置蜘蛛世界由 `_spider_spec()` 构造，`docs/sim-world-spec.example.toml` 是它的 TOML 等价物；测试断言二者的 joints / legs / devices / bindings / props / camera / view 完全一致，防止漂移。
+
+**仍未做**：spec 尚无接线入口（CLI `--world` 与 dnfs 加载属 P2）；QML 仍用硬编码几何渲染（属 P3）。
+
+### 8.5 P1.5 实施记录（已完成，结构成为拓扑权威）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 读结构拓扑 | `pymybot/world_spec.py`：`parse_structure_topology(text)` | 从结构 SQL 读出舵机、控制器、总线、相机（用项目自带的 `sql.load_structure`） |
+| 合并与交叉校验 | `pymybot/world_spec.py`：`apply_structure(spec, structure, bus_map=...)` | 关节、绑定、设备由结构推导；spec 提供空间与物理；矛盾即报错 |
+| 物理总线显式映射 | 同上 | `bus_map={"i2c-1": "sim://spider"}`；没有隐式回落 |
+| 关节 id 用舵机名 | `pymybot/sim.py`：`SPIDER_SERVO_CHANNELS` | id 归结构（`s1`..`s14`），`index` 归 spec（物理序），两者按名字对齐 |
+| 装配支持结构 | `pymybot/sim.py`：`build_rig_from_spec(spec, structure=..., bus_map=...)` | 结构 + spec 与内置 profile 走同一装配路径 |
+| 测试 | `tests/test_world_spec.py`（+9 项） | 拓扑推导、物理总线需映射、通道/地址/关节冲突报错、demo 结构 + demo spec 重建的 rig 与内置 rig 完全一致 |
+
+**关节 id 变更**：内置蜘蛛世界的关节 id 从 `rb.hip` 一类物理名改为结构的舵机名 `s1`..`s14`；`index`（物理序）、`neutral`、`role`、`mirror` 与腿分组均不变，因此 `snapshot()` 的 joints 数组与 objects 的内容**逐位不变**（基线测试确认）。
+
+依据与实测见 [拓扑推导分析](sim-world-topology-analysis.md)。
+
+### 8.6 P2 实施记录（已完成，world spec 接入运行时）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| dnfs world 映射 | `pymybot/source.py`：`RobotSpec.world`、`_parse_robot()` | 每个 robot 可声明一个 world 节点路径 |
+| 下载与校验 | `pymybot/source.py`：`DnfsSource._download()` | world 节点随子树下载，**下载后立即过 world spec 校验**，坏 spec 不进缓存 |
+| 缓存布局 | `pymybot/source.py`：`Layout.world` | world 落在 `<cache>/world.toml`；离线回退同样可用 |
+| 本地来源 | `pymybot/source.py`：`FilesystemSource(world=...)` | 本地文件源可指定 world |
+| Robot 装配 | `pymybot/robot.py`：`Robot(world_spec=...)` | 结构 + spec 构建 rig；不给 spec 则沿用内置 profile |
+| CLI 入口 | `pymybot/cli.py`：`--world FILE` | dnfs 模式下自动使用 robot 自己的 world |
+| serve 入口 | `pymybot/serve.py` | `session.activate` 与 `agent.ask` 接受 `world`；dnfs 模式自动取 robot 的 world；带自己世界的会话会替换进程共享的世界（3D 视图随之切换） |
+
+**缓存失效**：`_fingerprint` 哈希整棵子树，world 节点变化会自动触发重下，无需额外处理。
+
+**测试**：`tests/test_dnfs_source.py` +2（world 下载到缓存、坏 world 被拒且不进缓存）；`tests/test_world_spec.py` +2（Robot 用 spec 构建世界、无 spec 时保持默认 profile）。
+
+### 8.7 P3 实施记录（已完成，视图解耦）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 相机读世界道具 | `pymybot/sim.py`：`render_camera(world, ..., camera=...)` | 不再硬编码四根柱子；道具来自 `world.props`，颜色走命名调色板，网格范围/焦距/俯仰参数来自 `CameraSpec` |
+| 命名调色板 | `pymybot/sim.py`：`PALETTE` + `palette_rgb()` | spec 只给颜色名，RGB 值在仓库里，远端无法注入任意样式 |
+| 场景数据 | `pymybot/sim.py`：`snapshot()["scene"]` | legs（id/坐标/yaw/中立角/镜像）、props、order、clearColor、parts；坐标已换算成视图单位（毫米） |
+| 归一化腿角 | `pymybot/sim.py`：`scene_legs(state)` | 按 leg id 配对角度，**不再需要位置重排** |
+| QML 数据驱动 | `pymybot/gui/assets/robot_scene.qml` | `Repeater3D { model: view.sceneLegs.length }`，移除 `model: 4` 与内联 `conf` 数组；按 `conf.id` 解析角度 |
+| 前端接线 | `pymybot/gui/scene3d.py`：`set_scene()`；`app.py` | 优先用 `objects` 驱动；`spider_joint_args` 降级为旧协议回退 |
+| snapshot 版本 | `pymybot/sim.py` | `schema_version` 1 → 2 |
+
+**行为变化**：3D 场景不再假定四足。世界没有腿时（generic profile）场景就是空的；世界有几条腿就画几条。`spider_joint_args` 保留但只作为旧场景的回退路径。
+
+**测试**：新增 `tests/test_sim_scene.py`（12 项）：道具进入画面、无高度道具不画、相机参数生效、调色板解析、场景腿描述与角度、无腿世界、QML 不再硬编码、按 id 解析、QML 可解析。
+
+**基线**：`tests/fixtures/sim_baseline.json` 更新，比对改为结构化比较（键序与 tuple/list 等价），因为 `scene` 内嵌 dict 的构造顺序有意义。物理、姿态、关节、objects **逐项未变**。
+
+### 8.8 P4 实施记录（已完成，通用物理）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 倾侧改为平面拟合 | `pymybot/sim.py`：`SimRig._tilt()` | 用各腿的**安装位置**（`hip_x`/`hip_z`）与支撑高度拟合平面，取斜率作为 roll/pitch；不再写死 `left/right/front/back` |
+| 分组仍可选 | 同上 | 世界显式声明 `support_groups` 时优先使用——对"哪条腿和哪条腿配平"的明确陈述高于拟合 |
+| 量纲归一 | 同上 | 斜率乘以腿的有效力矩臂，使结果与旧的支撑高差同量纲（旧公式的 1.2 倍左右稳定），避免"短臂抬高"被误读成更大倾斜 |
+| 支撑模型可选 | `pymybot/world_spec.py`：`PHYSICS_MODELS` | `quadruped_kinematic`（平均，行走时抬腿会下沉）与 `static_support`（取最高，静态支撑时仍有腿托住） |
+| 支撑高度按模型分派 | `pymybot/sim.py`：`_support_height()` | 前者取平均、后者取最大 |
+
+**通用性验证**：3/5/6/8 足均稳定站立且中立姿态无倾斜；抬腿只产生该腿方位对应的倾斜轴（腿 0 在 +x 上时只产生 roll、pitch 恰为 0）；腿越多倾角越小（3 足 2.75° → 4 足 2.06° → 6 足 1.38°）；双腿共轴的退化布局不除零。
+
+**兼容性**：四足的倾侧方向与原公式在六种抬腿情形下**全部一致**；数值为原式的 **0.611 倍**（四种单腿情形下比值恒定，是腿间距决定的几何常数，因平面拟合按全部腿配平，比按两侧配对平均更平滑）；内置蜘蛛世界声明了 `support_groups`，因此行为**逐位不变**。
+
+**测试**：新增 `tests/test_sim_physics_generic.py`（20 项）。
+
+---
+
+## 9. 风险
+
+| 风险 | 缓解 |
+| --- | --- |
+| 远端 spec 撑爆 `Repeater3D` | `[limits]` + 校验器在加载期拒绝，不进运行时 |
+| 双份几何再次漂移 | 单一真值 + `objects` 契约；P3 删除所有重排函数 |
+| 确定性被破坏 | `seed` / `dt` / `spec_version` 必填；`test_physics_is_deterministic` 保持 |
+| 授权被悄悄放宽 | spec 的 `path` 只允许 `sim://` / `sim-*`；`--allow-hardware` 语义不变 |
+| 单位混淆 | spec 统一米；QML 侧只在 delegate 内做 `×1000` 转换，草案已标注现状 mm/m 不一致 |
+| 版本漂移 | `spec_version` 不匹配直接报错，不静默迁移 |
+
+---
+
+## 10. 开放问题（需拍板）
+
+| # | 问题 | 我的建议 |
+| --- | --- | --- |
+| Q1 | v1 物理是否仍限定四足运动学？ | **是**。`[physics].model` 只允许 `quadruped_kinematic`，通用物理留给 P4，避免第一版变成研究项目。 |
+| Q2 | P0 是「保留两份 world spec」还是「统一成 spider 一份」？ | ✅ **已决定并实施**（见 §8.2）：一个 rig 同时挂通用设备与 `sim://spider` 专用 PCA9685，总线路径决定命中谁。CLI 与 GUI 共用同一世界；CLI `run` 现在真的驱动关节（行为变化，已在 CHANGELOG 明说）。 |
+| Q3 | 同一 `0x40` 地址冲突怎么解？ | ✅ **已决定并实施**（见 §8.3）：设备严格绑定到自己的总线，HAL 按 `(kind, path, identity)` 查找，`0x40` 在 `sim://spider` 与 `sim://imu` 上是不同设备。手工 `attach()` 的共享设备仍按地址回退。 |
+| Q4 | 呈现参数（颜色/尺寸）是否也放 dnfs？ | **放**。纯数据无执行风险，但 QML delegate 必须内置，`primitive` 与 `color` 走枚举白名单，禁止任意 QML / mesh 路径。 |
+| Q5 | `[[joints]].index` 兼容数组要留多久？ | v1 保留（`snapshot().joints` 被 GUI 和测试依赖）；v2 起让消费者全部改用 `objects[].id` 后再废弃。 |
+| Q6 | 切换 robot / world 时 `SimWorld` 复用还是重建？ | **每次 activate 重建**，避免上一机器人的 pose/joints 串到下一个。 |
+| Q7 | spec 放 dnfs 后是否需要哈希校验？ | 建议**不需要**，与现有 structure SQL 一致（映射由操作者写、内容经静态校验）；但需在 `docs/security.md` 增补一条明确的信任边界说明。 |
+
+---
+
+## 11. 下一步
+
+本草案评审通过后，建议从 **P0 的回归基线 + rig 统一入口** 开始，一次一个改动，配状态表与文件/行级变更摘要。在此之前不修改任何 `.py` / `.qml` / `.sql` 文件。

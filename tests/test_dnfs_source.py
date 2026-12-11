@@ -40,6 +40,16 @@ DRIVER_PY = (
 I2C_LUA = "-- fake i2c hal\nfunction build(d) return {result='OK'} end\n"
 JUMP_MT = "@Action\nprobe.x;\n1;\n@\n"
 HEAD_MT = "@Action\nprobe.x;\n2;\n@\n"
+WORLD_SPEC_TOML = (
+    'spec_version = 1\n'
+    'name = "unit"\n'
+    '[[joints]]\n'
+    'id = "s1"\n'
+    'index = 0\n'
+    'neutral = 0.0\n'
+    'role = "hip"\n'
+)
+BROKEN_WORLD_TOML = "spec_version = \n"
 
 
 class FakeDnfs:
@@ -60,6 +70,8 @@ class FakeDnfs:
         mybot = self._add(0, "mybot", "# mybot\n")
         a2 = self._add(mybot, "A2", "# structures\n")
         self._add(a2, "spider1.sql", STRUCTURE_SQL)
+        self._add(a2, "spider.world.toml", WORLD_SPEC_TOML)
+        self._add(a2, "broken.world.toml", BROKEN_WORLD_TOML)
         basic = self._add(mybot, "basic", "# drivers\n")
         self._add(basic, "LoopbackProbe.py", DRIVER_PY)
         self._add(basic, "lib/hal/i2c.lua", I2C_LUA)   # title holds a relative path
@@ -141,7 +153,8 @@ def dnfs_server():
         thread.join(timeout=5)
 
 
-def write_config(path, base, cache_dir):
+def write_config(path, base, cache_dir, *, world=None):
+    world_line = f'world = "{world}"\n' if world else ""
     path.write_text(
         f"""
 [server]
@@ -154,15 +167,15 @@ structure = "A2/spider1.sql"
 modules = ["basic"]
 scripts = ["spider", {{ group = "PTU_2", subdir = "spider" }}]
 prompts = "mybot/spider_prompts"
-""",
+{world_line}""",
         encoding="utf-8",
     )
 
 
-def make_source(dnfs_server, tmp_path, *, refresh=False):
+def make_source(dnfs_server, tmp_path, *, refresh=False, world=None):
     base, api = dnfs_server
     config_path = tmp_path / "dnfs.toml"
-    write_config(config_path, base, tmp_path / "cache")
+    write_config(config_path, base, tmp_path / "cache", world=world)
     config = load_dnfs_config(config_path)
     return DnfsSource(config, refresh=refresh), api
 
@@ -329,11 +342,36 @@ def test_serve_resolve_dnfs_helper(dnfs_server, tmp_path):
     config_path = tmp_path / "dnfs.toml"
     write_config(config_path, base, tmp_path / "cache")
     params = _FakeParams({"dnfsConfig": str(config_path), "dnfsRobot": "demo", "refresh": True})
-    structure, mods, scripts, prompts = _resolve_dnfs(params, "demo", None)
+    structure, mods, scripts, prompts, world = _resolve_dnfs(params, "demo", None)
     assert structure.endswith("spider1.sql")
     assert Path(mods[0]).name == "modules"
     assert Path(scripts).name == "scripts"
     assert prompts == "mybot/spider_prompts"
+    assert world is None
+
+
+def test_dnfs_world_spec_reaches_the_cache(dnfs_server, tmp_path):
+    """A robot's world mapping downloads and lands in the cache."""
+    from pymybot.world_spec import load_world_spec
+    source, _ = make_source(dnfs_server, tmp_path, refresh=True,
+                            world="A2/spider.world.toml")
+    layout = source.prepare("demo")
+    assert layout.world is not None and layout.world.is_file()
+    assert layout.world.name == "world.toml"
+    spec = load_world_spec(layout.world)
+    assert spec.name == "unit"
+    assert [joint.id for joint in spec.shape.joints] == ["s1"]
+
+
+def test_a_broken_world_spec_never_reaches_the_cache(dnfs_server, tmp_path):
+    """A world that does not parse is refused before it is installed."""
+    from pymybot.source import SourceError
+    source, _ = make_source(dnfs_server, tmp_path, refresh=True,
+                            world="A2/broken.world.toml")
+    with pytest.raises(SourceError, match="world spec"):
+        source.prepare("demo")
+    cache = Path(tmp_path / "cache")
+    assert not list(cache.rglob("world.toml"))
 
 
 def test_gui_cli_args_emits_dnfs_flags():

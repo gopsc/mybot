@@ -39,10 +39,13 @@ def test_structure_declares_spider_servo_rows():
 def test_servo_pipeline_and_channel_mapping():
     """s*.A goes through Servo.lua (offset/limit/reverse) then PCA9685.lua frames.
 
-    s1 channel 11 -> joint 0, offset -5, max 90   -> 60-5 = 55
-    s2 channel 12 -> joint 1, offset 0,  max -180 -> 180-30 = 150
-    s3 channel 8  -> joint 3, offset 30, max -90  -> 180-(30+30) = 120
-    s4 channel 9  -> joint 4, offset 25, max 180  -> 30+25 = 55
+    The demo robot is calibrated with no offset, so a command lands as written
+    or, on a backwards-mounted servo, mirrored about 180.
+
+    s1 channel 11 -> joint 0, offset 0, max  90 -> 60
+    s2 channel 12 -> joint 1, offset 0, max 180 -> 30
+    s3 channel 8  -> joint 3, offset 0, max -90 -> 180-30 = 150
+    s4 channel 9  -> joint 4, offset 0, max 180 -> 30
     """
     robot, rig = _active_robot()
     try:
@@ -55,10 +58,10 @@ def test_servo_pipeline_and_channel_mapping():
     finally:
         robot.deactivate()
     targets = rig.world.targets
-    assert abs(targets[0] - 55) <= 2
-    assert abs(targets[1] - 150) <= 2
-    assert abs(targets[3] - 120) <= 2
-    assert abs(targets[4] - 55) <= 2
+    assert abs(targets[0] - 60) <= 2
+    assert abs(targets[1] - 30) <= 2
+    assert abs(targets[3] - 150) <= 2
+    assert abs(targets[4] - 30) <= 2
 
 
 def test_servo_limit_clamps():
@@ -73,3 +76,25 @@ def test_servo_limit_clamps():
     finally:
         robot.deactivate()
     assert abs(rig.world.targets[0] - 90) <= 2  # max=90 clamps the commanded 120
+
+
+def test_demo_drives_the_joints_without_an_injected_world():
+    """Q2: a run without an injected world still moves the spider.
+
+    The HAL used to build a rig whose 0x40 was a read-only pose sensor, so
+    this run reported OK while every joint stayed still. The default rig now
+    serves the ``sim://spider`` bus as well.
+    """
+    robot = Robot((DEMO / "spider_sim.sql").read_text(encoding="utf-8"),
+                  module_paths=MODULE_PATHS)
+    robot.active()
+    try:
+        robot.run(
+            "@Action\n"
+            "s1.A spk.F spk.delay;\n"
+            "60   10    20;\n"
+            "@\n",
+            base_dir=str(DEMO / "scripts"), timeout=15)
+    finally:
+        robot.deactivate()
+    assert abs(robot.hal.sim.world.targets[0] - 60) <= 2  # s1: no calibration

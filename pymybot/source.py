@@ -41,6 +41,7 @@ from .qsont_notes import (
     QsontNotesClient,
     QsontNotesError,
 )
+from .world_spec import WorldSpecError, parse_world_spec
 
 
 class SourceError(Exception):
@@ -109,6 +110,7 @@ class Layout:
     structure: Path
     module_paths: tuple[Path, ...]
     scripts_dir: Path
+    world: Path | None = None
 
     def resolve_input(self, value: str) -> Path:
         """Resolve a ``--input`` value against the scripts directory."""
@@ -149,6 +151,7 @@ class RobotSpec:
     modules: tuple[str, ...]
     scripts: tuple[ScriptSpec, ...]
     prompts: str | None = None
+    world: str | None = None
 
 
 @dataclass(frozen=True)
@@ -214,24 +217,35 @@ def _parse_robot(name, entry) -> RobotSpec:
     prompts = entry.get("prompts")
     if prompts is not None and (not isinstance(prompts, str) or not prompts.strip()):
         raise SourceError(f"robot {name!r} 'prompts' must be a non-empty dnfs node path")
+    world = entry.get("world")
+    if world is not None and (not isinstance(world, str) or not world.strip()):
+        raise SourceError(f"robot {name!r} 'world' must be a non-empty dnfs node path")
     return RobotSpec(name=name, root=root, structure=structure,
-                     modules=tuple(raw_modules), scripts=scripts, prompts=prompts)
+                     modules=tuple(raw_modules), scripts=scripts, prompts=prompts,
+                     world=world)
 
 
 class FilesystemSource:
     """The historical behaviour: consume paths exactly as given (no download)."""
 
-    def __init__(self, structure, module_paths=None, scripts_dir=None):
+    def __init__(self, structure, module_paths=None, scripts_dir=None, world=None):
         self._structure = Path(structure)
         self._module_paths = tuple(Path(p) for p in (module_paths or []))
         self._scripts_dir = Path(scripts_dir) if scripts_dir else self._structure.parent
+        self._world = Path(world) if world else None
 
     def prepare(self, robot: str | None = None) -> Layout:
         if not self._structure.is_file():
             raise SourceError(f"structure file not found: {self._structure}")
+        world = None
+        if self._world is not None:
+            if not self._world.is_file():
+                raise SourceError(f"world spec not found: {self._world}")
+            world = self._world.resolve()
         return Layout(structure=self._structure.resolve(),
                       module_paths=tuple(p.resolve() for p in self._module_paths),
-                      scripts_dir=self._scripts_dir.resolve())
+                      scripts_dir=self._scripts_dir.resolve(),
+                      world=world)
 
 
 class DnfsSource:
@@ -380,9 +394,15 @@ class DnfsSource:
         if not structure.is_file():
             raise SourceError(f"cached structure missing: {structure}")
         modules = cache / "modules"
+        world = None
+        if spec.world:
+            world = cache / "world.toml"
+            if not world.is_file():
+                raise SourceError(f"cached world spec missing: {world}")
         return Layout(structure=structure,
                       module_paths=(modules,) if modules.is_dir() else (),
-                      scripts_dir=cache / "scripts")
+                      scripts_dir=cache / "scripts",
+                      world=world)
 
     # -- download ---------------------------------------------------------
     def _download(self, root_id: int, spec: RobotSpec, build: Path) -> None:
@@ -397,6 +417,18 @@ class DnfsSource:
         node = self._resolve_path(root_id, spec.structure)
         data = QsontNotesClient._content_to_bytes(self.client.get_note_content(int(node["id"])), name)
         (robots_dir / name).write_bytes(data)
+        # world spec (optional): the space and physics the structure cannot say.
+        # It is validated before it reaches the cache, so a broken world never
+        # reaches a session.
+        if spec.world:
+            world_node = self._resolve_path(root_id, spec.world)
+            world_data = QsontNotesClient._content_to_bytes(
+                self.client.get_note_content(int(world_node["id"])), "world.toml")
+            try:
+                parse_world_spec(world_data)
+            except WorldSpecError as exc:
+                raise SourceError(f"world spec for robot {spec.name!r} is invalid: {exc}") from None
+            (build / "world.toml").write_bytes(world_data)
         # drivers: fetch only what this structure needs (approach A), not the whole group
         self._download_modules(root_id, spec, modules_dir, data.decode("utf-8", "replace"))
         # action scripts (small set; children are single file names under a subdir)

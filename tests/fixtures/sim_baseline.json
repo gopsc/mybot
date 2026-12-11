@@ -1,0 +1,958 @@
+{
+  "default_after_x": {
+    "contact": true,
+    "gimbal": {
+      "pitch": 0.0,
+      "yaw": 0.0
+    },
+    "joints": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "objects": [
+      {
+        "id": "body",
+        "transform": {
+          "pitch": 0.0,
+          "roll": 0.0,
+          "x": 1.234,
+          "y": 0.12,
+          "yaw": 0.0,
+          "z": 0.0
+        },
+        "type": "body"
+      }
+    ],
+    "pose": {
+      "pitch": 0.0,
+      "roll": 0.0,
+      "x": 1.234,
+      "y": 0.12,
+      "yaw": 0.0,
+      "z": 0.0
+    },
+    "scene": {
+      "clearColor": "slate_950",
+      "legs": [],
+      "order": [],
+      "parts": {},
+      "props": []
+    },
+    "schema_version": 2,
+    "t": 0.0,
+    "velocity": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    }
+  },
+  "default_neutral": {
+    "contact": true,
+    "gimbal": {
+      "pitch": 0.0,
+      "yaw": 0.0
+    },
+    "joints": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "objects": [
+      {
+        "id": "body",
+        "transform": {
+          "pitch": 0.0,
+          "roll": 0.0,
+          "x": 0.0,
+          "y": 0.12,
+          "yaw": 0.0,
+          "z": 0.0
+        },
+        "type": "body"
+      }
+    ],
+    "pose": {
+      "pitch": 0.0,
+      "roll": 0.0,
+      "x": 0.0,
+      "y": 0.12,
+      "yaw": 0.0,
+      "z": 0.0
+    },
+    "scene": {
+      "clearColor": "slate_950",
+      "legs": [],
+      "order": [],
+      "parts": {},
+      "props": []
+    },
+    "schema_version": 2,
+    "t": 0.0,
+    "velocity": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    }
+  },
+  "default_pose_sensor_read": [
+    4,
+    210,
+    0,
+    120,
+    0,
+    0,
+    0,
+    0
+  ],
+  "default_servo_bank_targets": [
+    0.0,
+    0.0,
+    10.0,
+    0.0
+  ],
+  "spider_after_step": {
+    "contact": true,
+    "gimbal": {
+      "pitch": 90.0,
+      "yaw": -45.0
+    },
+    "joints": [
+      89.912,
+      149.678,
+      25.0,
+      90.0,
+      0.0,
+      25.0,
+      90.0,
+      0.0,
+      25.0,
+      90.0,
+      0.0,
+      25.0,
+      -45.0,
+      90.0
+    ],
+    "objects": [
+      {
+        "id": "body",
+        "transform": {
+          "pitch": 0.0984,
+          "roll": -0.0984,
+          "x": -0.0034,
+          "y": 0.0971,
+          "yaw": 0.0073,
+          "z": -0.0004
+        },
+        "type": "body"
+      },
+      {
+        "foot": [
+          0.1751,
+          0.0984
+        ],
+        "id": "rb",
+        "joints": {
+          "claw": 25.0,
+          "hip": 89.912,
+          "thigh": 149.678
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          -0.1634,
+          0.0971
+        ],
+        "id": "lb",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          -0.1634,
+          -0.0971
+        ],
+        "id": "lf",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          0.1634,
+          -0.0971
+        ],
+        "id": "rf",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "id": "gimbal",
+        "joints": {
+          "gimbal_pitch": 90.0,
+          "gimbal_yaw": -45.0
+        },
+        "type": "gimbal"
+      },
+      {
+        "color": "amber",
+        "height": 1.4,
+        "id": "pillar_ne_near",
+        "position": [
+          2.2,
+          0.0,
+          4.5
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "sky",
+        "height": 1.4,
+        "id": "pillar_nw_near",
+        "position": [
+          -2.2,
+          0.0,
+          4.5
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "green",
+        "height": 1.4,
+        "id": "pillar_ne_far",
+        "position": [
+          2.2,
+          0.0,
+          8.0
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "red",
+        "height": 1.4,
+        "id": "pillar_nw_far",
+        "position": [
+          -2.2,
+          0.0,
+          8.0
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "amber",
+        "height": null,
+        "id": "marker_ne",
+        "position": [
+          0.6,
+          0.001,
+          0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "sky",
+        "height": null,
+        "id": "marker_nw",
+        "position": [
+          -0.6,
+          0.001,
+          0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "green",
+        "height": null,
+        "id": "marker_se",
+        "position": [
+          0.6,
+          0.001,
+          -0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "red",
+        "height": null,
+        "id": "marker_sw",
+        "position": [
+          -0.6,
+          0.001,
+          -0.6
+        ],
+        "type": "floor_marker"
+      }
+    ],
+    "pose": {
+      "pitch": 0.0984,
+      "roll": -0.0984,
+      "x": -0.0034,
+      "y": 0.0971,
+      "yaw": 0.0073,
+      "z": -0.0004
+    },
+    "scene": {
+      "clearColor": "slate_950",
+      "legs": [
+        {
+          "armLength": 80.0,
+          "clawNeutral": 25.0,
+          "hipMirror": false,
+          "hipNeutral": 90.0,
+          "id": "rb",
+          "limbLength": 68.0,
+          "thighMirror": false,
+          "thighNeutral": 0.0,
+          "thighOffset": 0.0,
+          "x": 72.0,
+          "y": 120.0,
+          "yaw": -5.7,
+          "z": 88.0
+        },
+        {
+          "armLength": 80.0,
+          "clawNeutral": 25.0,
+          "hipMirror": true,
+          "hipNeutral": 90.0,
+          "id": "lb",
+          "limbLength": 68.0,
+          "thighMirror": false,
+          "thighNeutral": 0.0,
+          "thighOffset": 0.0,
+          "x": -72.0,
+          "y": 120.0,
+          "yaw": -174.3,
+          "z": 88.0
+        },
+        {
+          "armLength": 80.0,
+          "clawNeutral": 25.0,
+          "hipMirror": false,
+          "hipNeutral": 90.0,
+          "id": "lf",
+          "limbLength": 68.0,
+          "thighMirror": false,
+          "thighNeutral": 0.0,
+          "thighOffset": 0.0,
+          "x": -72.0,
+          "y": 120.0,
+          "yaw": 174.3,
+          "z": -88.0
+        },
+        {
+          "armLength": 80.0,
+          "clawNeutral": 25.0,
+          "hipMirror": true,
+          "hipNeutral": 90.0,
+          "id": "rf",
+          "limbLength": 68.0,
+          "thighMirror": false,
+          "thighNeutral": 0.0,
+          "thighOffset": 0.0,
+          "x": 72.0,
+          "y": 120.0,
+          "yaw": 5.7,
+          "z": -88.0
+        }
+      ],
+      "order": [
+        "rb",
+        "rf",
+        "lb",
+        "lf"
+      ],
+      "parts": {
+        "body": {
+          "color": "blue_600",
+          "position": [
+            0.0,
+            0.15,
+            0.0
+          ],
+          "primitive": "cube",
+          "scale": [
+            1.6,
+            0.6,
+            2.0
+          ]
+        },
+        "floor": {
+          "extent": 4.0,
+          "grid_lines": 21,
+          "grid_step": 0.2,
+          "primitive": "rectangle"
+        },
+        "gimbal": {
+          "position": [
+            0.0,
+            0.214,
+            -0.055
+          ],
+          "primitive": "gimbal_2dof"
+        },
+        "sensor_pod": {
+          "color": "cyan_400",
+          "position": [
+            0.0,
+            0.188,
+            -0.055
+          ],
+          "primitive": "cube",
+          "scale": [
+            0.55,
+            0.32,
+            0.55
+          ]
+        }
+      },
+      "props": [
+        {
+          "color": "amber",
+          "height": 1400.0,
+          "id": "pillar_ne_near",
+          "kind": "camera_pillar",
+          "position": [
+            2200.0,
+            0.0,
+            4500.0
+          ]
+        },
+        {
+          "color": "sky",
+          "height": 1400.0,
+          "id": "pillar_nw_near",
+          "kind": "camera_pillar",
+          "position": [
+            -2200.0,
+            0.0,
+            4500.0
+          ]
+        },
+        {
+          "color": "green",
+          "height": 1400.0,
+          "id": "pillar_ne_far",
+          "kind": "camera_pillar",
+          "position": [
+            2200.0,
+            0.0,
+            8000.0
+          ]
+        },
+        {
+          "color": "red",
+          "height": 1400.0,
+          "id": "pillar_nw_far",
+          "kind": "camera_pillar",
+          "position": [
+            -2200.0,
+            0.0,
+            8000.0
+          ]
+        },
+        {
+          "color": "amber",
+          "height": null,
+          "id": "marker_ne",
+          "kind": "floor_marker",
+          "position": [
+            600.0,
+            1.0,
+            600.0
+          ]
+        },
+        {
+          "color": "sky",
+          "height": null,
+          "id": "marker_nw",
+          "kind": "floor_marker",
+          "position": [
+            -600.0,
+            1.0,
+            600.0
+          ]
+        },
+        {
+          "color": "green",
+          "height": null,
+          "id": "marker_se",
+          "kind": "floor_marker",
+          "position": [
+            600.0,
+            1.0,
+            -600.0
+          ]
+        },
+        {
+          "color": "red",
+          "height": null,
+          "id": "marker_sw",
+          "kind": "floor_marker",
+          "position": [
+            -600.0,
+            1.0,
+            -600.0
+          ]
+        }
+      ]
+    },
+    "schema_version": 2,
+    "t": 1.0,
+    "velocity": {
+      "x": 0.0,
+      "y": 0.0042,
+      "z": 0.0
+    }
+  },
+  "spider_joints_before_step": [
+    90.0,
+    0.0,
+    25.0,
+    90.0,
+    0.0,
+    25.0,
+    90.0,
+    0.0,
+    25.0,
+    90.0,
+    0.0,
+    25.0,
+    90.0,
+    90.0
+  ],
+  "spider_neutral": {
+    "contact": true,
+    "gimbal": {
+      "pitch": 90.0,
+      "yaw": 90.0
+    },
+    "joints": [
+      90.0,
+      0.0,
+      25.0,
+      90.0,
+      0.0,
+      25.0,
+      90.0,
+      0.0,
+      25.0,
+      90.0,
+      0.0,
+      25.0,
+      90.0,
+      90.0
+    ],
+    "objects": [
+      {
+        "id": "body",
+        "transform": {
+          "pitch": 0.0,
+          "roll": 0.0,
+          "x": 0.0,
+          "y": 0.12,
+          "yaw": 0.0,
+          "z": 0.0
+        },
+        "type": "body"
+      },
+      {
+        "foot": [
+          0.1634,
+          0.0971
+        ],
+        "id": "rb",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          -0.1634,
+          0.0971
+        ],
+        "id": "lb",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          -0.1634,
+          -0.0971
+        ],
+        "id": "lf",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "foot": [
+          0.1634,
+          -0.0971
+        ],
+        "id": "rf",
+        "joints": {
+          "claw": 25.0,
+          "hip": 90.0,
+          "thigh": 0.0
+        },
+        "type": "leg"
+      },
+      {
+        "id": "gimbal",
+        "joints": {
+          "gimbal_pitch": 90.0,
+          "gimbal_yaw": 90.0
+        },
+        "type": "gimbal"
+      },
+      {
+        "color": "amber",
+        "height": 1.4,
+        "id": "pillar_ne_near",
+        "position": [
+          2.2,
+          0.0,
+          4.5
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "sky",
+        "height": 1.4,
+        "id": "pillar_nw_near",
+        "position": [
+          -2.2,
+          0.0,
+          4.5
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "green",
+        "height": 1.4,
+        "id": "pillar_ne_far",
+        "position": [
+          2.2,
+          0.0,
+          8.0
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "red",
+        "height": 1.4,
+        "id": "pillar_nw_far",
+        "position": [
+          -2.2,
+          0.0,
+          8.0
+        ],
+        "type": "camera_pillar"
+      },
+      {
+        "color": "amber",
+        "height": null,
+        "id": "marker_ne",
+        "position": [
+          0.6,
+          0.001,
+          0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "sky",
+        "height": null,
+        "id": "marker_nw",
+        "position": [
+          -0.6,
+          0.001,
+          0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "green",
+        "height": null,
+        "id": "marker_se",
+        "position": [
+          0.6,
+          0.001,
+          -0.6
+        ],
+        "type": "floor_marker"
+      },
+      {
+        "color": "red",
+        "height": null,
+        "id": "marker_sw",
+        "position": [
+          -0.6,
+          0.001,
+          -0.6
+        ],
+        "type": "floor_marker"
+      }
+    ],
+    "pose": {
+      "pitch": 0.0,
+      "roll": 0.0,
+      "x": 0.0,
+      "y": 0.12,
+      "yaw": 0.0,
+      "z": 0.0
+    },
+    "scene": {
+      "clearColor": "slate_950",
+      "legs": [
+        {
+          "armLength": 80.0,
+          "clawNeutral": 25.0,
+          "hipMirror": false,
+          "hipNeutral": 90.0,
+          "id": "rb",
+          "limbLength": 68.0,
+          "thighMirror": false,
+          "thighNeutral": 0.0,
+          "thighOffset": 0.0,
+          "x": 72.0,
+          "y": 120.0,
+          "yaw": -5.7,
+          "z": 88.0
+        },
+        {
+          "armLength": 80.0,
+          "clawNeutral": 25.0,
+          "hipMirror": true,
+          "hipNeutral": 90.0,
+          "id": "lb",
+          "limbLength": 68.0,
+          "thighMirror": false,
+          "thighNeutral": 0.0,
+          "thighOffset": 0.0,
+          "x": -72.0,
+          "y": 120.0,
+          "yaw": -174.3,
+          "z": 88.0
+        },
+        {
+          "armLength": 80.0,
+          "clawNeutral": 25.0,
+          "hipMirror": false,
+          "hipNeutral": 90.0,
+          "id": "lf",
+          "limbLength": 68.0,
+          "thighMirror": false,
+          "thighNeutral": 0.0,
+          "thighOffset": 0.0,
+          "x": -72.0,
+          "y": 120.0,
+          "yaw": 174.3,
+          "z": -88.0
+        },
+        {
+          "armLength": 80.0,
+          "clawNeutral": 25.0,
+          "hipMirror": true,
+          "hipNeutral": 90.0,
+          "id": "rf",
+          "limbLength": 68.0,
+          "thighMirror": false,
+          "thighNeutral": 0.0,
+          "thighOffset": 0.0,
+          "x": 72.0,
+          "y": 120.0,
+          "yaw": 5.7,
+          "z": -88.0
+        }
+      ],
+      "order": [
+        "rb",
+        "rf",
+        "lb",
+        "lf"
+      ],
+      "parts": {
+        "body": {
+          "color": "blue_600",
+          "position": [
+            0.0,
+            0.15,
+            0.0
+          ],
+          "primitive": "cube",
+          "scale": [
+            1.6,
+            0.6,
+            2.0
+          ]
+        },
+        "floor": {
+          "extent": 4.0,
+          "grid_lines": 21,
+          "grid_step": 0.2,
+          "primitive": "rectangle"
+        },
+        "gimbal": {
+          "position": [
+            0.0,
+            0.214,
+            -0.055
+          ],
+          "primitive": "gimbal_2dof"
+        },
+        "sensor_pod": {
+          "color": "cyan_400",
+          "position": [
+            0.0,
+            0.188,
+            -0.055
+          ],
+          "primitive": "cube",
+          "scale": [
+            0.55,
+            0.32,
+            0.55
+          ]
+        }
+      },
+      "props": [
+        {
+          "color": "amber",
+          "height": 1400.0,
+          "id": "pillar_ne_near",
+          "kind": "camera_pillar",
+          "position": [
+            2200.0,
+            0.0,
+            4500.0
+          ]
+        },
+        {
+          "color": "sky",
+          "height": 1400.0,
+          "id": "pillar_nw_near",
+          "kind": "camera_pillar",
+          "position": [
+            -2200.0,
+            0.0,
+            4500.0
+          ]
+        },
+        {
+          "color": "green",
+          "height": 1400.0,
+          "id": "pillar_ne_far",
+          "kind": "camera_pillar",
+          "position": [
+            2200.0,
+            0.0,
+            8000.0
+          ]
+        },
+        {
+          "color": "red",
+          "height": 1400.0,
+          "id": "pillar_nw_far",
+          "kind": "camera_pillar",
+          "position": [
+            -2200.0,
+            0.0,
+            8000.0
+          ]
+        },
+        {
+          "color": "amber",
+          "height": null,
+          "id": "marker_ne",
+          "kind": "floor_marker",
+          "position": [
+            600.0,
+            1.0,
+            600.0
+          ]
+        },
+        {
+          "color": "sky",
+          "height": null,
+          "id": "marker_nw",
+          "kind": "floor_marker",
+          "position": [
+            -600.0,
+            1.0,
+            600.0
+          ]
+        },
+        {
+          "color": "green",
+          "height": null,
+          "id": "marker_se",
+          "kind": "floor_marker",
+          "position": [
+            600.0,
+            1.0,
+            -600.0
+          ]
+        },
+        {
+          "color": "red",
+          "height": null,
+          "id": "marker_sw",
+          "kind": "floor_marker",
+          "position": [
+            -600.0,
+            1.0,
+            -600.0
+          ]
+        }
+      ]
+    },
+    "schema_version": 2,
+    "t": 0.0,
+    "velocity": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    }
+  },
+  "spider_targets_after_writes": [
+    89.912109375,
+    149.677734375,
+    25.0,
+    90.0,
+    0.0,
+    25.0,
+    90.0,
+    0.0,
+    25.0,
+    90.0,
+    0.0,
+    25.0,
+    -45.0,
+    90.0
+  ]
+}

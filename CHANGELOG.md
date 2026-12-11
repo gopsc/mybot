@@ -29,9 +29,81 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   so expressions, Reflex arguments and driver arguments all see the rounded
   number. It is independent of `precision`, which still only affects rendering,
   and an invalid value is rejected at declaration time like `precision`.
+- A declarative simulation world spec. `pymybot/world_spec.py` parses and
+  validates a TOML world (`spec_version = 1`) that describes the joints, the
+  legs, the physics, the HAL devices, the channel bindings, the scene props,
+  the camera and the 3D view data. Validation is strict: an unknown key, a
+  dangling reference, an out-of-range number, a duplicated id or a repeated bus
+  slot is an error, never a warning. The spec carries no code -- component
+  behaviour stays in `pymybot.sim` behind a registry, so a remote world cannot
+  introduce new behaviour, and a spec may only name a `sim://` bus.
+- The simulator reads its geometry from a body shape instead of hard-coded
+  four-leg constants. `sim.build_rig()` builds the built-in profiles through the
+  same path a loaded world takes, and `sim.build_rig_from_spec()` builds one
+  from a spec. The built-in spider world and
+  `docs/sim-world-spec.example.toml` are asserted to describe the same world.
+- `snapshot()` carries `schema_version` and an `objects` list -- body, legs,
+  gimbal and scene props, each with a stable id and a type -- so a consumer
+  reads named objects instead of guessing a layout. The `gimbal` field now
+  reports the real gimbal joints instead of a value nothing ever wrote.
+- A structure SQL is now the authority for a robot's topology.
+  `world_spec.py` reads a structure's servos, controllers and buses
+  (`parse_structure_topology()`) and merges them into a world spec
+  (`apply_structure()`): the joints, the channel bindings and the controller
+  addresses come from the structure, the spec supplies the space and the
+  physics, and a contradiction between them is an error rather than a guess.
+  A physical bus path cannot be simulated, so it needs an explicit `bus_map`
+  entry; there is no implicit fallback. A spec may still stand on its own --
+  merging is a cross-check, not a requirement.
+- A world spec can now reach the runtime. `dnfs.toml` accepts a `world` node
+  per robot; it is downloaded with the rest of the subtree, validated before
+  it reaches the cache, and used to build the simulated body. The CLI takes
+  `--world FILE`, and `session.activate` and `agent.ask` accept a `world`
+  path. Without one, the built-in profile still applies.
+- The physics reads the body's layout instead of assuming a quadruped. Tilt is
+  now a plane fitted through where each leg mounts and how high it supports the
+  body, so a three-, five-, six- or eight-legged body, or one whose legs are
+  not on the axes, leans correctly. An explicit `support_groups` still wins,
+  and the built-in spider declares one, so its behaviour is unchanged. A new
+  `physics.model` value `static_support` keeps the chassis on its highest
+  support (a body standing on all its legs) alongside the default
+  `quadruped_kinematic`, which averages them and lowers the frame as a leg
+  lifts.
+- The camera and the 3D view read the world instead of hard-coding it. The
+  simulated camera draws the props a world declares (a named palette resolves
+  the colours) and takes its grid, focal length and pitch limits from the camera
+  spec, so the operator decides what the camera sees. The scene receives
+  `snapshot()["scene"]` -- the legs, their mounting geometry, their neutral
+  angles and the props -- and draws exactly those, so a world with six legs or
+  none renders without editing the QML; `schema_version` is now 2.
 
 ### Changed
 
+- Simulation devices are bound to one bus. `sim.build_rig()` attaches the pose
+  sensor to `sim://imu`, the servo bank to `sim://servo` and the PCA9685 to
+  `sim://spider`, so the same address may serve two buses and a structure that
+  reaches for a device it did not declare fails with `sim I2C device is not
+  attached: address 0x40 on sim://...` instead of quietly talking to the wrong
+  chip. A rig assembled by hand with `SimRig.attach()` still answers on every
+  bus.
+- The simulation world is shared instead of split. The HAL builds one rig that
+  holds the generic devices plus the `sim://spider` PCA9685, and the bus path
+  selects the device: `sim://spider` reaches the PCA9685, any other bus
+  reaches the generic pose sensor. A command-line run against a `sim://spider`
+  structure now moves the joints instead of reporting OK while a read-only
+  pose sensor silently swallowed the writes. `SimRig.device("i2c", 0x40)`
+  without a path still returns the generic pose sensor; the spider's PCA9685
+  is `rig.device("i2c", 0x40, path="sim://spider")`.
+- The simulation backend now has one assembly entry point: `sim.build_rig(profile)`
+  builds a rig with the `default` (pose sensor plus servo bank) or `spider`
+  (PCA9685) device set, and `hal.py` and `serve.py` both build through it
+  instead of attaching devices by hand. `default_rig()` and
+  `default_spider_rig()` remain as compatibility aliases.
+- A simulation device can be addressed by its bus path: `SimRig.attach()` takes
+  an optional `path`, and the HAL looks a `sim://` device up by
+  `(kind, path, address)` before falling back to the address-only key. Two
+  buses may therefore share an address, which is what a loaded world spec
+  needs. Existing rigs resolve exactly as before.
 - An `@Alias` no longer retargets an `@Action` device or Reflex call written as a
   bare name: `out.test` now fails at header parsing with the required rewrite in
   the message, and the indirection must be written `$(out).test`. A scalar that

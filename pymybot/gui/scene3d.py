@@ -110,6 +110,34 @@ class RobotScene3D(QWidget):
             ok = self._set("gimbalPitch", float(pitch) - 90.0) and ok
         return ok
 
+    def set_scene(self, state):
+        """Push a whole world snapshot: legs, props and per-leg angles.
+
+        The scene draws what the world declares, so this both describes the
+        body (which legs, where they mount, their neutral angles) and feeds
+        the current angles. Returns False when the snapshot carries no scene,
+        which tells the caller to fall back to the legacy four-leg protocol.
+        """
+        from ..sim import scene_legs
+
+        scene = (state or {}).get("scene") or {}
+        legs = scene.get("legs") or []
+        if not legs:
+            return False
+        values = scene_legs(state)
+        ok = self._set("sceneLegs", legs)
+        ok = self._set("sceneProps", scene.get("props") or []) and ok
+        ok = self._set("sceneOrder", scene.get("order") or []) and ok
+        ok = self._set("legHip", [leg["hip"] for leg in values]) and ok
+        ok = self._set("legThigh", [leg["thigh"] for leg in values]) and ok
+        ok = self._set("legClaw", [leg["claw"] for leg in values]) and ok
+        ok = self._set("legThighMirror", [leg["thighMirror"] for leg in values]) and ok
+        ok = self._set("legX", [leg["x"] for leg in values]) and ok
+        ok = self._set("legZ", [leg["z"] for leg in values]) and ok
+        ok = self._set("legYaw", [leg["yaw"] for leg in values]) and ok
+        ok = self._set("legAngles", [leg["hip"] for leg in values]) and ok
+        return ok
+
     def set_pose(self, roll=0.0, pitch=0.0, height=None, x=None, z=None, yaw=None):
         """Tilt/lift/travel/heading of the body from the physics pose (radians, metres)."""
         ok = self._set("bodyRoll", math.degrees(float(roll)))
