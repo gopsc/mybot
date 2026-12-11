@@ -55,7 +55,7 @@ def test_default_rig_snapshot_follows_the_world_pose():
     assert rig.world.snapshot() == expected["default_neutral"]
     rig.world.x = 1.234
     assert rig.world.snapshot() == expected["default_after_x"]
-    sensor = rig.device("i2c", 0x40)
+    sensor = rig.device("i2c", 0x40, path="sim://imu")
     assert list(sensor.i2c_read(0x40, 8)) == expected["default_pose_sensor_read"]
 
 
@@ -63,6 +63,6 @@ def test_default_rig_servo_bank_writes_joint_targets():
     """The generic servo bank still writes [index, hi, lo] into joint targets."""
     expected = _baseline()
     rig = default_rig()
-    servo = rig.device("i2c", 0x20)
+    servo = rig.device("i2c", 0x20, path="sim://servo")
     servo.i2c_write(0x20, [2, 0x00, 0x64])
     assert [round(value, 9) for value in rig.world.targets] == expected["default_servo_bank_targets"]

@@ -295,6 +295,20 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 
 **行为变化（已在 CHANGELOG 明说）**：CLI `run` 面对 `sim://spider` 结构时，第一次真正驱动关节；此前 0x40 是只读姿态传感器，写入被静默吞掉而回执仍报 OK。`sim://spider` 之外的任何总线语义不变（仍拿到通用姿态传感器）。
 
+### 8.3 Q3 实施记录（已完成，严格绑定）
+
+| 改动 | 位置 | 说明 |
+| --- | --- | --- |
+| 设备绑定到总线 | `pymybot/sim.py`：`SimRig.attach_bus(kind, path, identity, device)` | 只注册 `(kind, path, identity)`；`attach(kind, identity, device)` 保留为「任意总线可用」的共享设备 |
+| 内置 profile 全部绑定 | `pymybot/sim.py`：`build_rig("default" / "spider")` | 姿态传感器 → `sim://imu`、舵机库 → `sim://servo`、PCA9685 → `sim://spider` |
+| 查找键 | `pymybot/hal.py` | I2C 按 `(kind, path, address)` 查找，命中失败再回退共享键 |
+| 可诊断报错 | `pymybot/hal.py` | `sim I2C device is not attached: address 0x40 on sim://other` |
+| 设备清单 | `pymybot/sim.py`：`SimRig.devices()` | 返回 `(kind, path, identity, type)` 行，供 doctor 与诊断使用 |
+
+**行为变化**：结构若访问 rig 未承载的总线（如 `sim://other`），transfer 失败并报出总线与地址，不再静默命中别的芯片。`sim://spider`、`sim://imu`、`sim://servo` 三条既有总线行为不变；真实 dnfs `sim-spider` 资产复验：`s1` → 54.76、`s2` → 149.68，与 Q2 一致。
+
+**与 P1 的衔接**：spec 的 `[[devices]]` 已有 `path` 字段，v1 校验器应把「`(bus,address)` 唯一」收紧为「`(bus,path,address)` 唯一」，正好匹配本阶段的绑定语义。
+
 ---
 
 ## 9. 风险
@@ -316,7 +330,7 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 | --- | --- | --- |
 | Q1 | v1 物理是否仍限定四足运动学？ | **是**。`[physics].model` 只允许 `quadruped_kinematic`，通用物理留给 P4，避免第一版变成研究项目。 |
 | Q2 | P0 是「保留两份 world spec」还是「统一成 spider 一份」？ | ✅ **已决定并实施**（见 §8.2）：一个 rig 同时挂通用设备与 `sim://spider` 专用 PCA9685，总线路径决定命中谁。CLI 与 GUI 共用同一世界；CLI `run` 现在真的驱动关节（行为变化，已在 CHANGELOG 明说）。 |
-| Q3 | 同一 `0x40` 地址冲突怎么解？ | v1 校验器要求 `(bus,address)` 唯一；长期应把 HAL 查表键改为 `(path,address)`，但那会动 `hal.py` 的设备索引，建议放 P2 单独做。 |
+| Q3 | 同一 `0x40` 地址冲突怎么解？ | ✅ **已决定并实施**（见 §8.3）：设备严格绑定到自己的总线，HAL 按 `(kind, path, identity)` 查找，`0x40` 在 `sim://spider` 与 `sim://imu` 上是不同设备。手工 `attach()` 的共享设备仍按地址回退。 |
 | Q4 | 呈现参数（颜色/尺寸）是否也放 dnfs？ | **放**。纯数据无执行风险，但 QML delegate 必须内置，`primitive` 与 `color` 走枚举白名单，禁止任意 QML / mesh 路径。 |
 | Q5 | `[[joints]].index` 兼容数组要留多久？ | v1 保留（`snapshot().joints` 被 GUI 和测试依赖）；v2 起让消费者全部改用 `objects[].id` 后再废弃。 |
 | Q6 | 切换 robot / world 时 `SimWorld` 复用还是重建？ | **每次 activate 重建**，避免上一机器人的 pose/joints 串到下一个。 |

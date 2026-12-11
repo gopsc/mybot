@@ -364,26 +364,18 @@ class SimRig:
         self.world = world or SimWorld()
         self._devices = {}
 
-    def attach(self, kind, identity, device, *, path=None):
-        """Attach a device to the rig.
-
-        ``identity`` is the I2C address, or the bus path for SPI-style buses;
-        that key is what the historic lookup used. Passing ``path`` also
-        registers a ``(kind, path, identity)`` key so two buses can share an
-        address without colliding -- the lookup a world spec needs once it
-        declares devices per bus.
-        """
+    def attach(self, kind, identity, device):
+        """Attach a device that answers on every bus of that kind."""
         self._devices[(kind, identity)] = device
-        if path is not None:
-            self._devices[(kind, path, identity)] = device
         return device
 
     def attach_bus(self, kind, path, identity, device):
-        """Attach a device to one bus path only.
+        """Attach a device that answers on one bus only.
 
-        The device answers for ``(kind, path, identity)`` and does not replace
-        the shared ``(kind, identity)`` device, so a bus can carry its own
-        device while every other bus keeps the generic one.
+        Strict binding is what a world spec needs: every device has an
+        identity on exactly one bus, so two buses may use the same address
+        without colliding and a structure that reaches for a device it did
+        not declare gets a clear "not attached" error.
         """
         self._devices[(kind, path, identity)] = device
         return device
@@ -391,15 +383,26 @@ class SimRig:
     def device(self, kind, identity, path=None):
         """Find an attached device, preferring the bus path when one is given.
 
-        The path-aware key is tried first and the historic ``(kind, identity)``
-        key stays the fallback, so an existing rig keeps resolving exactly as
-        before.
+        The bus-specific key wins; the shared key stays the fallback for rigs
+        assembled with :meth:`attach`.
         """
         if path is not None:
             found = self._devices.get((kind, path, identity))
             if found is not None:
                 return found
         return self._devices.get((kind, identity))
+
+    def devices(self):
+        """List the attached devices as ``(kind, path, identity, type)`` rows."""
+        rows = []
+        for key, device in self._devices.items():
+            if len(key) == 3:
+                kind, path, identity = key
+            else:
+                kind, identity = key
+                path = None
+            rows.append((kind, path, identity, type(device).__name__))
+        return sorted(rows, key=lambda row: (row[0], row[1] or "", row[2]))
 
     def snapshot(self):
         return self.world.snapshot()
@@ -413,13 +416,14 @@ def build_rig(profile="default", *, world=None):
 
     ``profile`` selects a built-in device set:
 
-    - ``default`` -- a read-only pose sensor at 0x40 plus a generic servo bank
-      at 0x20, shared by every bus;
-    - ``spider`` -- the same two generic devices plus a PCA9685 at 0x40 bound
-      to the ``sim://spider`` bus.
+    - ``default`` -- a read-only pose sensor on ``sim://imu`` at 0x40 plus a
+      generic servo bank on ``sim://servo`` at 0x20;
+    - ``spider`` -- the same two devices plus a PCA9685 on ``sim://spider``
+      at 0x40.
 
-    The bus path picks the device: ``sim://spider`` reaches the PCA9685, any
-    other bus reaches the generic pose sensor. That is what lets the CLI and
+    Every device is bound to one bus, so a structure that reaches for a
+    device it did not declare gets a clear "not attached" error instead of
+    silently talking to the wrong chip. That is also what lets the CLI and
     the GUI share one rig instead of two worlds whose 0x40 meant different
     things, and it is the shape a loaded world spec will take.
 
@@ -432,14 +436,14 @@ def build_rig(profile="default", *, world=None):
     if profile == "spider":
         world = world or SimWorld(joints=list(SPIDER_NEUTRAL), targets=list(SPIDER_NEUTRAL))
         rig = SimRig(world)
-        rig.attach("i2c", 0x40, PoseSensor(world, base=0x40))
-        rig.attach("i2c", 0x20, ServoBank(world))
+        rig.attach_bus("i2c", "sim://imu", 0x40, PoseSensor(world, base=0x40))
+        rig.attach_bus("i2c", "sim://servo", 0x20, ServoBank(world))
         rig.attach_bus("i2c", "sim://spider", 0x40, PCA9685Sim(world))
         return rig
     world = world or SimWorld()
     rig = SimRig(world)
-    rig.attach("i2c", 0x40, PoseSensor(world, base=0x40))
-    rig.attach("i2c", 0x20, ServoBank(world))
+    rig.attach_bus("i2c", "sim://imu", 0x40, PoseSensor(world, base=0x40))
+    rig.attach_bus("i2c", "sim://servo", 0x20, ServoBank(world))
     return rig
 
 

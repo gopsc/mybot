@@ -32,6 +32,13 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Simulation devices are bound to one bus. `sim.build_rig()` attaches the pose
+  sensor to `sim://imu`, the servo bank to `sim://servo` and the PCA9685 to
+  `sim://spider`, so the same address may serve two buses and a structure that
+  reaches for a device it did not declare fails with `sim I2C device is not
+  attached: address 0x40 on sim://...` instead of quietly talking to the wrong
+  chip. A rig assembled by hand with `SimRig.attach()` still answers on every
+  bus.
 - The simulation world is shared instead of split. The HAL builds one rig that
   holds the generic devices plus the `sim://spider` PCA9685, and the bus path
   selects the device: `sim://spider` reaches the PCA9685, any other bus
