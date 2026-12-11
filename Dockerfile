@@ -11,6 +11,7 @@ WORKDIR /app
 
 COPY pyproject.toml README.md LICENSE MANIFEST.in build_support.py ./
 COPY pymybot ./pymybot
+COPY formal ./formal
 COPY skills ./skills
 # robots/scripts/modules/prompts are migrated to dnfs and no longer shipped.
 
