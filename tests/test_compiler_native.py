@@ -7,6 +7,12 @@ import re
 
 import pytest
 
+# These regressions build and JIT real LLVM modules via ``backend.prepare``;
+# without the optional compiler extra (llvmlite) the whole module must skip
+# instead of failing. Most tests guard through ``compiled()``, but the
+# ``prepare()``-based ones would otherwise raise ScriptError at collection.
+pytest.importorskip("llvmlite.binding")
+
 from pymybot.actions import ActionRunner
 from pymybot.compiler.abi import OPERATIONS
 from pymybot.compiler.cir import lower
