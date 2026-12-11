@@ -32,6 +32,16 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The simulation backend now has one assembly entry point: `sim.build_rig(profile)`
+  builds a rig with the `default` (pose sensor plus servo bank) or `spider`
+  (PCA9685) device set, and `hal.py` and `serve.py` both build through it
+  instead of attaching devices by hand. `default_rig()` and
+  `default_spider_rig()` remain as compatibility aliases.
+- A simulation device can be addressed by its bus path: `SimRig.attach()` takes
+  an optional `path`, and the HAL looks a `sim://` device up by
+  `(kind, path, address)` before falling back to the address-only key. Two
+  buses may therefore share an address, which is what a loaded world spec
+  needs. Existing rigs resolve exactly as before.
 - An `@Alias` no longer retargets an `@Action` device or Reflex call written as a
   bare name: `out.test` now fails at header parsing with the required rewrite in
   the message, and the indirection must be written `$(out).test`. A scalar that

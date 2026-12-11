@@ -364,32 +364,76 @@ class SimRig:
         self.world = world or SimWorld()
         self._devices = {}
 
-    def attach(self, kind, identity, device):
+    def attach(self, kind, identity, device, *, path=None):
+        """Attach a device to the rig.
+
+        ``identity`` is the I2C address, or the bus path for SPI-style buses;
+        that key is what the historic lookup used. Passing ``path`` also
+        registers a ``(kind, path, identity)`` key so two buses can share an
+        address without colliding -- the lookup a world spec needs once it
+        declares devices per bus.
+        """
         self._devices[(kind, identity)] = device
+        if path is not None:
+            self._devices[(kind, path, identity)] = device
         return device
 
-    def device(self, kind, identity):
+    def device(self, kind, identity, path=None):
+        """Find an attached device, preferring the bus path when one is given.
+
+        The path-aware key is tried first and the historic ``(kind, identity)``
+        key stays the fallback, so an existing rig keeps resolving exactly as
+        before.
+        """
+        if path is not None:
+            found = self._devices.get((kind, path, identity))
+            if found is not None:
+                return found
         return self._devices.get((kind, identity))
 
     def snapshot(self):
         return self.world.snapshot()
 
 
-def default_rig():
-    """A ready-to-use rig: a pose sensor at 0x40 and a servo bank at 0x20."""
-    world = SimWorld()
+RIG_PROFILES = ("default", "spider")
+
+
+def build_rig(profile="default", *, world=None):
+    """Build a simulation rig: the single place where devices are attached.
+
+    ``profile`` selects a built-in device set:
+
+    - ``default`` -- a read-only pose sensor at 0x40 plus a generic servo bank
+      at 0x20, addressable from any bus;
+    - ``spider`` -- one PCA9685 at 0x40 driving 14 leg joints and the gimbal,
+      bound to the ``sim://spider`` bus.
+
+    A world spec (``docs/sim-world-spec.md``) will replace these profiles with
+    loaded data; until then the profiles are the contract, and every caller
+    builds its rig here instead of attaching devices by hand.
+    """
+    if profile not in RIG_PROFILES:
+        raise ValueError(f"unknown simulation profile: {profile!r}")
+    if profile == "spider":
+        world = world or SimWorld(joints=list(SPIDER_NEUTRAL), targets=list(SPIDER_NEUTRAL))
+        rig = SimRig(world)
+        rig.attach("i2c", 0x40, PCA9685Sim(world), path="sim://spider")
+        return rig
+    world = world or SimWorld()
     rig = SimRig(world)
     rig.attach("i2c", 0x40, PoseSensor(world, base=0x40))
     rig.attach("i2c", 0x20, ServoBank(world))
     return rig
 
 
+def default_rig():
+    """Compatibility alias for ``build_rig("default")``."""
+    return build_rig("default")
+
+
 def default_spider_rig():
-    """dnfs 874 layout: one PCA9685 at 0x40 driving 12 leg + 2 gimbal joints."""
-    world = SimWorld(joints=list(SPIDER_NEUTRAL), targets=list(SPIDER_NEUTRAL))
-    rig = SimRig(world)
-    rig.attach("i2c", 0x40, PCA9685Sim(world))
-    return rig
+    """Compatibility alias for ``build_rig("spider")``."""
+    return build_rig("spider")
 
 
 def spider_joint_args(joints):

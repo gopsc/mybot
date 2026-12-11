@@ -177,8 +177,8 @@ class HALManager:
     def sim(self):
         """Shared simulation rig backing ``sim://`` buses (lazily initialised)."""
         if self._sim_rig is None:
-            from .sim import default_rig
-            self._sim_rig = default_rig()
+            from .sim import build_rig
+            self._sim_rig = build_rig("default")
         return self._sim_rig
 
     def call(self, operation: str, *args, cancel_check=None,
@@ -466,7 +466,9 @@ class HALManager:
                 else:
                     out = b""
             elif r.backend == "sim":
-                device = self.sim.device("i2c", address)
+                # Prefer the bus path so two sim buses can share an address;
+                # the rig falls back to the historic address-only lookup.
+                device = self.sim.device("i2c", address, path=r.key[2])
                 if device is None:
                     raise IOError("sim I2C device is not attached")
                 if write and device.i2c_write(address, list(write)) is False:

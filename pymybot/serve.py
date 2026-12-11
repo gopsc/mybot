@@ -177,8 +177,8 @@ class Server:
         """One sim world shared by the robot, the agent and GUI subscribers."""
         with self._sim_lock:
             if self.sim is None:
-                from .sim import default_spider_rig
-                self.sim = default_spider_rig()
+                from .sim import build_rig
+                self.sim = build_rig("spider")
             return self.sim
 
     async def ask_client(self, method, params):
