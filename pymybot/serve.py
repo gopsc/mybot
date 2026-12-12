@@ -19,7 +19,7 @@ import traceback
 import time
 
 from . import __version__
-from .errors import AgentInterrupted, BudgetExceeded, ScriptError
+from .errors import AgentInterrupted, BudgetExceeded
 from .hardware import Budget, ensure_ok, safe_ident
 from .robot import Robot
 from .security import MAX_BODY, SecurityError, checked_text, dumps, read_file
@@ -164,16 +164,17 @@ def _resolve_dnfs(params, robot, module_paths):
 
 
 def _world_rig(world_path, structure_text):
-    """Build a rig from a world spec, or None when no world was named."""
-    if not world_path:
-        return None
-    from .sim import build_rig_from_spec
+    """Build a candidate world without publishing it."""
+    from .sim import build_rig, build_rig_from_spec, build_robot_rig
     from .world_spec import WorldSpecError, load_world_spec
     try:
-        spec = load_world_spec(world_path)
+        if world_path:
+            return build_rig_from_spec(load_world_spec(world_path), structure=structure_text)
+        if structure_text is not None:
+            return build_robot_rig(structure_text)
+        return build_rig("spider")
     except WorldSpecError as exc:
         raise RpcError(INVALID_PARAMS, f"world spec: {exc}") from None
-    return build_rig_from_spec(spec, structure=structure_text)
 
 
 class Server:
@@ -186,9 +187,13 @@ class Server:
         self._write_lock = threading.Lock()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="serve-robot")
         self.robot = None
-        self.sim = None
-        self._sim_lock = threading.Lock()
+        self.active_rig = None
+        self.preview_rig = None
+        self._preview_request = 0
+        self._scene_revision = 0
+        self._displayed_rig = None
         self._sim_task = None
+        self._sim_interval = None
         self.session = None
         self.robot_op = None
         # Ownership includes initialization and cleanup, not just published objects.
@@ -215,32 +220,14 @@ class Server:
     def notify(self, method, params):
         self.send({"method": method, "params": params})
 
-    def sim_rig(self, structure=None):
-        """One sim world shared by the robot, the agent and GUI subscribers.
-
-        ``structure`` is the robot's SQL, and it is the authority for each
-        servo's calibrated offset, its wiring direction and which devices exist.
-        Passing it on the first call keeps the shared world faithful to the
-        hardware; a later call cannot change a world that already exists, which
-        is why the first caller to bring a structure wins.
-
-        With no structure the profile is the only thing that can describe a
-        body, so the spider profile stands in: a viewer that subscribes before a
-        session is activated still gets something to look at, and activating a
-        session replaces it with the world the session actually brought.
-        """
-        with self._sim_lock:
-            if self.sim is None:
-                from .sim import build_rig
-                from .world_spec import WorldSpecError
-                try:
-                    self.sim = build_rig("spider", structure=structure)
-                except (WorldSpecError, ScriptError):
-                    # A structure the world cannot read should not stop the
-                    # viewer; the robot load will report the real problem, and
-                    # the profile is still a usable body.
-                    self.sim = build_rig("spider")
-            return self.sim
+    def sim_rig(self):
+        """Return the current display source without joining its lifecycle."""
+        if self.active_rig is not None:
+            return self.active_rig
+        if self.preview_rig is None:
+            from .sim import build_rig
+            self.preview_rig = build_rig("spider")
+        return self.preview_rig
 
     async def ask_client(self, method, params):
         self.client_seq += 1
@@ -426,11 +413,7 @@ class Server:
         def activate():
             path = Path(robot_path).absolute()
             text = read_file(path)
-            sim = _world_rig(world_path, text) or self.sim_rig(text)
-            if sim is not self.sim:
-                # The 3D view subscribes to this process' world, so a session
-                # that brings its own world replaces it.
-                self.sim = sim
+            sim = _world_rig(world_path, text)
             robot = Robot(text, module_paths=module_paths, camera_src_root=camera,
                           allow_hardware=allow_hardware, vars=bindings, sim=sim)
             robot.structure_path = str(path)
@@ -442,13 +425,14 @@ class Server:
                          "metadata": {col: table.inherited(row, i) for i, col in enumerate(table.header) if col != "name"}}
                         for name, (table, row) in robot._rows(robot.tables).items()
                         if table.name not in {"Alias", "Vars"}]
-            return robot, hardware
+            return robot, hardware, sim
 
         try:
-            robot, hardware = await self.on_worker(activate)
+            robot, hardware, sim = await self.on_worker(activate)
             if cancel.is_set():
                 raise BudgetExceeded("Stop requested; activation rolled back")
             self.robot = robot
+            self.active_rig = sim
             self.session = {"robot": robot.structure_path, "allowHardware": allow_hardware,
                             "scriptsDir": scripts_dir, "since": time.time()}
         except BaseException:
@@ -495,6 +479,7 @@ class Server:
             receipt = await self.on_worker(robot.abort, "operator")
         finally:
             self.robot = None
+            self.active_rig = None
             self.session = None
             self.owner = None
             self.notify("session", self.status())
@@ -553,6 +538,7 @@ class Server:
                 await self.on_worker(self.robot.deactivate)
         finally:
             self.robot = None
+            self.active_rig = None
             self.session = None
             self.owner = None
             self.deactivating = None
@@ -661,9 +647,11 @@ class Server:
         source = params.text("source") or "filesystem"
         module_paths = params.strings("modulePaths") or None
         world_path = params.text("world")
+        self._preview_request += 1
+        request = self._preview_request
         if source == "dnfs":
-            robot, module_paths, _scripts, _prompts, dnfs_world, _root = _resolve_dnfs(
-                params, robot, module_paths)
+            robot, module_paths, _scripts, _prompts, dnfs_world, _root = await asyncio.to_thread(
+                _resolve_dnfs, params, robot, module_paths)
             world_path = world_path or dnfs_world
         if not robot and not world_path:
             return {"ok": False, "reason": "no robot or world named"}
@@ -674,15 +662,10 @@ class Server:
             except OSError as exc:
                 if not world_path:
                     raise RpcError(INVALID_PARAMS, f"cannot read robot {robot}: {exc}") from None
-        sim = None
-        if world_path:
-            sim = await asyncio.to_thread(_world_rig, world_path, structure)
-        if sim is None:
-            # No world of its own: the profile plus the structure is all there is.
-            sim = await asyncio.to_thread(self.sim_rig, structure)
-        else:
-            with self._sim_lock:
-                self.sim = sim
+        sim = await asyncio.to_thread(_world_rig, world_path, structure)
+        if request != self._preview_request or cancel.is_set():
+            return {"ok": False, "reason": "preview superseded or cancelled"}
+        self.preview_rig = sim
         scene = sim.snapshot().get("scene") or {}
         return {"ok": True, "legs": len(scene.get("legs") or []),
                 "parts": len(scene.get("parts") or {}),
@@ -691,8 +674,10 @@ class Server:
     async def m_sim_subscribe(self, ident, params, cancel):
         """Start (or keep) a throttled ``sim.state`` stream for GUI clients."""
         interval = params.integer("intervalMs", 16, 1000, default=66)
-        if self._sim_task is None or self._sim_task.done():
-            self._sim_task = asyncio.ensure_future(self._sim_stream(interval / 1000.0))
+        if self._sim_task is None or self._sim_task.done() or self._sim_interval != interval:
+            await self.m_sim_unsubscribe(ident, params, cancel)
+            self._sim_interval = interval
+            self._sim_task = asyncio.create_task(self._sim_stream(interval / 1000.0))
         return {"ok": True, "intervalMs": interval}
 
     async def m_sim_unsubscribe(self, ident, params, cancel):
@@ -702,27 +687,20 @@ class Server:
         return {"ok": True}
 
     async def _sim_stream(self, dt):
-        rig = self.sim_rig()
-        last = None
+        rig = last = None
         try:
             while True:
-                # The rig can be replaced mid-stream: activating a session brings
-                # its own world, and that world is what the viewer must see. Read
-                # it every tick, and treat a swap as a change so the new scene is
-                # pushed at once instead of after the first differing pose.
-                current = self.sim or rig
+                current = self.sim_rig()
                 if current is not rig:
                     rig, last = current, None
-                rig.world.step(dt)
+                if rig is not self._displayed_rig:
+                    self._scene_revision += 1
+                    self._displayed_rig = rig
                 state = rig.snapshot()
-                # ``t`` advances every tick; only push when the pose changes so
-                # an idle robot does not flood the GUI at the frame rate. The
-                # object list covers the props too, so a scene change reaches
-                # the client even when no joint moved.
-                key = (tuple(state["joints"]), tuple(state["pose"].values()),
-                       state["gimbal"]["yaw"], state["gimbal"]["pitch"],
-                       tuple((item["id"], tuple(item.get("position", ())))
-                             for item in state["objects"]))
+                state["scene_revision"] = self._scene_revision
+                # Subscription is observational; an idle world need not push time alone.
+                key = (state["joints"], state["pose"], state["gimbal"], state["contact"],
+                       state["velocity"], state["objects"], state["scene"])
                 if key != last:
                     last = key
                     try:
@@ -830,6 +808,7 @@ class Server:
                 if self.agent is None:
                     async def open_conversation():
                         self.agent = await self.open_agent(key)
+                        self.active_rig = self.agent.get("rig")
                         self.agent_key = key
                     # Cancellation must not orphan resources created during initialization.
                     await self.finish(asyncio.create_task(open_conversation()),
@@ -948,18 +927,8 @@ class Server:
                                              role=role.name if role is not None else "")
             skills_dir = role.skills_dir if role is not None else (key["skillsDir"] or default_skills_root())
             skills = SkillsLibrary(skills_dir, required=role is not None or key["skillsDir"] is not None)
-            structure = None
-            if key.get("robot"):
-                try:
-                    structure = read_file(key["robot"])
-                except OSError:
-                    # The rig can still stand up from its profile; the robot
-                    # itself will report the missing file when it loads.
-                    structure = None
-            sim = self.sim_rig(structure)
-            if key.get("world"):
-                sim = _world_rig(key["world"], read_file(key["robot"])) or sim
-                self.sim = sim
+            structure = await asyncio.to_thread(read_file, key["robot"]) if key.get("robot") else None
+            sim = await asyncio.to_thread(_world_rig, key.get("world"), structure)
             executor = RobotExecutor(key["robot"], module_paths=key["modulePaths"] or None,
                                      camera_src_root=key["cameraSrcDir"], scripts_dir=key["scriptsDir"],
                                      allow_hardware=key["allowHardware"], read_vars=key["readVars"],
@@ -976,7 +945,7 @@ class Server:
                                    camera_vars=key["cameraVars"], skills=skills, session_log=session_log,
                                    workspace=workspace is not None, enable_shell=key["enableShell"],
                                    mcp_servers=mcp_servers, role=role)
-            return {"session": session, "client": client}
+            return {"session": session, "client": client, "rig": sim}
         except BaseException as exc:
             try:
                 if executor is not None:
@@ -1004,6 +973,7 @@ class Server:
                         print(f"pymybot serve: agent cleanup: {type(exc).__name__}", file=sys.stderr)
             finally:
                 self.agent = self.agent_key = None
+                self.active_rig = None
                 self.notify("session", self.status())
         cancelled = False
         while self.agent is agent:
@@ -1040,6 +1010,10 @@ class Server:
 
     async def shutdown(self):
         self.closing = True
+        task, self._sim_task = self._sim_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         for ident in list(self.requests):
             self.cancel({"id": ident})
         for call in list(self.client_calls.values()):

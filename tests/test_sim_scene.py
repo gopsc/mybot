@@ -287,8 +287,11 @@ def test_the_qml_parses():
     pytest.importorskip("PySide6")
     from PySide6.QtCore import QUrl
     from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtWidgets import QApplication
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
     qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
            / "robot_scene.qml").resolve()
     engine = QQmlEngine()

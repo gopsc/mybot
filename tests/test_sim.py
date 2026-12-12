@@ -77,6 +77,21 @@ def test_pca9685_decodes_leg_and_gimbal_channels():
     assert abs(rig.world.joints[0] - 90) <= 1
 
 
+def test_pca9685_register_read_and_on_write_leave_targets_alone():
+    from pymybot.sim import build_rig
+
+    rig = build_rig("spider")
+    hal = HALManager(sim=rig)
+    bus = hal.call("i2c_open", "sim://spider")
+    before = rig.world.targets[:]
+    register = 0x06 + 4 * 11
+    hal.call("i2c_transfer", bus, 0x40, [register], 4)
+    assert rig.world.targets == before
+    hal.call("i2c_transfer", bus, 0x40, [register, 0, 0], 0)
+    assert rig.world.targets == before
+    hal.close()
+
+
 def test_spider_channel_map_is_complete():
     assert sorted(SPIDER_CHANNELS) == sorted([11, 12, 13, 8, 9, 10, 6, 5, 4, 14, 15, 7, 3, 2])
     assert sorted(SPIDER_CHANNELS.values()) == list(range(14))
@@ -114,7 +129,10 @@ def test_sim_subscribe_streams_world_snapshots():
         started = await server.m_sim_subscribe(1, serve.Params({"intervalMs": 16}), threading.Event())
         assert started["ok"] is True
         first = json.loads(await asyncio.wait_for(out.lines.get(), 2))
-        server.sim_rig().world.set_joint(0, 110)
+        world = server.sim_rig().world
+        assert world.t == 0  # a subscriber cannot start the preview clock
+        world.set_joint(0, 110)
+        world.step(0.1)  # explicit manual step for this otherwise idle preview
         second = json.loads(await asyncio.wait_for(out.lines.get(), 2))
         task = server._sim_task
         await server.m_sim_unsubscribe(2, serve.Params({}), threading.Event())

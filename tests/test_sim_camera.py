@@ -25,6 +25,50 @@ def test_hal_sim_camera_renders_png():
     assert result["b64"] == result["base64"]
 
 
+def test_hal_uses_camera_spec_and_joint_id_even_without_gimbal_object():
+    from dataclasses import replace
+
+    from pymybot.sim import _spider_spec, build_rig_from_spec
+
+    spec = _spider_spec()
+    camera = replace(spec.camera, yaw_joint="s1", width=48, height=32)
+    rig = build_rig_from_spec(replace(spec, camera=camera, limits={"max_objects": 1}))
+    hal = HALManager(sim=rig)
+    handle = hal.call("camera_open", "sim://spider")
+    first = hal.call("camera_capture", handle)
+    assert (first["width"], first["height"]) == (48, 32)
+    rig.world.joints[12] = 180
+    assert hal.call("camera_capture", handle)["b64"] == first["b64"]
+    rig.world.joints[0] = 160
+    assert hal.call("camera_capture", handle)["b64"] != first["b64"]
+    overridden = hal.call("camera_capture", handle, {"width": 80, "height": 60})
+    assert (overridden["width"], overridden["height"]) == (80, 60)
+
+
+def test_camera_combines_body_radians_with_servo_degrees(monkeypatch):
+    import math
+
+    from pymybot.sim import render_camera
+
+    rig = default_spider_rig()
+    world = rig.world
+    real_snapshot = world.snapshot
+
+    def unrounded_heading():
+        state = real_snapshot()
+        state["pose"]["yaw"] = world.yaw
+        return state
+
+    monkeypatch.setattr(world, "snapshot", unrounded_heading)
+    neutral = render_camera(world, 160, 120)
+    world.yaw = math.pi / 2
+    body = render_camera(world, 160, 120)
+    world.yaw = 0
+    world.joints[12] = 180
+    assert body != neutral
+    assert render_camera(world, 160, 120) == body
+
+
 def test_sim_camera_frame_follows_gimbal():
     rig = default_spider_rig()
     hal = HALManager(sim=rig)

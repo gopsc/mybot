@@ -61,7 +61,6 @@ def module_roots(paths=None):
 class Robot:
     def __init__(self, sql_text, *, module_paths=None, camera_src_root=None, stop_event=None, allow_hardware=False,
                  vars=None, sim=None, world_spec=None):
-        from .hal import HALManager
         self.tables = load_structure(check_script(sql_text))
         self.bindings = check_bindings(vars)
         self.module_paths = module_roots(module_paths)
@@ -75,7 +74,8 @@ class Robot:
             from .sim import build_rig_from_spec
             sim = build_rig_from_spec(world_spec, structure=sql_text)
         self.sim = sim
-        self.hal = HALManager(camera_src_root=camera_src_root, sim=sim)
+        self._structure_sql = sql_text
+        self.hal = self._make_hal()
         self.state = "Loaded"
         self.structure_path = ""
         self.deactivate_grace_ms = 30000
@@ -89,6 +89,13 @@ class Robot:
         self._abort_receipt = None
         self._lock = threading.RLock()
         self._metas = {}
+
+    def _make_hal(self):
+        from .hal import HALManager
+        from .sim import build_robot_rig
+
+        return HALManager(camera_src_root=self.camera_src_root, sim=self.sim, realtime_sim=True,
+                          sim_factory=lambda: build_robot_rig(self._structure_sql))
 
     @classmethod
     def from_file(cls, path, **kwargs):
@@ -299,10 +306,7 @@ class Robot:
             if self.state == "Inactive":
                 if any(var.kind == "daemon" and not var._done.is_set() for var in self.registry.values()):
                     raise DriverError("Cannot reactivate while a daemon worker is still exiting")
-                from .hal import HALManager
-                # Reactivation must keep the injected world; dropping it would
-                # route sim:// buses to a fresh shared rig and silently swallow writes.
-                self.hal = HALManager(camera_src_root=self.camera_src_root, sim=self.sim)
+                self.hal = self._make_hal()
             self.registry = Registry()
             self._metas = {}
             self.state = "Active"

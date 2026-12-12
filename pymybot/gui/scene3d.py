@@ -145,6 +145,7 @@ class RobotScene3D(QWidget):
         self.canvas = None
         self.reason = None
         self._described = False
+        self._scene_key = None
         self._allow_show = False
         if _use_3d():
             try:
@@ -204,7 +205,7 @@ class RobotScene3D(QWidget):
 
     def _reset_view(self):
         """Put the camera back where the current world says it stands."""
-        root = self.canvas.rootObject() if hasattr(self, "canvas") else None
+        root = self.canvas.rootObject() if self.canvas is not None else None
         if root is None:
             return
         try:
@@ -295,13 +296,21 @@ class RobotScene3D(QWidget):
         from the simulation beyond it, which is what lets a recorded one be
         replayed or a hand-written one be drawn.
         """
-        scene = (state or {}).get("scene") or {}
-        legs = scene.get("legs") or []
-        parts = scene.get("parts") or {}
-        if not legs and not parts:
-            # Nothing to describe: the caller falls back to the legacy protocol.
+        scene = (state or {}).get("scene")
+        if not isinstance(scene, dict):
+            # An omitted scene is the legacy protocol; an explicit empty scene clears the view.
             return False
+        legs = scene.get("legs") or []
         values = scene_legs(state)
+        key = (state.get("scene_revision"), scene)
+        ok = True
+        if key != self._scene_key:
+            ok = self._describe_scene(scene, legs)
+            if ok:
+                self._scene_key = key
+        return self._apply_scene_pose(state, values, ok)
+
+    def _describe_scene(self, scene, legs):
         ok = self._set("sceneLegs", legs)
         ok = self._set("sceneProps", _scene_props(scene.get("props"))) and ok
         ok = self._set("sceneParts",
@@ -319,7 +328,9 @@ class RobotScene3D(QWidget):
         # Re-frame after a swap: the orbit controller keeps the angle the user
         # last dragged to, which belongs to the previous world's scale.
         self._reset_view()
-        ok = self._set("sceneOrder", scene.get("order") or []) and ok
+        return self._set("sceneOrder", scene.get("order") or []) and ok
+
+    def _apply_scene_pose(self, state, values, ok):
         # The gimbal rides the same state feed as the legs: a snapshot that
         # describes a world still has to move the camera head, otherwise the
         # 3-D gimbal stays at its neutral angle while the servos do move.
