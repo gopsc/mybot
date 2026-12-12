@@ -304,6 +304,8 @@ class RobotScene3D(QWidget):
         replayed or a hand-written one be drawn.
         """
         scene = (state or {}).get("scene")
+        geometry = (state or {}).get("robot_geometry") or {}
+        geometry_ok = self._set("robotGeometry", geometry)
         if not isinstance(scene, dict):
             # An omitted scene is the legacy protocol; an explicit empty scene clears the view.
             return False
@@ -315,7 +317,9 @@ class RobotScene3D(QWidget):
             ok = self._describe_scene(scene, legs)
             if ok:
                 self._scene_key = key
-        return self._apply_scene_pose(state, values, ok)
+        # Dynamic transforms are not scene descriptions: keep the orbit and nodes alive.
+        ok = self._set("instancePoses", state.get("instance_poses") or {}) and ok
+        return self._apply_scene_pose(state, values, ok and geometry_ok)
 
     def _describe_scene(self, scene, legs):
         ok = self._set("sceneLegs", legs)

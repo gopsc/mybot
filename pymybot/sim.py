@@ -294,6 +294,12 @@ class SimWorld:
             self.joints = [_driven(j.neutral, j) for j in ordered]
         if self.targets is None:
             self.targets = list(self.joints)
+        self._engine = None
+        if self.shape.physics.backend == "mujoco":
+            from .mujoco_backend import MujocoBackend
+            self._engine = MujocoBackend(self)
+        elif self.shape.physics.backend != "kinematic":
+            raise WorldSpecError("unknown physics backend")
 
     def _tilt(self):
         """Roll and pitch a body would take from its legs' support heights.
@@ -412,9 +418,9 @@ class SimWorld:
         return sum(heights) / len(heights)
 
     def step(self, dt=None):
-        """Advance joints and a lightweight body physics pass.
+        """Advance one world using the selected backend.
 
-        Joints move toward targets at ``max_rate``; gravity pulls the body down
+        On the default kinematic backend, joints move toward targets at ``max_rate``; gravity pulls the body down
         while leg extension defines the support height; left/right and
         front/back support differences produce damped roll/pitch. Horizontal
         velocity decays with friction. Fixed 120 Hz substeps keep it stable.
@@ -424,11 +430,14 @@ class SimWorld:
             raise ValueError("simulation step must be finite")
         dt = max(0.0, dt)
         with self._lock:
-            remaining = dt
-            while remaining > 1e-9:
-                span = min(remaining, 1.0 / self.shape.physics.substep_hz)
-                self._advance(span)
-                remaining -= span
+            if self._engine is not None:
+                self._engine.step(self, dt)
+            else:
+                remaining = dt
+                while remaining > 1e-9:
+                    span = min(remaining, 1.0 / self.shape.physics.substep_hz)
+                    self._advance(span)
+                    remaining -= span
             self.t += dt
         return dt
 
@@ -496,6 +505,8 @@ class SimWorld:
 
     def _foot(self, leg):
         """Horizontal foot position in the body frame (metres, +z backwards)."""
+        if self._engine is not None:
+            return self._engine.foot(leg)
         spec = self.shape.legs[leg]
         physics = self.shape.physics
         hip_index = self.shape.joint_index(spec.joints[0])
@@ -651,6 +662,10 @@ class SimWorld:
                            "pitch": gimbal.get("gimbal_pitch", 0.0)},
                 "objects": self._objects(),
                 "scene": self.scene(),
+                **({"robot_geometry": self._engine.robot_geometry()}
+                   if self._engine is not None and self.shape.legs else {}),
+                **({"instance_poses": self._engine.instance_poses()}
+                   if self._engine is not None and self.instances else {}),
             }
 
 
@@ -978,6 +993,8 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
                          max_rate=physics.max_rate, gravity=physics.gravity,
                          friction=physics.friction, **spec.state)
     else:
+        if world.shape.physics.backend != spec.shape.physics.backend:
+            raise WorldSpecError("injected world has incompatible physics backend")
         for joint_id in (binding.joint for binding in spec.bindings):
             try:
                 compatible = (world.shape.joint_index(joint_id) == spec.shape.joint_index(joint_id))

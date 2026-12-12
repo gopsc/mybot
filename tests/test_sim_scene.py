@@ -157,7 +157,8 @@ def test_the_qml_draws_the_legs_the_world_sends():
     from pathlib import Path
     qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
            / "robot_scene.qml").read_text(encoding="utf-8")
-    assert "model: view.sceneLegs.length" in qml
+    assert "model: view.solved ? 0 : view.sceneLegs.length" in qml
+    assert "model: view.solved ? view.robotGeometry.links.length : 0" in qml
     assert "view.sceneLegs[index]" in qml
     # The old literals: a fixed leg count and an inline mount table.
     assert "model: 4" not in qml
