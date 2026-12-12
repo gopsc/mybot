@@ -1,0 +1,292 @@
+"""Optional headless MuJoCo backend for the existing leg geometry.
+
+Only generated numeric MJCF is compiled. No external model files or renderer.
+Lengths come from the world spec; chassis dimensions match the spider demo's
+Qt box. Masses, radii and servo gains are simulation fixtures, not measurements.
+"""
+import math
+from xml.etree import ElementTree as ET
+
+from .world_spec import WorldSpecError
+
+
+def _vec(*values):
+    return " ".join(map(str, values))
+
+
+def _collider(body, spec):
+    shape, size = spec["shape"], spec["size"]
+    attrs = {}
+    if shape == "box":
+        size = [x / 2 for x in size]
+    elif shape == "cylinder":
+        size = [size[0], size[1] / 2]
+        attrs["zaxis"] = "0 1 0"
+    ET.SubElement(body, "geom", type=shape, pos=_vec(*spec["center"]), size=_vec(*size),
+                  mass=str(spec["mass"]), contype="4", conaffinity="7", group="3",
+                  friction=_vec(spec["friction"], 0.005, 0.0001), **attrs)
+
+
+def _add_claw(thigh, number, tip, beta, joint, cfg, actuators, tendons, equality):
+    """Opposite hinge axes, equal excursions; tendon length = total opening (rad)."""
+    mount = ET.SubElement(thigh, "body", pos=tip, axisangle=_vec(0, 1, 0, beta))
+    length, r, offset = cfg["length"], cfg["radius"], cfg["outset"]
+    ET.SubElement(mount, "geom", name=f"palm{number}", type="capsule", size=str(r),
+                  fromto=_vec(0, 0, 0, offset, 0, 0), mass=str(cfg["mass"]),
+                  contype="2", conaffinity="1", solref="0.008 1")
+    lo, hi = joint.limits or (0, 180)
+    lo, hi = math.radians(max(0, lo - joint.offset)), math.radians(min(180, hi - joint.offset))
+    if hi <= lo:
+        raise WorldSpecError(f"invalid claw range for {joint.id}")
+    name = f"axis{joint.index}"
+    tendon = ET.SubElement(tendons, "fixed", name=name)
+    for side, sign in (("left", -1), ("right", 1)):
+        label = f"{side}{number}"
+        finger = ET.SubElement(mount, "body", pos=_vec(offset, 0, sign * r))
+        ET.SubElement(finger, "joint", name=label, type="hinge", axis=_vec(0, -sign, 0),
+                      limited="true", range=_vec(lo / 2, hi / 2), armature="0.0001", damping="0.001")
+        ET.SubElement(finger, "geom", name=label, type="capsule", size=str(r),
+                      fromto=_vec(0, 0, 0, length, 0, 0), mass=str(cfg["mass"]),
+                      contype="2", conaffinity="1", priority="1", solref="0.006 1",
+                      friction=_vec(cfg["friction"], 0.001, 0.0001), condim="4")
+        ET.SubElement(tendon, "joint", joint=label, coef="1")
+    ET.SubElement(equality, "joint", joint1=f"left{number}", joint2=f"right{number}",
+                  polycoef="0 1 0 0 0", solref="0.006 1")
+    ET.SubElement(actuators, "position", tendon=name, kp=str(cfg["kp"]), kv=str(cfg["kv"]),
+                  ctrllimited="true", ctrlrange=_vec(lo, hi), forcelimited="true",
+                  forcerange=_vec(-cfg["max_torque"], cfg["max_torque"]))
+
+
+def _model(world):
+    p = world.shape.physics
+    root = ET.Element("mujoco")
+    ET.SubElement(root, "compiler", angle="radian", eulerseq="ZXY")
+    ET.SubElement(root, "option", gravity=_vec(0, -world.gravity, 0), integrator="implicitfast")
+    assets = ET.SubElement(root, "asset")
+    ET.SubElement(assets, "texture", type="skybox", builtin="flat", width="64", height="64",
+                  rgb1="0.93 0.94 0.95", rgb2="0.93 0.94 0.95")
+    ET.SubElement(assets, "material", name="tile", rgba="1 1 1 1", emission="0.35", specular="0")
+    bodies = ET.SubElement(root, "worldbody")
+    # Collision bits: floor 1, articulated robot 2, passive rigid bodies 4.
+    ET.SubElement(bodies, "geom", type="plane", material="tile", size="0 0 0.1", zaxis="0 1 0",
+                  contype="1", conaffinity="0", solref="0.008 1",
+                  friction=_vec(world.friction, 0.005, 0.0001))
+    body = ET.SubElement(bodies, "body", name="base", pos=_vec(world.x, world.y, world.z),
+                         euler=_vec(world.roll, world.pitch, -world.yaw))
+    if not p.rigid_body or p.rigid_body["motion"] == "dynamic":
+        ET.SubElement(body, "freejoint")
+    collision = {"contype": "2", "conaffinity": "1", "solref": "0.008 1",
+                 "friction": _vec(world.friction, 0.005, 0.0001)}
+    if p.rigid_body:
+        _collider(body, p.rigid_body)
+    else:
+        ET.SubElement(body, "geom", type="box", size=_vec(*(v / 2 for v in p.chassis_size)),
+                      mass=str(p.chassis_mass), **collision)
+    actuators = ET.SubElement(root, "actuator")
+    axes = {}
+    claw = p.claw
+    claw_sections = ((ET.SubElement(root, "tendon"), ET.SubElement(root, "equality"))
+                     if claw else None)
+    splay = math.radians(p.splay)
+    radius = p.thigh_radius
+    drop = p.stand_height - p.limb * math.cos(splay) - radius
+    if world.shape.legs and (min(p.limb, p.hip_arm) <= 0 or drop < 0 or p.stand_height <= p.chassis_size[1] / 2):
+        raise WorldSpecError("mujoco: invalid leg lengths or stand_height for spider geometry")
+
+    def hinge(node, joint_id, axis):
+        joint = world.shape.joint_by_id(joint_id)
+        if joint.index in axes:
+            raise WorldSpecError("mujoco: shared leg joints are unsupported")
+        axes[joint.index] = joint
+        name = f"axis{joint.index}"
+        lower, upper = joint.limits or (0.0, 180.0)
+        limits = [math.radians(v - joint.offset - joint.neutral) for v in (lower, upper)]
+        ET.SubElement(node, "joint", name=name, type="hinge", axis=axis, limited="true",
+                      range=_vec(*limits), armature="0.002", damping="0.025")
+        ET.SubElement(actuators, "position", joint=name, kp=str(p.servo_kp), kv=str(p.servo_kv),
+                      ctrllimited="true", ctrlrange=_vec(*limits), forcelimited="true",
+                      forcerange=_vec(-p.max_torque, p.max_torque))
+
+    for number, leg in enumerate(world.shape.legs):
+        beta = math.radians(leg.yaw)
+        x, z = math.cos(beta), -math.sin(beta)
+        hip = ET.SubElement(body, "body", pos=_vec(leg.hip_x, 0, leg.hip_z))
+        hinge(hip, leg.joints[0], "1 0 0")
+        end = _vec(p.hip_arm * x, -drop, p.hip_arm * z)
+        ET.SubElement(hip, "geom", name=f"hip{number}", type="capsule", size=str(p.hip_radius), fromto="0 0 0 " + end,
+                      mass=str(p.hip_mass), **collision)
+        thigh = ET.SubElement(hip, "body", pos=end)
+        hinge(thigh, leg.joints[1], _vec(-z, 0, x))
+        reach = p.limb * math.sin(splay)
+        tip = _vec(reach * x, -p.limb * math.cos(splay), reach * z)
+        ET.SubElement(thigh, "geom", name=f"thigh{number}", type="capsule", size=str(radius), fromto="0 0 0 " + tip,
+                      mass=str(p.thigh_mass), **collision)
+        ET.SubElement(thigh, "site", name=f"foot{number}", pos=tip, size="0.001")
+        if claw_sections is not None:
+            joint = world.shape.joint_by_id(leg.joints[2])
+            if joint.index in axes or joint.role != "claw":
+                raise WorldSpecError("mujoco: a physical claw requires a unique claw joint per leg")
+            axes[joint.index] = joint
+            _add_claw(thigh, number, tip, beta, joint, claw, actuators, *claw_sections)
+    # Append after the primary tree so its joint addresses remain unchanged.
+    instances = {}
+    for i, item in enumerate(world.instances):
+        spec = item.source_spec.shape.physics.rigid_body if item.source_spec else None
+        if not spec:
+            continue  # visual-only models have no inferred collision geometry
+        name = f"instance{i}"
+        node = ET.SubElement(bodies, "body", name=name, pos=_vec(*item.position),
+                             axisangle=_vec(0, 1, 0, math.radians(item.yaw_deg)))
+        if spec["motion"] == "dynamic":
+            ET.SubElement(node, "freejoint")
+        _collider(node, spec)
+        instances[item.id] = name
+    return ET.tostring(root, encoding="unicode"), list(axes.values()), instances
+
+
+class MujocoBackend:
+    def __init__(self, world):
+        try:
+            import mujoco as mj
+        except (ImportError, OSError) as exc:
+            raise WorldSpecError("MuJoCo unavailable; install pymybot[mujoco]") from exc
+        self.mj = mj
+        xml, self.axes, instances = _model(world)
+        try:
+            self.model = mj.MjModel.from_xml_string(xml)
+            self.data = mj.MjData(self.model)
+        except ValueError as exc:
+            raise WorldSpecError(f"mujoco model: {exc}") from exc
+        self.instances = {key: self.model.body(name).id for key, name in instances.items()}
+        self.instance_names = {body: name for name, body in self.instances.items()}
+        self.primary_geoms = {i for i, body in enumerate(self.model.geom_bodyid)
+                              if body and body not in self.instances.values()}
+        roles = ("hip", "thigh")
+        if world.shape.physics.claw:
+            roles += ("palm", "left", "right")
+        self.links = [(leg.id, role, self.model.geom(f"{role}{i}").id)
+                      for i, leg in enumerate(world.shape.legs) for role in roles]
+        self.free = bool(self.model.body_jntnum[1])
+        d = self.data
+        if self.free:
+            d.qvel[:3] = world.vx, world.vy, world.vz
+        # One servo channel can drive two physical joints. Never assume qpos
+        # order follows the actuator or SQL declaration order.
+        claws = {world.shape.joint_index(leg.joints[2]): i for i, leg in enumerate(world.shape.legs)
+                 if world.shape.physics.claw}
+        self.claws = {world.shape.legs[claws[j.index]].id: (k, claws[j.index])
+                      for k, j in enumerate(self.axes) if j.index in claws}
+        self.zeros = []
+        for k, joint in enumerate(self.axes):
+            value = world.joints[joint.index]
+            raw = 180 - value if joint.mirror else value
+            zero = joint.offset + (0 if joint.index in claws else joint.neutral)
+            self.zeros.append(zero)
+            low, high = self.model.actuator_ctrlrange[k]
+            d.ctrl[k] = min(high, max(low, math.radians(raw - zero)))
+            if joint.index in claws:
+                for side in ("left", "right"):
+                    d.joint(f"{side}{claws[joint.index]}").qpos[0] = d.ctrl[k] / 2
+            else:
+                d.joint(f"axis{joint.index}").qpos[0] = d.ctrl[k]
+        self.dynamic_indices = {joint.index for joint in self.axes}
+        self.hz = max(500.0, world.shape.physics.substep_hz)
+        mj.mj_forward(self.model, d)
+        if self.free:
+            d.qvel[3:6] = -world.yaw_rate * d.xmat[1, 3:6]
+        self._publish(world)
+
+    def robot_geometry(self):
+        """World-space collision geometry, not the joints' local pivot frames.
+
+        MJCF fromto points local +Z toward the first (proximal) endpoint.
+        The distal cap centre is therefore at -half_length on the same axis.
+        """
+        d, model = self.data, self.model
+        links = []
+        quat = d.xquat[1].copy()
+        for leg, role, geom in self.links:
+            self.mj.mju_mat2Quat(quat, d.geom_xmat[geom])
+            radius, half = model.geom_size[geom, :2]
+            links.append({"leg": leg, "role": role, "position": d.geom_xpos[geom].tolist(),
+                          "quat": quat.tolist(), "radius": float(radius), "halfLength": float(half)})
+        box = model.body_geomadr[1]
+        return {"position": d.geom_xpos[box].tolist(), "quat": d.xquat[1].tolist(),
+                "size": (2 * model.geom_size[box]).tolist(), "links": links,
+                "physicalClaws": bool(self.claws)}
+
+    def claw_state(self):
+        """Report measured aperture and contact, not a claim of a successful grasp."""
+        d = self.data
+        touching = {}
+        for contact in d.contact:
+            if contact.efc_address < 0:
+                continue
+            a, b = contact.geom
+            for geom, peer in ((a, b), (b, a)):
+                names = touching.setdefault(geom, set())
+                name = self.instance_names.get(self.model.geom_bodyid[peer])
+                if name is not None:
+                    names.add(name)
+        result = {}
+        for leg, (k, i) in self.claws.items():
+            left, right = (self.model.geom(f"{side}{i}").id for side in ("left", "right"))
+            radius, half = self.model.geom_size[left, :2]
+            tips = [d.geom_xpos[g] - half * d.geom_xmat[g][2::3] for g in (left, right)]
+            result[leg] = {"opening_deg": math.degrees(d.actuator_length[k]),
+                           "gap_m": max(0.0, float(math.dist(*tips) - 2 * radius)),
+                           "torque_nm": float(d.actuator_force[k]),
+                           "left_contact": left in touching, "right_contact": right in touching,
+                           "shared_instances": sorted(touching.get(left, set()) & touching.get(right, set()))}
+        return result
+
+    def instance_poses(self):
+        return {key: {"position": self.data.xpos[i].tolist(), "quat": self.data.xquat[i].tolist()}
+                for key, i in self.instances.items()}
+
+    def step(self, world, dt):
+        if not dt:
+            return
+        count = max(1, math.ceil(dt * self.hz))
+        span = dt / count
+        self.model.opt.timestep = span
+        d = self.data
+        rate = math.radians(world.max_rate * span)
+        for _ in range(count):
+            for k, joint in enumerate(self.axes):
+                value = world.targets[joint.index]
+                raw = 180 - value if joint.mirror else value
+                target = math.radians(raw - self.zeros[k])
+                low, high = self.model.actuator_ctrlrange[k]
+                delta = min(high, max(low, target)) - d.ctrl[k]
+                d.ctrl[k] += max(-rate, min(rate, delta))
+            self.mj.mj_step(self.model, d)
+        # mj_step leaves derived transforms and contacts at the pre-integration pose.
+        self.mj.mj_forward(self.model, d)
+        self._publish(world)
+        limit = world.max_rate * dt
+        for i, value in enumerate(world.joints):
+            if i not in self.dynamic_indices:
+                world.joints[i] += max(-limit, min(limit, world.targets[i] - value))
+
+    def _publish(self, world):
+        d = self.data
+        world.x, world.y, world.z = map(float, d.xpos[1])
+        if self.free:
+            world.vx, world.vy, world.vz = map(float, d.qvel[:3])
+        r = d.xmat[1].reshape(3, 3)
+        world.pitch = math.atan2(-r[1, 2], math.hypot(r[1, 0], r[1, 1]))
+        world.roll = math.atan2(r[1, 0], r[1, 1])
+        yaw = math.atan2(-r[0, 2], r[2, 2])
+        world.yaw += math.remainder(yaw - world.yaw, math.tau)
+        world.yaw_rate = -float(r[1] @ d.qvel[3:6]) if self.free else 0.0
+        world.contact = any(c.geom1 in self.primary_geoms or c.geom2 in self.primary_geoms
+                            for c in d.contact)
+        for k, joint in enumerate(self.axes):
+            raw = math.degrees(d.actuator_length[k]) + self.zeros[k]
+            world.joints[joint.index] = 180 - raw if joint.mirror else raw
+
+    def foot(self, index):
+        d = self.data
+        local = d.xmat[1].reshape(3, 3).T @ (d.site_xpos[index] - d.xpos[1])
+        return float(local[0]), float(local[2])

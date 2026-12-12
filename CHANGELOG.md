@@ -6,6 +6,30 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.1] – 2026-12-13
+
+### Changed
+
+- Use white floor tiles with dark seams in the simulator and its camera views.
+
+### Fixed
+
+- Show the first simulator frame without requiring a model switch, including on
+  Windows when the selected world uses MuJoCo.
+- Refresh the simulator when passive objects move even if the robot stays still.
+
+## [0.10.0] – 2026-12-13
+
+### Added
+
+- Optional `pymybot[mujoco]` physics backend with scene-level solver selection,
+  reusable rigid body models and shared contacts. The default remains `kinematic`.
+- Qt renders solved chassis, link and finger transforms. The MuJoCo first-person
+  camera renders instances with depth occlusion and requires offscreen OpenGL.
+- Paired physical fingers use existing servo channels. Claw snapshots identify
+  shared contacts. A regression exercises lifting, moving and releasing a block
+  initially placed between the fingers; it does not perform autonomous targeting.
+
 ## [0.9.1] – 2026-12-13
 
 ### Added

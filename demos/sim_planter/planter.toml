@@ -33,9 +33,17 @@ yaw = 0.0
 roll = 0.0
 pitch = 0.0
 
-# 花盆不漏、不翻、不受力：静止物体，物理只提供位置。
+# 独立轻量预览保持静止。刚体尺寸取自 view.pot，质量和摩擦仅作演示，未实测。
 [physics]
 model = "static_support"
+
+[physics.rigid_body]
+motion = "dynamic"
+shape = "cylinder"
+size = [0.07, 0.12] # 半径、全高（米）
+center = [0.0, 0.06, 0.0]
+mass = 0.35
+friction = 0.6
 
 # 没有关节。传感器走设备注册表，不走关节表。
 [[devices]]

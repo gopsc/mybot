@@ -1,0 +1,21 @@
+# 夹持测试块：9 × 16 × 5 mm，质量和摩擦为模拟测试值。
+spec_version = 1
+name = "claw-block"
+joints = []
+
+[physics.rigid_body]
+motion = "dynamic"
+shape = "box"
+size = [0.009, 0.016, 0.005]
+center = [0, 0.008, 0]
+mass = 0.006
+friction = 1.0
+
+[view]
+order = []
+
+[view.body]
+primitive = "cube"
+position = [0, 0.008, 0]
+scale = [0.09, 0.16, 0.05]
+color = "red"

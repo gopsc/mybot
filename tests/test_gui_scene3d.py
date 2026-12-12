@@ -52,6 +52,10 @@ def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
     b_part = b.findChild(QObject, "pot").property("scenePosition")
     assert (a_part.x(), a_part.z()) == pytest.approx((600, 0), abs=0.01)
     assert (b_part.x(), b_part.z()) == pytest.approx((-500, -100), abs=0.01)
+    assert root.setProperty("instancePoses", {"a": {"position": [0.3, 0.2, 0.1], "quat": [0, 0, 1, 0]}})
+    app.processEvents()
+    moved = a.findChild(QObject, "pot").property("scenePosition")
+    assert (moved.x(), moved.y(), moved.z()) == pytest.approx((200, 200, 100), abs=0.01)
     assert root.setProperty("sceneInstances", [])
     app.processEvents()
     root.deleteLater()
@@ -150,6 +154,30 @@ def _scene_snapshot(parts=None, **gimbal):
         "scene": {"legs": [{"id": "lf", "x": 0.1, "z": 0.1, "yaw": 0.0}],
                   "parts": parts if parts is not None else {"floor": {}}, "order": []},
     }
+
+
+@pytest.mark.parametrize("frame_first", [True, False])
+def test_static_first_frame_needs_no_model_switch(monkeypatch, frame_first):
+    from PySide6.QtWidgets import QWidget
+
+    widget, _ = _patched_scene(monkeypatch)
+    widget.canvas = QWidget(widget)
+    widget.canvas.hide()
+    widget.show()
+    try:
+        if frame_first:
+            assert widget.set_scene(_scene_snapshot())
+        else:
+            widget.allow_show(True)
+        assert not widget.canvas.isVisible()
+        if frame_first:
+            widget.allow_show(True)
+        else:
+            assert widget.set_scene(_scene_snapshot())
+        _app().processEvents()
+        assert widget.canvas.isVisible()
+    finally:
+        widget.close()
 
 
 def test_pose_updates_preserve_orbit_until_scene_switch(monkeypatch):

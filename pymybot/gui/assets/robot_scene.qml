@@ -15,6 +15,11 @@ View3D {
     property var sceneProps: []
     property var sceneParts: []
     property var sceneInstances: []
+    property var instancePoses: ({})
+    property var robotGeometry: ({})
+    readonly property bool solved: !!robotGeometry.links
+    function worldPoint(p) { return Qt.vector3d(1000*p[0], 1000*p[1], 1000*p[2]) }
+    function worldRotation(q) { return Qt.quaternion(q[0], q[1], q[2], q[3]) }
     // The grid the floor is drawn with, in scene millimetres. A world that
     // describes a 14 cm planter needs a finer grid than one describing a
     // two-metre quadruped, so the spacing comes from the world.
@@ -137,7 +142,7 @@ View3D {
     property real cameraPitch: -24
     anchors.fill: parent
     environment: SceneEnvironment {
-        clearColor: "#0a0e14"
+        clearColor: "#edf0f3"
         backgroundMode: SceneEnvironment.Color
         antialiasingMode: SceneEnvironment.MSAA
     }
@@ -161,7 +166,10 @@ View3D {
             }
         }
     }
-    DirectionalLight { eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.6 }
+    DirectionalLight {
+        eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.4
+        ambientColor: "#505050"
+    }
     DirectionalLight {
         eulerRotation.x: -120
         eulerRotation.y: -40
@@ -175,18 +183,20 @@ View3D {
     Node {
         id: robot
         visible: view.sceneLegs.length > 0
-        x: view.bodyX
-        z: view.bodyZ
-        y: view.bodyLift
-        eulerRotation.y: view.bodyYaw
-        eulerRotation.x: view.bodyPitch
-        eulerRotation.z: view.bodyRoll
+        objectName: "robotRoot"
+        position: view.solved ? view.worldPoint(view.robotGeometry.position)
+                              : Qt.vector3d(view.bodyX, view.bodyLift, view.bodyZ)
+        rotation: view.solved ? view.worldRotation(view.robotGeometry.quat)
+                              : Quaternion.fromEulerAngles(view.bodyPitch, view.bodyYaw, view.bodyRoll)
+        // The pod and gimbal are decorations relative to the chassis centre.
+        readonly property real originY: view.solved ? view.bodyPartY : 0
 
-        // body
         Model {
+            objectName: "chassisBox"
             source: "#Cube"
-            y: view.bodyPartY
-            scale: Qt.vector3d(view.bodyPartScaleX, view.bodyPartScaleY, view.bodyPartScaleZ)
+            y: view.bodyPartY - robot.originY
+            scale: view.solved ? view.worldPoint(view.robotGeometry.size).times(0.01)
+                               : Qt.vector3d(view.bodyPartScaleX, view.bodyPartScaleY, view.bodyPartScaleZ)
             materials: PrincipledMaterial {
                 baseColor: "#2563eb"
                 metalness: 0.5
@@ -196,7 +206,7 @@ View3D {
         // front sensor pod
         Model {
             source: "#Cube"
-            y: view.podY
+            y: view.podY - robot.originY
             z: view.podZ
             scale: Qt.vector3d(view.podScaleX, view.podScaleY, view.podScaleZ)
             materials: PrincipledMaterial {
@@ -212,7 +222,7 @@ View3D {
         // and tilting nods it about the axles instead of spinning a solid box.
         Model {
             source: "#Cylinder"
-            y: view.gimbalBaseY
+            y: view.gimbalBaseY - robot.originY
             z: view.gimbalZ
             scale: Qt.vector3d(0.30, 0.10, 0.30)
             materials: PrincipledMaterial {
@@ -223,7 +233,7 @@ View3D {
         }
         Node {
             id: gimbalYawNode
-            y: view.gimbalY
+            y: view.gimbalY - robot.originY
             z: view.gimbalZ
             eulerRotation.y: view.gimbalYaw
 
@@ -344,7 +354,7 @@ View3D {
         // fixed outboard; the leg is one rigid limb ending in a claw (the third
         // servo opens/closes it).
         Repeater3D {
-            model: view.sceneLegs.length
+            model: view.solved ? 0 : view.sceneLegs.length
             delegate: Node {
                 property var conf: view.sceneLegs[index]
                 position: Qt.vector3d(conf.x, conf.y, conf.z)
@@ -471,14 +481,78 @@ View3D {
         }
     }
 
-    // floor at y=0 with a visible grid
+    // Solver capsules already live in world space. Never parent these to robot.
+    // Use a count model so that updating the snapshot retains the Qt nodes.
+    Repeater3D {
+        model: view.solved ? view.robotGeometry.links.length : 0
+        delegate: Node {
+            id: link
+            required property int index
+            readonly property var geom: view.solved ? view.robotGeometry.links[index] : null
+            readonly property real half: geom ? geom.halfLength * 1000 : 0
+            readonly property real diameterScale: geom ? geom.radius * 20 : 0
+            readonly property bool lower: !!geom && geom.role === "thigh"
+            objectName: geom ? "link:" + geom.leg + ":" + geom.role : ""
+            position: geom ? view.worldPoint(geom.position) : Qt.vector3d(0, 0, 0)
+            rotation: geom ? view.worldRotation(geom.quat) : Qt.quaternion(1, 0, 0, 0)
+            PrincipledMaterial {
+                id: alloy
+                baseColor: link.lower ? "#9aa7b4" : (link.geom && (link.geom.role === "left" || link.geom.role === "right") ? "#d49743" : "#475569")
+                metalness: 0.65
+                roughness: 0.4
+            }
+            Model {
+                source: "#Cylinder"
+                // Qt cylinders use local Y; MuJoCo capsules use local Z.
+                eulerRotation.x: 90
+                scale: Qt.vector3d(link.diameterScale, link.half / 50, link.diameterScale)
+                materials: [alloy]
+            }
+            Model {
+                source: "#Sphere"
+                z: link.half
+                scale: Qt.vector3d(link.diameterScale, link.diameterScale, link.diameterScale)
+                materials: [alloy]
+            }
+            Model {
+                objectName: "distalCap"
+                source: "#Sphere"
+                z: -link.half
+                scale: Qt.vector3d(link.diameterScale, link.diameterScale, link.diameterScale)
+                materials: [alloy]
+            }
+            // Older models without physical fingers keep the visual servo animation.
+            Repeater3D {
+                model: link.lower && !view.robotGeometry.physicalClaws ? 2 : 0
+                delegate: Node {
+                    required property int index
+                    readonly property real sign: index === 0 ? 1 : -1
+                    readonly property real length: Math.min(26, link.half)
+                    z: -link.half + length
+                    x: sign * link.diameterScale * 45
+                    eulerRotation.y: link.geom ? -sign * (view.clawOf(link.geom.leg) || 0) / 2 : 0
+                    Model {
+                        source: "#Cube"
+                        z: -parent.length / 2
+                        scale: Qt.vector3d(0.045, 0.07, parent.length / 100)
+                        materials: PrincipledMaterial { baseColor: "#334155"; metalness: 0.6 }
+                    }
+                }
+            }
+        }
+    }
+
+    // White tiles, with narrow black joints independent of scene scale.
+    readonly property real floorSpan: Math.max(1, gridLines - 1) * gridStep / 100
+    readonly property real seam: Math.max(0.008, Math.min(0.03, gridStep * 0.00012))
     Model {
         source: "#Rectangle"
         y: 0
-        scale: Qt.vector3d(40, 40, 1)
+        scale: Qt.vector3d(view.floorSpan, view.floorSpan, 1)
         eulerRotation.x: -90
         materials: PrincipledMaterial {
-            baseColor: "#1f2937"
+            baseColor: "#ffffff"
+            lighting: PrincipledMaterial.NoLighting
             roughness: 0.95
             cullMode: Material.NoCulling
         }
@@ -490,8 +564,8 @@ View3D {
             delegate: Model {
                 source: "#Cube"
                 position: Qt.vector3d(0, 0, (index - view.gridHalf) * view.gridStep)
-                scale: Qt.vector3d(view.gridStep * 0.2, 0.06, 0.06)
-                materials: PrincipledMaterial { baseColor: "#475569"; roughness: 1.0 }
+                scale: Qt.vector3d(view.floorSpan, 0.004, view.seam)
+                materials: PrincipledMaterial { baseColor: "#090909"; lighting: PrincipledMaterial.NoLighting }
             }
         }
         Repeater3D {
@@ -499,8 +573,8 @@ View3D {
             delegate: Model {
                 source: "#Cube"
                 position: Qt.vector3d((index - view.gridHalf) * view.gridStep, 0, 0)
-                scale: Qt.vector3d(0.06, 0.06, view.gridStep * 0.2)
-                materials: PrincipledMaterial { baseColor: "#475569"; roughness: 1.0 }
+                scale: Qt.vector3d(view.seam, 0.004, view.floorSpan)
+                materials: PrincipledMaterial { baseColor: "#090909"; lighting: PrincipledMaterial.NoLighting }
             }
         }
     }
@@ -555,8 +629,13 @@ View3D {
             id: instanceRoot
             required property var modelData
             objectName: modelData.id
-            position: view.propPosition(modelData.px, modelData.py, modelData.pz)
-            eulerRotation.y: modelData.yaw
+            readonly property var pose: Object.prototype.hasOwnProperty.call(view.instancePoses, modelData.id)
+                                         ? view.instancePoses[modelData.id] : null
+            position: pose ? view.propPosition(pose.position[0], pose.position[1], pose.position[2])
+                           : view.propPosition(modelData.px, modelData.py, modelData.pz)
+            rotation: pose ? Qt.quaternion(pose.quat[0], pose.quat[1], pose.quat[2], pose.quat[3])
+                           : Qt.quaternion(Math.cos(modelData.yaw * Math.PI / 360), 0,
+                                           Math.sin(modelData.yaw * Math.PI / 360), 0)
             Repeater3D {
                 model: instanceRoot.modelData.parts
                 delegate: ScenePart {}

@@ -176,6 +176,18 @@ class PhysicsSpec:
     stand_height: float = 0.12
     ground_height: float = 0.02
     support_groups: dict = field(default_factory=dict)
+    backend: str = "kinematic"
+    chassis_mass: float = 0.65
+    hip_mass: float = 0.045
+    thigh_mass: float = 0.035
+    chassis_size: tuple = (0.16, 0.06, 0.20)
+    hip_radius: float = 0.009
+    thigh_radius: float = 0.008
+    servo_kp: float = 16.0
+    servo_kv: float = 0.38
+    max_torque: float = 1.0
+    rigid_body: dict | None = None
+    claw: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -313,7 +325,10 @@ class WorldSpec:
 _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
                    "limits", "state", "physics", "joints", "legs", "devices",
                    "bindings", "props", "camera", "view", "instances", "primary")
-_SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances")
+_SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt", "physics")
+_ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
+_BODY_SCALARS = ("chassis_mass", "hip_mass", "thigh_mass", "hip_radius", "thigh_radius",
+                 "servo_kp", "servo_kv", "max_torque")
 _MAX_INSTANCES = 32
 _MAX_MODEL_PARTS = 64
 _MODEL_PRIMITIVES = ("cube", "cylinder", "sphere")
@@ -322,7 +337,7 @@ _WINDOWS_DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(
                          *(f"lpt{i}" for i in range(10))}
 _LIMIT_KEYS = ("max_objects", "max_joints", "max_props")
 _STATE_KEYS = ("x", "y", "z", "yaw", "roll", "pitch")
-_PHYSICS_KEYS = ("model", "gravity", "friction", "substep_hz", "max_rate",
+_PHYSICS_KEYS = ("backend", "model", "gravity", "friction", "substep_hz", "max_rate",
                  "stance_tolerance", "hip_arm", "limb", "body_drop", "splay",
                  "stand_height", "ground_height", "support_groups")
 _JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "offset")
@@ -350,9 +365,30 @@ _VIEW_PART_KEYS = ("primitive", "position", "scale", "color")
 _VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step")
 
 
+def _dimensions(raw, where, length):
+    values = _vector(raw, where, length=length)
+    if any(not 1e-5 <= value <= 100 for value in values):
+        raise WorldSpecError(f"{where} dimensions must be in [0.00001, 100] metres")
+    return values
+
+
+def _rigid_body(raw, where):
+    table = _require_table(raw, where)
+    _reject_unknown(table, ("motion", "shape", "size", "center", "mass", "friction"), where)
+    lengths = {"box": 3, "cylinder": 2, "sphere": 1}
+    shape = _enum(table.get("shape"), tuple(lengths), f"{where}.shape")
+    motion = _enum(table.get("motion", "static"), ("static", "dynamic"), f"{where}.motion")
+    mass = table.get("mass", 1 if motion == "static" else None)
+    return {"shape": shape, "motion": motion,
+            "size": _dimensions(table.get("size"), f"{where}.size", lengths[shape]),
+            "center": _vector(table.get("center", [0, 0, 0]), f"{where}.center", length=3),
+            "mass": _number(mass, f"{where}.mass", minimum=1e-6, maximum=10000),
+            "friction": _number(table.get("friction", 1), f"{where}.friction", minimum=0, maximum=100)}
+
+
 def _parse_physics(raw, where):
     table = _require_table(raw, where)
-    _reject_unknown(table, _PHYSICS_KEYS, where)
+    _reject_unknown(table, _PHYSICS_KEYS + _BODY_SCALARS + ("chassis_size", "rigid_body", "claw"), where)
     physics = PhysicsSpec()
     if "model" in table:
         physics = PhysicsSpec(model=_enum(table["model"], PHYSICS_MODELS, f"{where}.model"))
@@ -370,6 +406,26 @@ def _parse_physics(raw, where):
         if key in table:
             minimum, maximum = bounds[key]
             values[key] = _number(table[key], f"{where}.{key}", minimum=minimum, maximum=maximum)
+    for key in _BODY_SCALARS:
+        if key in table:
+            maximum = 10 if key.endswith("radius") else 10000
+            values[key] = _number(table[key], f"{where}.{key}", minimum=1e-6, maximum=maximum)
+    if "chassis_size" in table:
+        values["chassis_size"] = _dimensions(table["chassis_size"], f"{where}.chassis_size", 3)
+    if "claw" in table:
+        label = f"{where}.claw"
+        raw_claw = _require_table(table["claw"], label)
+        bounds = {"length": 1, "radius": 0.1, "outset": 1, "mass": 10, "friction": 100,
+                  "max_torque": 100, "kp": 100, "kv": 10}
+        _reject_unknown(raw_claw, tuple(bounds), label)
+        claw = {key: _number(raw_claw.get(key), f"{label}.{key}", maximum=high,
+                             minimum=0 if key in ("kv", "friction") else 1e-6)
+                for key, high in bounds.items()}
+        if claw["length"] <= 2 * claw["radius"] or claw["outset"] < values.get("thigh_radius", physics.thigh_radius):
+            raise WorldSpecError(f"{label}: length must exceed diameter and outset must clear thigh radius")
+        values["claw"] = claw
+    if "rigid_body" in table:
+        values["rigid_body"] = _rigid_body(table["rigid_body"], f"{where}.rigid_body")
     groups = {}
     raw_groups = table.get("support_groups", {})
     if raw_groups:
@@ -379,7 +435,10 @@ def _parse_physics(raw, where):
         for name, members in groups_table.items():
             items = _require_list(members, f"{where}.support_groups.{name}")
             groups[name] = tuple(_name(item, f"{where}.support_groups.{name}[]") for item in items)
-    return PhysicsSpec(model=physics.model, support_groups=groups, **values)
+    backend = _enum(table.get("backend", "kinematic"), ("kinematic", "mujoco"), f"{where}.backend")
+    if backend == "mujoco" and (groups or (physics.model == "static_support" and "rigid_body" not in values)):
+        raise WorldSpecError(f"{where}: support groups and static_support require kinematic")
+    return PhysicsSpec(backend=backend, model=physics.model, support_groups=groups, **values)
 
 
 def _parse_joints(raw, limits, where):
@@ -836,7 +895,17 @@ def _build_spec(document, model_resolver):
         x, y, z = active.position
         # The 3D view displays physics yaw with the opposite sign.
         state = {**robot.state, "x": x, "y": y, "z": z, "yaw": -math.radians(active.yaw_deg)}
-        return replace(robot, name=name, description=description, state=state,
+        # Environment overrides belong to this scene, never mutate a cached model.
+        raw = _require_table(document.get("physics", {}), "scene.physics")
+        _reject_unknown(raw, _ENV_KEYS, "scene.physics")
+        env = _parse_physics(raw, "scene.physics")
+        physics = replace(robot.shape.physics, **{key: getattr(env, key) for key in raw})
+        if physics.backend == "mujoco" and (physics.support_groups or (
+                physics.model == "static_support" and not physics.rigid_body)):
+            raise WorldSpecError("scene.physics: incompatible kinematic support settings")
+        dt = _number(document.get("dt", robot.dt), "scene.dt", minimum=1e-6, maximum=0.1)
+        return replace(robot, name=name, description=description, state=state, dt=dt,
+                       shape=replace(robot.shape, physics=physics),
                        instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
 
@@ -863,6 +932,10 @@ def _build_spec(document, model_resolver):
         raise WorldSpecError("world spec requires 'joints'")
     joints = _parse_joints(document["joints"], limits, "world spec.joints")
     legs = _parse_legs(document.get("legs", []), joints, "world spec.legs")
+    if physics.claw and not legs:
+        raise WorldSpecError("physics.claw requires legs")
+    if physics.rigid_body and legs:
+        raise WorldSpecError("physics.rigid_body cannot be combined with articulated legs")
     for group, members in physics.support_groups.items():
         for leg_id in members:
             if leg_id not in {leg.id for leg in legs}:

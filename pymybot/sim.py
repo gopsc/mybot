@@ -294,6 +294,12 @@ class SimWorld:
             self.joints = [_driven(j.neutral, j) for j in ordered]
         if self.targets is None:
             self.targets = list(self.joints)
+        self._engine = None
+        if self.shape.physics.backend == "mujoco":
+            from .mujoco_backend import MujocoBackend
+            self._engine = MujocoBackend(self)
+        elif self.shape.physics.backend != "kinematic":
+            raise WorldSpecError("unknown physics backend")
 
     def _tilt(self):
         """Roll and pitch a body would take from its legs' support heights.
@@ -412,9 +418,9 @@ class SimWorld:
         return sum(heights) / len(heights)
 
     def step(self, dt=None):
-        """Advance joints and a lightweight body physics pass.
+        """Advance one world using the selected backend.
 
-        Joints move toward targets at ``max_rate``; gravity pulls the body down
+        On the default kinematic backend, joints move toward targets at ``max_rate``; gravity pulls the body down
         while leg extension defines the support height; left/right and
         front/back support differences produce damped roll/pitch. Horizontal
         velocity decays with friction. Fixed 120 Hz substeps keep it stable.
@@ -424,11 +430,14 @@ class SimWorld:
             raise ValueError("simulation step must be finite")
         dt = max(0.0, dt)
         with self._lock:
-            remaining = dt
-            while remaining > 1e-9:
-                span = min(remaining, 1.0 / self.shape.physics.substep_hz)
-                self._advance(span)
-                remaining -= span
+            if self._engine is not None:
+                self._engine.step(self, dt)
+            else:
+                remaining = dt
+                while remaining > 1e-9:
+                    span = min(remaining, 1.0 / self.shape.physics.substep_hz)
+                    self._advance(span)
+                    remaining -= span
             self.t += dt
         return dt
 
@@ -496,6 +505,8 @@ class SimWorld:
 
     def _foot(self, leg):
         """Horizontal foot position in the body frame (metres, +z backwards)."""
+        if self._engine is not None:
+            return self._engine.foot(leg)
         spec = self.shape.legs[leg]
         physics = self.shape.physics
         hip_index = self.shape.joint_index(spec.joints[0])
@@ -651,6 +662,11 @@ class SimWorld:
                            "pitch": gimbal.get("gimbal_pitch", 0.0)},
                 "objects": self._objects(),
                 "scene": self.scene(),
+                **({"claws": self._engine.claw_state()} if self._engine is not None and self._engine.claws else {}),
+                **({"robot_geometry": self._engine.robot_geometry()}
+                   if self._engine is not None and self.shape.legs else {}),
+                **({"instance_poses": self._engine.instance_poses()}
+                   if self._engine is not None and self.instances else {}),
             }
 
 
@@ -978,6 +994,8 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
                          max_rate=physics.max_rate, gravity=physics.gravity,
                          friction=physics.friction, **spec.state)
     else:
+        if world.shape.physics.backend != spec.shape.physics.backend:
+            raise WorldSpecError("injected world has incompatible physics backend")
         for joint_id in (binding.joint for binding in spec.bindings):
             try:
                 compatible = (world.shape.joint_index(joint_id) == spec.shape.joint_index(joint_id))
@@ -1135,7 +1153,14 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
     if not (1 <= w <= 8192 and 1 <= h <= 8192 and w * h <= 16 * 1024 * 1024):
         raise ValueError("camera dimensions exceed renderer limits")
     settings = camera or CameraSpec()
-    state = world.snapshot()
+    # Snapshot joint readback and the solver configuration in the same tick.
+    # Never hold the clock lock during GL setup, rendering or PNG encoding.
+    with world._lock:
+        state = world.snapshot()
+        engine = world._engine
+        if engine is not None:
+            from copy import copy
+            model, qpos = copy(engine.model), engine.data.qpos.copy()
     pose = state.get("pose") or {}
     def gimbal_angle(joint_id, role, fallback):
         for joint in reversed(world.shape.joints):
@@ -1145,13 +1170,19 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
                 break
         return fallback
 
-    yaw = (float(pose.get("yaw", 0.0))
-           + math.radians(gimbal_angle(settings.yaw_joint, "gimbal_yaw", settings.yaw_neutral)
-                          - settings.yaw_neutral))
+    pan = math.radians(gimbal_angle(settings.yaw_joint, "gimbal_yaw", settings.yaw_neutral)
+                       - settings.yaw_neutral)
+    yaw = float(pose.get("yaw", 0.0)) + pan
     pitch = max(-settings.pitch_limit, min(
         settings.pitch_limit,
         math.radians(gimbal_angle(settings.pitch_joint, "gimbal_pitch", settings.pitch_neutral)
                      - settings.pitch_neutral) * settings.pitch_scale + settings.pitch_offset))
+    if engine is not None:
+        from .mujoco_camera import capture
+        image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb)
+        buffer = io.BytesIO()
+        Image.fromarray(image).save(buffer, format="PNG")
+        return buffer.getvalue()
     cam_x = float(pose.get("x", 0.0))
     cam_y = float(pose.get("y", 0.12)) + settings.eye_height
     cam_z = float(pose.get("z", 0.0))
@@ -1189,18 +1220,18 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
             draw.line([a, b], fill=color, width=width)
 
     horizon = cy + focal * math.tan(pitch)
-    image = Image.new("RGB", (w, h), (18, 26, 40))
+    image = Image.new("RGB", (w, h), (237, 240, 243))
     draw = ImageDraw.Draw(image)
     top = max(0, min(h, int(horizon)))
-    draw.rectangle([0, top, w, h], fill=(34, 44, 58))
+    draw.rectangle([0, top, w, h], fill=(255, 255, 255))
 
-    grid = (72, 92, 112)
+    grid = (10, 10, 10)
     extent = settings.grid_extent
     for offset in range(-extent, extent + 1):
         segment((offset, 0, -extent), (offset, 0, extent), grid, 1)
         segment((-extent, 0, offset), (extent, 0, offset), grid, 1)
     if 0 <= horizon <= h:
-        draw.line([(0, horizon), (w, horizon)], fill=(88, 112, 136), width=2)
+        draw.line([(0, horizon), (w, horizon)], fill=(205, 210, 214), width=1)
 
     # Props come from the world, so the operator decides what the camera sees.
     for prop in world.props:

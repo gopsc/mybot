@@ -145,7 +145,7 @@ class RobotScene3D(QWidget):
         # is a calm empty panel rather than a white flash.
         self.setAutoFillBackground(True)
         palette = self.palette()
-        palette.setColor(self.backgroundRole(), QColor("#0a0e14"))
+        palette.setColor(self.backgroundRole(), QColor("#edf0f3"))
         self.setPalette(palette)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -231,10 +231,8 @@ class RobotScene3D(QWidget):
         step = floor.get("grid_step")
         lines = floor.get("grid_lines")
         ok = True
-        if step is not None:
-            ok = self._set("gridStep", float(step) * 1000.0) and ok
-        if lines is not None:
-            ok = self._set("gridLines", int(lines)) and ok
+        ok = self._set("gridStep", float(step) * 1000.0 if step is not None else 200.0) and ok
+        ok = self._set("gridLines", int(lines) if lines is not None else 21) and ok
         return ok
 
     def _push_body_geometry(self, parts):
@@ -304,6 +302,8 @@ class RobotScene3D(QWidget):
         replayed or a hand-written one be drawn.
         """
         scene = (state or {}).get("scene")
+        geometry = (state or {}).get("robot_geometry") or {}
+        geometry_ok = self._set("robotGeometry", geometry)
         if not isinstance(scene, dict):
             # An omitted scene is the legacy protocol; an explicit empty scene clears the view.
             return False
@@ -315,7 +315,9 @@ class RobotScene3D(QWidget):
             ok = self._describe_scene(scene, legs)
             if ok:
                 self._scene_key = key
-        return self._apply_scene_pose(state, values, ok)
+        # Dynamic transforms are not scene descriptions: keep the orbit and nodes alive.
+        ok = self._set("instancePoses", state.get("instance_poses") or {}) and ok
+        return self._apply_scene_pose(state, values, ok and geometry_ok)
 
     def _describe_scene(self, scene, legs):
         ok = self._set("sceneLegs", legs)
@@ -360,7 +362,9 @@ class RobotScene3D(QWidget):
         # the window says which world it is waiting for. The built-in profile
         # is described too, and drawing it first would be the flash this whole
         # exercise is about.
-        if self._allow_show:
+        # A static world may only send one frame. Remember it even when the
+        # preview reply has not yet opened the visibility gate.
+        if ok:
             self._reveal()
         return ok
 
@@ -380,8 +384,9 @@ class RobotScene3D(QWidget):
         self._described = True
         if not self._allow_show:
             return
-        if self.canvas is not None and not self.canvas.isVisible():
-            self.canvas.setVisible(True)
+        if self.canvas is not None and self.canvas.isHidden():
+            self.canvas.show()
+            self.canvas.update()
 
     def showEvent(self, event):
         super().showEvent(event)
