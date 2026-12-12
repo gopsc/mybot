@@ -25,6 +25,21 @@ def no_session_logs(monkeypatch, tmp_path):
 
 
 FIXTURE_PROMPTS = ROOT / "tests" / "fixtures" / "prompts"
+FIXTURE_ASSETS = ROOT / "tests" / "fixtures" / "assets"
+
+
+@pytest.fixture(autouse=True)
+def fixture_module_roots(monkeypatch):
+    """Point default module resolution at the versioned fixture snapshot.
+
+    The top-level ``modules/`` moved to dnfs. Code paths that omit an explicit
+    module path (CLI defaults, RobotExecutor, direct Robot construction) used to
+    pick up that checkout directory; they now resolve to the in-repo snapshot so
+    the suite stays offline and deterministic. Explicit paths still win.
+    """
+    if (ROOT / "modules").is_dir():
+        return
+    monkeypatch.setenv("BOT4CJ_MODULE_PATH", str(FIXTURE_ASSETS / "modules"))
 
 
 @pytest.fixture(autouse=True)
@@ -48,11 +63,13 @@ KNOWN_MISSING_ASSETS = ROOT / "tests" / "known_missing_assets.txt"
 def pytest_collection_modifyitems(config, items):
     """Skip tests that need the migrated top-level assets (modules/robots/scripts).
 
-    Those directories were moved to dnfs; the exact failing function-level nodeids
-    are recorded in tests/known_missing_assets.txt. The GUI suite is skipped as a
-    whole because its default fixture opens the repo's example robots/scripts and
-    would otherwise block on a "choose a structure" modal. When the asset directories
-    are present (e.g. a checkout that still ships them) everything runs unchanged.
+    Those directories were moved to dnfs; the remaining function-level nodeids
+    that still depend on them are recorded in tests/known_missing_assets.txt.
+    Most asset-dependent tests now run offline against the versioned snapshot in
+    tests/fixtures/assets. The GUI suite is skipped as a whole because its default
+    fixture opens the repo's example robots/scripts and would otherwise block on a
+    "choose a structure" modal. When the asset directories are present (e.g. a
+    checkout that still ships them) everything runs unchanged.
     """
     if ((ROOT / "modules").is_dir() and (ROOT / "robots").is_dir()
             and (ROOT / "scripts").is_dir()):
@@ -236,19 +253,16 @@ require_driver("uart", {
 
 
 def legacy_module_root(tmp_path):
-    """Legacy ``modules/`` root when a checkout still ships it, else an empty placeholder.
+    """Legacy ``modules/`` root: the checkout's copy, or the in-repo fixture snapshot.
 
-    The top-level assets were migrated to dnfs. Synthetic tests carry their own
-    drivers in a tmp root, so an empty placeholder keeps ``module_roots`` valid
-    without depending on the removed directory. Tests that need a real module
-    from the old root stay listed in ``known_missing_assets.txt``.
+    The top-level assets migrated to dnfs. Tests that need the old drivers and
+    ``lib/*.lua`` helpers use the small snapshot under ``tests/fixtures/assets``,
+    which is versioned here so the suite stays offline and deterministic.
     """
     root = ROOT / "modules"
     if root.is_dir():
         return root
-    placeholder = tmp_path / "legacy_modules"
-    placeholder.mkdir(exist_ok=True)
-    return placeholder
+    return FIXTURE_ASSETS / "modules"
 
 
 @pytest.fixture

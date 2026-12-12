@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 import pytest
+from conftest import FIXTURE_ASSETS
 
 pytest.importorskip("mcp")
 
@@ -37,7 +38,7 @@ TOOLS = {"get_status", "list_hardware", "list_action_scripts", "read_action_scri
 
 def command(robot=None, scripts=None, extra=()):
     return ["-m", "pymybot", "mcp", "--robot", str(robot or ROOT / "robots/relay-test.sql"),
-            "--scripts-dir", str(scripts or ROOT / "scripts"), *extra]
+            "--scripts-dir", str(scripts or FIXTURE_ASSETS / "scripts"), *extra]
 
 
 @asynccontextmanager

@@ -8,6 +8,7 @@ import sys
 import threading
 
 import pytest
+from conftest import FIXTURE_ASSETS
 
 from pymybot import cli
 from pymybot.errors import DriverError
@@ -822,8 +823,8 @@ def test_windowed_build_replaces_missing_console_streams():
 
 
 def test_camwin_example_checks(capsys):
-    code, result, _ = invoke(capsys, "check", "--robot", ROOT / "robots" / "camwin.sql",
-                             "--input", ROOT / "scripts" / "Camera.mt")
+    code, result, _ = invoke(capsys, "check", "--robot", FIXTURE_ASSETS / "robots" / "camwin.sql",
+                             "--input", FIXTURE_ASSETS / "scripts" / "Camera.mt")
     assert code == 0 and result["valid"] and result["activated"] is False
 
 
@@ -836,7 +837,7 @@ def test_camera_script_captures_a_file_image(workspace, capsys):
         "INSERT INTO Camera (name, path, src) VALUES ('cam', '0', 'frame.png');\n",
         encoding="utf-8")
     code, result, _ = invoke(capsys, "run", "--robot", workspace / "camera.sql",
-                             "--input", ROOT / "scripts" / "Camera.mt",
+                             "--input", FIXTURE_ASSETS / "scripts" / "Camera.mt",
                              "--camera-src-dir", workspace, "--timeout", "10")
     assert code == 0 and result["ok"]
     shot = result["outputs"][0]

@@ -20,7 +20,7 @@ from pymybot.runtime import LuaState
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ROOT / "modules"
+MODULES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "assets" / "modules"
 WAIT = 3
 TCP_IO = {"tcp_open", "tcp_read", "tcp_write", "close_handle"}
 
