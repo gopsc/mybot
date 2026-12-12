@@ -21,6 +21,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the world-snapshot path and returns before the legacy four-leg path that fed
   the gimbal, so a declared `gimbal_yaw`/`gimbal_pitch` pair stayed at its
   neutral angle while the servos did move. The snapshot now drives both.
+- Body, sensor-pod and gimbal placement in the 3D view now comes from the
+  world's `[view.body]`/`[view.sensor_pod]`/`[view.gimbal]` position and scale,
+  instead of QML constants that only happened to match the spider's spec.
+  Moving a part in the spec moves it in the view; the built-in defaults still
+  apply to a world that declares no view parts.
 
 ## [0.8.0] – 2026-12-12
 

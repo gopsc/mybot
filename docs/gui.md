@@ -41,8 +41,12 @@ About dialog mark.
   pan/tilt gimbal) driven by the `serve` child's `sim.subscribe`/`sim.state`
   stream. Legs and the gimbal both follow that one snapshot: a world that
   declares `gimbal_yaw`/`gimbal_pitch` joints moves the camera head, and a
-  snapshot without them leaves it where it was. `MYBOT_GUI_3D=0` or a
-  headless/offscreen Qt platform degrades it to a placeholder.
+  snapshot without them leaves it where it was. The body, sensor pod and
+  gimbal geometry (position and scale) comes from the world's
+  `[view.body]`/`[view.sensor_pod]`/`[view.gimbal]` tables, so moving a part in
+  the spec moves it in the view; the QML defaults only apply when a world
+  declares no view parts. `MYBOT_GUI_3D=0` or a headless/offscreen Qt platform
+  degrades it to a placeholder.
 - **Hardware tree** — variables, driver type and configured metadata, read from
   the selected structure without activating devices.
 - **Permissions and budgets** — allow hardware, auto-approve actions, read
