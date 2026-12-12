@@ -84,9 +84,9 @@ def _model(world):
                       mass=str(p.chassis_mass), **collision)
     actuators = ET.SubElement(root, "actuator")
     axes = {}
-    if p.claw:
-        tendons = ET.SubElement(root, "tendon")
-        equality = ET.SubElement(root, "equality")
+    claw = p.claw
+    claw_sections = ((ET.SubElement(root, "tendon"), ET.SubElement(root, "equality"))
+                     if claw else None)
     splay = math.radians(p.splay)
     radius = p.thigh_radius
     drop = p.stand_height - p.limb * math.cos(splay) - radius
@@ -122,12 +122,12 @@ def _model(world):
         ET.SubElement(thigh, "geom", name=f"thigh{number}", type="capsule", size=str(radius), fromto="0 0 0 " + tip,
                       mass=str(p.thigh_mass), **collision)
         ET.SubElement(thigh, "site", name=f"foot{number}", pos=tip, size="0.001")
-        if p.claw:
+        if claw_sections is not None:
             joint = world.shape.joint_by_id(leg.joints[2])
             if joint.index in axes or joint.role != "claw":
                 raise WorldSpecError("mujoco: a physical claw requires a unique claw joint per leg")
             axes[joint.index] = joint
-            _add_claw(thigh, number, tip, beta, joint, p.claw, actuators, tendons, equality)
+            _add_claw(thigh, number, tip, beta, joint, claw, actuators, *claw_sections)
     # Append after the primary tree so its joint addresses remain unchanged.
     instances = {}
     for i, item in enumerate(world.instances):
