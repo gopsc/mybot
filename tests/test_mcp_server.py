@@ -45,20 +45,39 @@ def command(robot=None, scripts=None, extra=()):
 
 @asynccontextmanager
 async def client(tmp_path, *, robot=None, scripts=None, extra=(), env=None):
+    inherited_paths = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    python_path = os.pathsep.join([str(ROOT), *(str(Path(path).resolve()) for path in inherited_paths if path)])
     params = StdioServerParameters(command=sys.executable, args=command(robot, scripts, extra),
-                                   cwd=tmp_path, env={"PYTHONPATH": str(ROOT), "MYBOT_HOME": str(tmp_path / "mybot-home"),
+                                   cwd=tmp_path, env={"PYTHONPATH": python_path,
+                                                      "MYBOT_HOME": str(tmp_path / "mybot-home"),
                                                       "MYBOT_SESSION_LOG": "0", **(env or {})})
     with tempfile.TemporaryFile(mode="w+t") as errors:
-        async with stdio_client(params, errlog=errors) as streams:
-            async with ClientSession(*streams, read_timeout_seconds=_read_timeout(20)) as session:
-                await session.initialize()
-                yield session
+        try:
+            async with stdio_client(params, errlog=errors) as streams:
+                async with ClientSession(*streams, read_timeout_seconds=_read_timeout(20)) as session:
+                    await session.initialize()
+                    yield session
+        except Exception as exc:
+            errors.seek(0)
+            stderr = errors.read()
+            if stderr:
+                exc.add_note(f"MCP subprocess stderr:\n{stderr}")
+            raise
+
+
+def wire(model):
+    return model.model_dump(mode="json", by_alias=True)
 
 
 def data(result):
-    assert result.structuredContent is not None
-    assert json.loads(result.content[0].text) == result.structuredContent
-    return result.structuredContent
+    receipt = wire(result)["structuredContent"]
+    assert receipt is not None
+    assert json.loads(result.content[0].text) == receipt
+    return receipt
+
+
+def is_error(result):
+    return wire(result)["isError"]
 
 
 @pytest.fixture(autouse=True)
@@ -75,12 +94,12 @@ def test_standard_discovery_and_static_resources(tmp_path):
             tools = (await session.list_tools()).tools
             assert {tool.name for tool in tools} == TOOLS
             for tool in tools:
-                assert tool.inputSchema["additionalProperties"] is False
-                assert tool.outputSchema["required"] == ["ok", "executed", "state"]
-            definitions = {tool.name: tool for tool in tools}
-            assert definitions["list_hardware"].annotations.readOnlyHint is True
-            assert definitions["read_variables"].annotations.readOnlyHint is False
-            assert definitions["deactivate"].annotations.destructiveHint is False
+                assert wire(tool)["inputSchema"]["additionalProperties"] is False
+                assert wire(tool)["outputSchema"]["required"] == ["ok", "executed", "state"]
+            definitions = {tool.name: wire(tool)["annotations"] for tool in tools}
+            assert definitions["list_hardware"]["readOnlyHint"] is True
+            assert definitions["read_variables"]["readOnlyHint"] is False
+            assert definitions["deactivate"]["destructiveHint"] is False
             hardware = data(await session.call_tool("list_hardware", {}))
             assert hardware["ok"] and not hardware["executed"]
             assert {item["name"] for item in hardware["data"]["hardware"]} == {"timer-0", "relay0"}
@@ -106,16 +125,16 @@ def test_read_only_by_default_never_activates(tmp_path):
                                ("read_variables", {"names": ["relay0"]}),
                                ("capture_image", {"name": "camera"})]:
                 result = await session.call_tool(tool, args)
-                assert result.isError
+                assert is_error(result)
                 receipt = data(result)
                 assert receipt["state"] == "not_executed" and not receipt["executed"]
                 assert receipt["error"]["type"] == "PermissionError"
             # Closed schemas and static validation still run before the gate.
             extra = await session.call_tool("run_action_script",
                                             {"script": "relay-test.mt", "allow_hardware": True})
-            assert extra.isError
-            assert (await session.call_tool("query_sql", {"sql": "DROP TABLE Relay;"})).isError
-            assert (await session.call_tool("shell", {"command": "true"})).isError
+            assert is_error(extra)
+            assert is_error(await session.call_tool("query_sql", {"sql": "DROP TABLE Relay;"}))
+            assert is_error(await session.call_tool("shell", {"command": "true"}))
             assert data(await session.call_tool("get_status", {}))["data"]["state"] == "loaded"
     asyncio.run(scenario())
 
@@ -144,10 +163,10 @@ def test_paths_allowlists_and_unknown_tools_are_rejected(tmp_path):
             for path in ("../scripts/relay-test.mt", str(ROOT / "scripts/relay-test.mt"), "missing.mt"):
                 result = data(await session.call_tool("run_action_script", {"script": path}))
                 assert not result["ok"] and not result["executed"]
-            assert (await session.call_tool("capture_image", {"name": "relay0"})).isError
-            assert (await session.call_tool("read_variables", {"names": ["relay0"]})).isError
+            assert is_error(await session.call_tool("capture_image", {"name": "relay0"}))
+            assert is_error(await session.call_tool("read_variables", {"names": ["relay0"]}))
             assert data(await session.call_tool("get_status", {}))["data"]["state"] == "loaded"
-            assert (await session.call_tool("not_a_tool", {})).isError
+            assert is_error(await session.call_tool("not_a_tool", {}))
     asyncio.run(scenario())
 
 
