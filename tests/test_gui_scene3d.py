@@ -24,6 +24,39 @@ def test_scene3d_falls_back_offscreen(monkeypatch):
     widget.close()
 
 
+def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from pymybot.gui.scene3d import _QML, _scene_instances
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    parts = {"pot": {"primitive": "cube", "position": [0.1, 0, 0]}}
+    instances = _scene_instances([
+        {"id": "a", "position": [0.5, 0, 0], "yawDeg": 0, "parts": parts},
+        {"id": "b", "position": [-0.5, 0, 0], "yawDeg": 90, "parts": parts},
+    ])
+    assert root.setProperty("sceneInstances", instances)
+    app.processEvents()
+    from PySide6.QtCore import QObject
+
+    a = root.findChild(QObject, "a")
+    b = root.findChild(QObject, "b")
+    assert a is not None and b is not None
+    a_part = a.findChild(QObject, "pot").property("scenePosition")
+    b_part = b.findChild(QObject, "pot").property("scenePosition")
+    assert (a_part.x(), a_part.z()) == pytest.approx((600, 0), abs=0.01)
+    assert (b_part.x(), b_part.z()) == pytest.approx((-500, -100), abs=0.01)
+    assert root.setProperty("sceneInstances", [])
+    app.processEvents()
+    root.deleteLater()
+
+
 def test_scene3d_can_be_disabled_by_env(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "windows")
     monkeypatch.setenv("MYBOT_GUI_3D", "0")

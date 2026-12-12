@@ -151,6 +151,28 @@ v1 注册表：
 
 ---
 
+### 4.7 `[[instances]]`：可复用的静态模型
+
+世界仍只有一套可执行机器人；`[[instances]]` 可以额外摆放最多 32 个静态模型实例。
+
+```toml
+[[instances]]
+id = "planter-left"
+model = "models/planter.toml"
+position = [-0.42, 0.0, 0.18]
+yaw_deg = 90
+```
+
+- `id` 在世界内唯一；同一个模型可引用多次。`position = [x, y, z]` 必填，单位米，Y 向上。`yaw_deg` 默认为 0，按 Qt Quick 3D 的右手规则绕 Y 轴旋转。不会自动避让；位置相同会共享原点，位置不同但间距不足也可能穿插。
+- `model` 相对入口世界所在目录，路径须与实际节点大小写一致（同一入口不能引用仅大小写不同的两个文件）；不允许 URL、绝对路径、`..` 或引用目录外的文件。DNFS 在入口节点所在目录下解析并下载依赖，保留相对路径；配置仍只需映射入口 world。
+- 可以直接引用完整的 `spec_version = 1` world：读取并校验整份配置，保留设备和绑定等声明，但只实例化 `[view]` 中除 `floor` 外的几何，不注册设备、不运行实例物理、不启用实例相机，也不允许嵌套实例。
+- 纯几何文件仍支持 `model_version = 1` 和 `[parts.<id>]`，最多 64 个零件。`primitive` 支持 `cube`、`cylinder` 和 `sphere`；`position` 是模型局部坐标（米）；`scale` 以 0.1 米基本几何体为基准；`color` 沿用命名色板。
+- 有实例时，快照的 `scene.instances` 提供各实例的 `id`、`position`（米）、`yawDeg` 和局部 `parts`。GUI 渲染这些静态实例；它们不参与碰撞，第一人称仿真抓图也不渲染它们。
+
+**纯场景入口**：在顶层设置 `primary = "spider"`，指向一个 `[[instances]].id`。这种入口只接受 `spec_version`、`name`、`description`、`primary` 和 `instances`，不再重复声明关节、布线或物理。主实例必须引用完整机器人 spec：该 spec 供应关节、腿、设备、物理、道具和视图配置；实例的位置与朝向覆盖其初始位置和朝向（主实例的位置是机身初始位置）。结构 SQL 仍负责接线和校准。主实例走原有机器人渲染路径，不再重复画成静态模型。旧入口不写 `primary`，仍按原规则加载。
+
+可运行示例：[`multi_model_world.toml`](../demos/multi_model_world.toml) 直接引用 [`sim_spider/spider_world.toml`](../demos/sim_spider/spider_world.toml) 与 [`sim_planter/planter.toml`](../demos/sim_planter/planter.toml)。DNFS 联调时，把入口放在两份现存 spec 的共同上级目录（也可以同目录），并按实际目录调整 `model`；无需重新上传现存模型。
+
 ## 5. Snapshot v2 契约
 
 现有字段全部保留（GUI 与 6 个测试文件依赖），**追加**两个字段：

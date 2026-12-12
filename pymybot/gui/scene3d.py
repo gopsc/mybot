@@ -41,7 +41,7 @@ _PART_ORDER = ("floor", "body", "pot", "pot_rim", "soil", "leaf_a", "leaf_b",
 _BODY_PARTS = {"body", "sensor_pod", "gimbal"}
 
 
-def _scene_parts(parts, *, has_legs=False):
+def _scene_parts(parts, *, has_legs=False, skip_floor=True):
     """Turn the scene's part table into the list the view draws.
 
     A triple is split into its three numbers here rather than being handed to
@@ -55,7 +55,7 @@ def _scene_parts(parts, *, has_legs=False):
     """
     if not isinstance(parts, dict):
         return []
-    skip = {"floor"}  # the view already draws the grid
+    skip = {"floor"} if skip_floor else set()  # world floor is drawn by the grid
     if has_legs:
         skip |= _BODY_PARTS
     known = [name for name in _PART_ORDER if name in parts and name not in skip]
@@ -76,6 +76,13 @@ def _scene_parts(parts, *, has_legs=False):
             "sx": float(sx), "sy": float(sy), "sz": float(sz),
         })
     return out
+
+
+def _scene_instances(instances):
+    return [{"id": item["id"], "px": float(item["position"][0]),
+             "py": float(item["position"][1]), "pz": float(item["position"][2]),
+             "yaw": float(item["yawDeg"]), "parts": _scene_parts(item["parts"], skip_floor=False)}
+            for item in instances or ()]
 
 
 def _scene_props(props):
@@ -315,6 +322,7 @@ class RobotScene3D(QWidget):
         ok = self._set("sceneProps", _scene_props(scene.get("props"))) and ok
         ok = self._set("sceneParts",
                            _scene_parts(scene.get("parts"), has_legs=bool(legs))) and ok
+        ok = self._set("sceneInstances", _scene_instances(scene.get("instances"))) and ok
         if scene.get("cameraDistance") is not None:
             ok = self._set("cameraDistance",
                            float(scene["cameraDistance"]) * 1000.0) and ok

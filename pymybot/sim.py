@@ -280,6 +280,7 @@ class SimWorld:
     contact: bool = True
     t: float = 0.0
     max_rate: float = 180.0  # degrees per second
+    instances: tuple = ()
     # One owner thread writes targets while the serve loop steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
@@ -615,11 +616,20 @@ class SimWorld:
                   "height": None if prop.height is None else round(prop.height * 1000.0, 1),
                   "color": prop.color}
                  for prop in self.props]
-        return {"legs": legs, "props": props, "order": list(view.order),
-                "clearColor": view.clear_color, "parts": view.parts,
-                "cameraDistance": view.camera_distance,
-                "cameraHeight": view.camera_height,
-                "cameraPitch": view.camera_pitch}
+        scene = {"legs": legs, "props": props, "order": list(view.order),
+                 "clearColor": view.clear_color, "parts": view.parts,
+                 "cameraDistance": view.camera_distance,
+                 "cameraHeight": view.camera_height,
+                 "cameraPitch": view.camera_pitch}
+        if self.instances:
+            scene["instances"] = [
+                {"id": item.id, "position": list(item.position), "yawDeg": item.yaw_deg,
+                 "parts": {name: {**part, "position": list(part["position"]),
+                                  "scale": list(part["scale"])}
+                           for name, part in item.parts.items()}}
+                for item in self.instances
+            ]
+        return scene
 
     def snapshot(self):
         with self._lock:
@@ -963,6 +973,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     if world is None:
         physics = spec.shape.physics
         world = SimWorld(dt=spec.dt, shape=spec.shape, props=spec.props, view=spec.view,
+                         instances=spec.instances,
                          max_objects=spec.limits.get("max_objects", 64),
                          max_rate=physics.max_rate, gravity=physics.gravity,
                          friction=physics.friction, **spec.state)

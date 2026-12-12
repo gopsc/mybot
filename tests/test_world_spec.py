@@ -95,6 +95,91 @@ def test_a_minimal_spec_parses():
     assert spec.shape.neutrals == [0.0]
 
 
+MODEL = 'model_version = 1\n[parts.pot]\nprimitive = "cylinder"\n'
+PLACEMENT = '\n[[instances]]\nid = "pot-a"\nmodel = "models/pot.toml"\nposition = [1, 0, 2]\n'
+
+
+@pytest.mark.parametrize("path", ["../pot.toml", "models/../pot.toml", "/pot.toml",
+                                  "C:/pot.toml", "models//pot.toml", "nul.toml",
+                                  "world.toml", "scripts/pot.toml", "https://example.com/pot.toml"])
+def test_rejects_invalid_model_paths_without_loading(path):
+    with pytest.raises(WorldSpecError, match="relative TOML path"):
+        parse_world_spec(_with(PLACEMENT.replace("models/pot.toml", path)),
+                         model_resolver=lambda _: pytest.fail("must not resolve"))
+
+
+def test_model_paths_allow_capitalized_dnfs_directories():
+    placement = PLACEMENT.replace("models/pot.toml", "F1/pot.toml")
+    spec = parse_world_spec(_with(placement), model_resolver={"F1/pot.toml": MODEL}.__getitem__)
+    assert len(spec.instances) == 1
+    alias = placement.replace("pot-a", "pot-b").replace("F1/", "f1/")
+    with pytest.raises(WorldSpecError, match="differing only in case"):
+        parse_world_spec(_with(placement + alias), model_resolver=lambda _: pytest.fail("must not resolve"))
+
+
+def test_model_configuration_is_strict():
+    with pytest.raises(WorldSpecError, match="position"):
+        parse_world_spec(_with(PLACEMENT.removesuffix("position = [1, 0, 2]\n")),
+                         model_resolver=lambda _: MODEL)
+    with pytest.raises(WorldSpecError, match="duplicate id"):
+        parse_world_spec(_with(PLACEMENT * 2), model_resolver=lambda _: MODEL)
+    with pytest.raises(WorldSpecError, match="unknown key.*devices"):
+        parse_world_spec(_with(PLACEMENT), model_resolver=lambda _: "devices = []\n" + MODEL)
+    with pytest.raises(WorldSpecError, match="requires a model resolver"):
+        parse_world_spec(_with(PLACEMENT))
+
+
+def test_filesystem_reuses_a_model_at_different_positions(tmp_path):
+    entry = tmp_path / "world.toml"
+    entry.write_text(_with(PLACEMENT + PLACEMENT.replace("pot-a", "pot-b")
+                           .replace("[1, 0, 2]", "[-1, 0, 2]") + "yaw_deg = 90\n"), encoding="utf-8")
+    with pytest.raises(WorldSpecError, match="missing|outside"):
+        load_world_spec(entry)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "pot.toml").write_text(MODEL, encoding="utf-8")
+    first, second = load_world_spec(entry).instances
+    assert first.parts is second.parts
+    assert first.position == (1, 0, 2) and second.position == (-1, 0, 2)
+    assert first.yaw_deg == 0 and second.yaw_deg == 90
+
+
+def test_referenced_world_rejects_invalid_hardware_and_nested_instances():
+    invalid = MINIMAL + '\n[[devices]]\nid = "probe"\ntype = "invalid"\n'
+    with pytest.raises(WorldSpecError, match=r"devices\[0\] requires 'bus'"):
+        parse_world_spec(_with(PLACEMENT), model_resolver=lambda _: invalid)
+    with pytest.raises(WorldSpecError, match="nested instances"):
+        parse_world_spec(_with(PLACEMENT), model_resolver=lambda _: _with(PLACEMENT))
+
+
+def test_scene_primary_owns_joints_physics_and_spawn():
+    scene = ('spec_version = 1\nname = "scene"\nprimary = "pot-a"\n' + PLACEMENT
+             + "yaw_deg = 90\n")
+    source = MINIMAL + '\n[physics]\ngravity = 2\n[state]\nx = 99\ny = 99\nroll = 0.1\n'
+    result = parse_world_spec(scene, model_resolver=lambda _: source)
+    assert result.name == "scene"
+    assert result.shape.joint_by_id("a").index == 0
+    assert result.shape.physics.gravity == 2
+    assert result.state == pytest.approx({"x": 1, "y": 0, "z": 2, "yaw": -1.5707963268, "roll": 0.1})
+    assert result.instances == ()
+    with pytest.raises(WorldSpecError, match="unknown instance"):
+        parse_world_spec(scene.replace('primary = "pot-a"', 'primary = "missing"'),
+                         model_resolver=lambda _: pytest.fail("must not resolve"))
+    with pytest.raises(WorldSpecError, match="unknown key.*joints"):
+        parse_world_spec('primary = "pot-a"\n' + _with(PLACEMENT))
+    with pytest.raises(WorldSpecError, match="complete robot spec"):
+        parse_world_spec(scene, model_resolver=lambda _: MODEL)
+
+
+def test_world_can_use_different_model_files():
+    placements = PLACEMENT + PLACEMENT.replace("pot-a", "crate-b").replace("pot.toml", "crate.toml")
+    definitions = {"models/pot.toml": MODEL,
+                   "models/crate.toml": MODEL.replace("parts.pot", "parts.crate")
+                                             .replace("cylinder", "cube")}
+    first, second = parse_world_spec(_with(placements), model_resolver=definitions.__getitem__).instances
+    assert first.parts["pot"]["primitive"] == "cylinder"
+    assert second.parts["crate"]["primitive"] == "cube"
+
+
 def test_the_shipped_example_parses():
     spec = load_world_spec(EXAMPLE)
     assert spec.name == "sim-spider"

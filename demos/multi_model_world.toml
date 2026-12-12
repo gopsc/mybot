@@ -1,0 +1,22 @@
+# 场景只定义引用和摆放；关节、设备和外观来自各自的配置。
+spec_version = 1
+name = "sim-spider-multi-model"
+primary = "spider"
+
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [0.0, 0.12, 0.0]
+yaw_deg = 0
+
+[[instances]]
+id = "planter-a"
+model = "sim_planter/planter.toml"
+position = [0.42, 0.0, 0.18]
+yaw_deg = 0
+
+[[instances]]
+id = "planter-b"
+model = "sim_planter/planter.toml"
+position = [-0.42, 0.0, 0.18]
+yaw_deg = 90
