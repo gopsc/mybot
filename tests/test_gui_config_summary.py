@@ -18,6 +18,12 @@ def test_gui_config_summary_roundtrip(tmp_path):
     assert loaded.summary_keep_recent_turns == 3
 
 
+def test_gui_defaults_enable_automatic_compression():
+    cfg = GuiConfig()
+    assert cfg.max_context_tokens == 64000
+    assert cfg.context_summarize is True
+
+
 def test_gui_config_summary_sanitized_bounds():
     sanitized = GuiConfig(context_summarize="yes", summary_target_tokens=99999,
                           summary_keep_recent_turns=99).sanitized()

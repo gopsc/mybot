@@ -45,8 +45,10 @@ About dialog mark.
   the selected structure without activating devices.
 - **Permissions and budgets** — allow hardware, auto-approve actions, read
   variables, camera variables, timeout/model-request/tool-call/history budgets.
-  设置 → 模型与预算 also caps the model context window and can compress
-  over-budget history into a summary (target tokens, retained recent turns).
+  设置 → 模型与预算 caps the model context window (64000 tokens by default)
+  and compresses over-budget history into a summary (target tokens, retained
+  recent turns); oversized tool receipts in the current turn are replaced with
+  short markers, with full receipts kept in the session transcript.
 - **Advanced tool permissions** — workspace file tools, file writes, shell and
   MCP auto-approval, each separately gated.
 - **Model summary** — current provider/model/endpoint/key-variable state.
@@ -108,8 +110,9 @@ is not interrupted by new tokens.
      **工具 → 会话管理** or `pymybot sessions` to inspect or prune transcripts;
    - the retained history turns and history byte cap (`--history-turns`,
      `--max-history-bytes`);
-   - the optional model context-window and safety-reserve token budgets
-     (`--max-context-tokens`, `--context-reserve-tokens`);
+   - the model context-window (64000 tokens by default), safety-reserve budget
+     (`--max-context-tokens`, `--context-reserve-tokens`) and context
+     compression, which is on by default and also caps in-flight tool receipts;
    - advanced tool permissions and the MCP configuration file. The JSON editor
      validates with the same loader as the agent and never displays environment
      variable values.

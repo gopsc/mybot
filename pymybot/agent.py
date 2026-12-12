@@ -25,7 +25,7 @@ from pydantic_ai.capabilities.hooks import Hooks
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.messages import (CompactionPart, FunctionToolCallEvent, FunctionToolResultEvent,
                                   ModelMessagesTypeAdapter, ModelRequest, PartDeltaEvent,
-                                  PartStartEvent, TextPart, TextPartDelta)
+                                  PartStartEvent, TextPart, TextPartDelta, ToolReturnPart)
 from pydantic_ai.usage import UsageLimits
 
 from .agent_context import build_project_context
@@ -63,6 +63,8 @@ DNFS_WRITE_TOOLS = frozenset({"dnfs_add", "dnfs_update", "dnfs_delete"})
 DNFS_MAX_TITLE = 255
 DNFS_MAX_CONTENT = 2 * 1024 * 1024
 MAX_IDENTICAL_CALLS = 3
+MIN_RECENT_TOOL_RESULTS = 2
+TOOL_RESULT_COMPACT_MIN_BYTES = 2048
 
 
 def _dnfs_check_text(title, body):
@@ -652,6 +654,9 @@ class AgentSession:
             raise AgentConfigurationError("max_context_tokens leaves no input budget after output and reserve tokens")
         request_context = await self._maybe_summarize(ctx, request_context, input_limit)
         before = estimated = estimate_request_tokens(request_context)
+        if estimated > input_limit:
+            request_context = self._compact_tool_returns(ctx, request_context, input_limit)
+            estimated = estimate_request_tokens(request_context)
         dropped = 0
         while self.turns and estimated > input_limit:
             count = len(self.turns[0])
@@ -778,6 +783,54 @@ class AgentSession:
                   dropped_messages=drop_count,
                   summary_tokens=estimate_tokens(summary.encode("utf-8")))
         return replace(request_context, messages=messages)
+
+    def _compact_tool_returns(self, ctx, request_context, input_limit):
+        """Replace oldest oversized tool receipts inside the live tool loop.
+
+        Turn summarization only sees completed turns. One turn with several large
+        shell/script/SQL receipts can overflow before any turn completes, so trim
+        the in-flight receipts in place while keeping the most recent ones. Full
+        receipts remain in the append-only session transcript.
+        """
+        if not self.config.context_summarize:
+            return request_context
+        messages = getattr(request_context, "messages", None)
+        live = getattr(ctx, "messages", None)
+        if messages is None or live is None or len(live) != len(messages):
+            return request_context
+        if estimate_request_tokens(request_context) <= input_limit:
+            return request_context
+        candidates = []
+        for index, (message, live_message) in enumerate(zip(messages, live)):
+            if not isinstance(message, ModelRequest) or not isinstance(live_message, ModelRequest):
+                continue
+            targets = (message,) if message is live_message else (message, live_message)
+            for part_index, part in enumerate(message.parts):
+                if not isinstance(part, ToolReturnPart):
+                    continue
+                content = part.content
+                try:
+                    size = (len(content.encode("utf-8")) if isinstance(content, str)
+                            else len(dumps(content).encode("utf-8")))
+                except (TypeError, ValueError):
+                    continue
+                if size >= TOOL_RESULT_COMPACT_MIN_BYTES:
+                    candidates.append((index, part_index, targets, part.tool_name, size))
+        if len(candidates) <= MIN_RECENT_TOOL_RESULTS:
+            return request_context
+        for index, part_index, targets, tool, size in candidates[:-MIN_RECENT_TOOL_RESULTS]:
+            marker = (f"[tool result omitted to fit context budget: {tool}, {size} bytes; "
+                      "full receipt is in the session log]")
+            for target in targets:
+                part = target.parts[part_index]
+                if isinstance(part, ToolReturnPart):
+                    target.parts[part_index] = replace(part, content=marker)
+            estimated = estimate_request_tokens(request_context)
+            self._log("tool_result_compact", tool=tool, omitted_bytes=size,
+                      estimated_tokens=estimated)
+            if estimated <= input_limit:
+                break
+        return request_context
 
     def _prune_history(self):
         # Prune complete turns only: never orphan a tool call from its receipt.

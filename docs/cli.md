@@ -506,7 +506,7 @@ Agent mode is documented in the README. The important flags are:
 | `--history-turns` | Complete turns retained across tasks (1–20, default 6). |
 | `--max-context-tokens` | Optional model context-window budget (1024–2 MiB tokens, disabled by default). Prunes old complete turns before every model request; must exceed output plus reserve tokens. |
 | `--context-reserve-tokens` | Safety reserve within the context window (0–65536, default 2048), in addition to the 4096-token output budget. |
-| `--summarize-context` | Summarize the oldest turns before pruning when over `--max-context-tokens` (which is required); provider-agnostic, falls back to plain pruning on failure. Default off. |
+| `--summarize-context` | Summarize the oldest turns before pruning when over `--max-context-tokens` (which is required); provider-agnostic, falls back to plain pruning on failure. When an overflow happens inside one tool loop, the oldest oversized tool receipts are also compacted in place (recent receipts stay intact; full receipts remain in the session log). CLI default off; new GUI profiles default on with a 64000-token cap. |
 | `--summary-target-tokens` | Max tokens for the generated summary (128–4096, default 1024). |
 | `--summary-keep-recent-turns` | Recent complete turns kept verbatim when summarizing (0–10, default 2). |
 | `--prompt-file FILE` | Additional operator-owned UTF-8 profile (max 8 KiB); does not replace runtime USER or the safety prefix/suffix. |

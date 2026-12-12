@@ -5,6 +5,7 @@ The summary turn carries a ``CompactionPart`` in a ``ModelRequest`` and the
 existing turn-based prune remains the fallback when summarization fails.
 """
 import asyncio
+from types import SimpleNamespace
 import threading
 
 import pytest
@@ -12,7 +13,8 @@ import pytest
 pytest.importorskip("pydantic_ai")
 
 from pydantic_ai import models
-from pydantic_ai.messages import CompactionPart, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (CompactionPart, ModelRequest, ModelResponse, TextPart,
+                                  ToolReturnPart, UserPromptPart)
 from pydantic_ai.models.function import FunctionModel
 
 import pymybot.agent as agent_module
@@ -161,6 +163,47 @@ def test_default_config_never_summarizes(monkeypatch):
     assert result["output"] == "done-3"
     assert harness.summaries == 0
     assert _compaction_parts(turns) == []
+
+
+def _receipt_tokens(request_context):
+    return sum(len(part.content) for message in request_context.messages
+               for part in getattr(message, "parts", ())
+               if isinstance(part, ToolReturnPart) and isinstance(part.content, str))
+
+
+def _inflight_context(sizes=(3000, 3000, 3000)):
+    message = ModelRequest(parts=[
+        ToolReturnPart(tool_name=f"tool{index}", content="x" * size, tool_call_id=str(index))
+        for index, size in enumerate(sizes)])
+    ctx = SimpleNamespace(messages=[message])
+    request_context = SimpleNamespace(messages=[message], model_settings={"max_tokens": 4096})
+    return ctx, request_context
+
+
+def test_compacts_inflight_tool_receipts(monkeypatch):
+    monkeypatch.setattr(agent_module, "estimate_request_tokens", _receipt_tokens)
+    config = AgentConfig(max_context_tokens=12000, context_reserve_tokens=0,
+                         context_summarize=True)
+    session = AgentSession(FakeExecutor(), _Model().model(), config)
+    ctx, request_context = _inflight_context()
+
+    fitted = asyncio.run(session._fit_context(ctx, request_context))
+
+    assert _receipt_tokens(fitted) <= 7904
+    assert "omitted to fit context budget" in ctx.messages[0].parts[0].content
+    assert ctx.messages[0].parts[1].content == "x" * 3000
+    assert ctx.messages[0].parts[2].content == "x" * 3000
+
+
+def test_tool_receipt_compaction_respects_opt_out(monkeypatch):
+    monkeypatch.setattr(agent_module, "estimate_request_tokens", _receipt_tokens)
+    config = AgentConfig(max_context_tokens=12000, context_reserve_tokens=0)
+    session = AgentSession(FakeExecutor(), _Model().model(), config)
+    ctx, request_context = _inflight_context()
+
+    assert session._compact_tool_returns(ctx, request_context, 100) is request_context
+    assert all(len(part.content) == size for part, size in
+               zip(ctx.messages[0].parts, (3000, 3000, 3000)))
 
 
 def test_summary_configuration_is_validated():

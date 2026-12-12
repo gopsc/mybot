@@ -6,7 +6,12 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-No unreleased changes.
+### Added
+
+- Context compression now also trims oversized tool receipts inside a single
+  tool loop, keeping the two most recent receipts intact; full receipts remain
+  in the session transcript. New GUI profiles enable compression by default
+  with a 64000-token context cap.
 
 ## [0.8.0] – 2026-12-12
 
