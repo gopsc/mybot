@@ -37,8 +37,6 @@ tests/test_cli.py::test_var_overrides_vars_row_during_validation
 tests/test_cli.py::test_vars_are_repeated_text_bindings
 tests/test_cli.py::test_virtual_bus_does_not_reach_physical_hal
 tests/test_dsl.py::test_bundled_relay_script
-tests/test_mcp_server.py::test_run_read_deactivate_and_reactivate
-tests/test_mcp_server.py::test_standard_discovery_and_static_resources
 tests/test_native.py::test_executor_can_sample_and_run_native_drivers
 tests/test_robot.py::test_empty_module_path_segments_use_default
 tests/test_serve.py::test_abort_ends_the_session

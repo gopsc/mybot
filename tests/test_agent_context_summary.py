@@ -5,6 +5,7 @@ The summary turn carries a ``CompactionPart`` in a ``ModelRequest`` and the
 existing turn-based prune remains the fallback when summarization fails.
 """
 import asyncio
+from dataclasses import replace
 from io import BytesIO
 import json
 import random
@@ -318,7 +319,11 @@ def test_saved_instructions_do_not_accumulate_in_tool_loop_budget():
                               model_request_parameters=parameters)
     assert agent_module.estimate_tokens(ModelMessagesTypeAdapter.dump_json(history)) > 55808
     messages, active = agent_module.estimate_request_breakdown(request)
-    assert messages < 2500
+    stripped = [replace(msg, instructions=None) if isinstance(msg, ModelRequest) else msg
+                for msg in history]
+    assert (messages, active) == agent_module.estimate_request_breakdown(
+        SimpleNamespace(messages=stripped, model_request_parameters=parameters))
+    assert messages + active <= 55808
     assert active >= agent_module.estimate_tokens(instruction)
     assert all(msg.instructions == instruction for msg in history if isinstance(msg, ModelRequest))
 

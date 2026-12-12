@@ -37,14 +37,17 @@ TOOLS = {"get_status", "list_hardware", "list_action_scripts", "read_action_scri
 
 
 def command(robot=None, scripts=None, extra=()):
-    return ["-m", "pymybot", "mcp", "--robot", str(robot or ROOT / "robots/relay-test.sql"),
+    return ["-m", "pymybot", "mcp", "--source", "filesystem",
+            "--robot", str(robot or FIXTURE_ASSETS / "robots/relay-test.sql"),
+            "--module-path", str(FIXTURE_ASSETS / "modules"),
             "--scripts-dir", str(scripts or FIXTURE_ASSETS / "scripts"), *extra]
 
 
 @asynccontextmanager
 async def client(tmp_path, *, robot=None, scripts=None, extra=(), env=None):
     params = StdioServerParameters(command=sys.executable, args=command(robot, scripts, extra),
-                                   cwd=tmp_path, env={"PYTHONPATH": str(ROOT), **(env or {})})
+                                   cwd=tmp_path, env={"PYTHONPATH": str(ROOT), "MYBOT_HOME": str(tmp_path / "mybot-home"),
+                                                      "MYBOT_SESSION_LOG": "0", **(env or {})})
     with tempfile.TemporaryFile(mode="w+t") as errors:
         async with stdio_client(params, errlog=errors) as streams:
             async with ClientSession(*streams, read_timeout_seconds=_read_timeout(20)) as session:
