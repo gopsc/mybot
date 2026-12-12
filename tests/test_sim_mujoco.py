@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from pymybot.sim import build_rig_from_spec
-from pymybot.world_spec import WorldSpecError, parse_world_spec
+from pymybot.world_spec import WorldSpecError, load_world_spec, parse_world_spec
 
 
 DEMO = Path(__file__).resolve().parents[1] / "demos" / "sim_spider"
@@ -74,6 +74,52 @@ def test_pwm_to_leg_and_auxiliary_joints():
     assert world.joints[12] == 125
     assert world.snapshot()["schema_version"] == 2
     assert abs(world.pitch) + abs(world.roll) > 0.05
+
+
+def test_physical_claw_contact_and_release():
+    pytest.importorskip("mujoco")
+    spec = load_world_spec(DEMO.parent / "claw_world.toml")
+    rig = build_rig_from_spec(spec, structure=(DEMO / "spider_sim.sql").read_text(encoding="utf8"))
+    w = rig.world
+    w.step(0.3)
+    initial = w.snapshot()["claws"]["rb"]
+    assert initial["opening_deg"] == pytest.approx(25, abs=0.1)
+    assert not initial["left_contact"] and not initial["right_contact"]
+    # The original s11 PWM channel drives both fingers, without new HAL devices.
+    device = rig.device("i2c", 0x40, "sim://spider")
+    device.i2c_write(0x40, [6 + 4 * 13, 0, 0, 103, 0])
+    w.step(0.3)
+    blocked = w.snapshot()["claws"]["rb"]
+    assert blocked["left_contact"] and blocked["right_contact"]
+    assert 0.002 < blocked["gap_m"] < initial["gap_m"]
+    assert 0.001 < abs(blocked["torque_nm"]) <= spec.shape.physics.claw["max_torque"]
+    assert w.joints[2] == pytest.approx(blocked["opening_deg"])
+    assert w.joints[2] > w.targets[2] + 2
+    assert w.joints[5] == pytest.approx(25, abs=0.1)
+    w.set_joint(2, 60)
+    w.step(0.5)
+    released = w.snapshot()["claws"]["rb"]
+    assert not released["left_contact"] and not released["right_contact"]
+    assert released["opening_deg"] == pytest.approx(60, abs=0.5)
+    assert released["gap_m"] == pytest.approx(0.026, abs=0.001)
+
+
+def test_claw_is_model_only_and_optional():
+    from dataclasses import replace
+
+    text = (DEMO / "spider_world.toml").read_text(encoding="utf8")
+    with pytest.raises(WorldSpecError, match="claw"):
+        parse_world_spec(text.replace("length = 0.026", "length = 0.001"))
+    with pytest.raises(WorldSpecError, match="claw"):
+        scene(extra="claw = {}")
+    pytest.importorskip("mujoco")
+    spec = scene()
+    p = replace(spec.shape.physics, claw=None)
+    w = build_rig_from_spec(replace(spec, shape=replace(spec.shape, physics=p))).world
+    w.set_joint(2, 60)
+    w.step(0.5)
+    assert w.joints[2] == 60 and "claws" not in w.snapshot()
+    assert len(w.snapshot()["robot_geometry"]["links"]) == 8
 
 
 def test_mirrored_hips():
@@ -146,7 +192,8 @@ def test_qt_link_transforms_match_solver(monkeypatch):
             check(cap.property("scenePosition"), end)
             if role == "thigh":
                 check(cap.property("scenePosition"), d.site_xpos[w.shape.leg_index(leg)])
-        assert len(current) == 8 and (not nodes or nodes == current)
+        assert len(current) == 20 and (not nodes or nodes == current)
+        assert state["robot_geometry"]["physicalClaws"]
         nodes = current
     assert widget.set_scene(spider("kinematic").world.snapshot())
     app.processEvents()
@@ -188,6 +235,49 @@ def test_planters_stack_and_static_motion():
     fixed = build_rig_from_spec(scene(a="0.42, 0.25, 0.18", static=True)).world
     fixed.step(0.3)
     assert fixed.snapshot()["instance_poses"]["planter-a"]["position"][1] == 0.25
+
+
+def test_camera_uses_solved_instances_and_depth():
+    import io
+    import os
+    import sys
+
+    pytest.importorskip("mujoco")
+    if sys.platform.startswith("linux") and not os.getenv("DISPLAY") and os.getenv("MUJOCO_GL") not in ("egl", "osmesa"):
+        pytest.skip("requires an offscreen GL provider")
+    import numpy as np
+    from PIL import Image
+    from pymybot.sim import render_camera
+
+    w = build_rig_from_spec(scene(a="0,0,-0.45", b="0,0,-0.68")).world
+    engine = w._engine
+    # Hide a bright red pot behind the opaque near pot, then move it sideways.
+    from dataclasses import replace
+    first, second = w.instances
+    w.instances = (first, replace(second, parts={name: dict(part, color="red")
+                                               for name, part in second.parts.items()}))
+
+    def pixels():
+        return np.asarray(Image.open(io.BytesIO(render_camera(w, 320, 240))), dtype=float)
+
+    def red(frame):
+        r, g, b = frame.transpose(2, 0, 1)
+        return (r > 120) & (r > g * 1.5) & (b > g * 0.85)
+
+    initial = w.snapshot()
+    hidden = pixels()
+    # The elevated lens sees the rear leaves above the front rim. Compare
+    # the same overlapping pixels before and after moving only the near pot.
+    overlap = np.s_[163:171, 150:170]
+    assert hidden.shape == (240, 320, 3) and not red(hidden)[overlap].any()
+    assert w.snapshot() == initial
+    joint = engine.model.body_jntadr[engine.instances[first.id]]
+    engine.data.qpos[engine.model.jnt_qposadr[joint]] = 0.3
+    engine.mj.mj_forward(engine.model, engine.data)
+    visible = red(pixels())
+    assert visible[overlap].sum() > 100
+    w.joints[12] = 150
+    assert red(pixels()).sum() < visible.sum() / 2
 
 
 def test_chassis_lands_on_planter():

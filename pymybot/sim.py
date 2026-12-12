@@ -662,6 +662,7 @@ class SimWorld:
                            "pitch": gimbal.get("gimbal_pitch", 0.0)},
                 "objects": self._objects(),
                 "scene": self.scene(),
+                **({"claws": self._engine.claw_state()} if self._engine is not None and self._engine.claws else {}),
                 **({"robot_geometry": self._engine.robot_geometry()}
                    if self._engine is not None and self.shape.legs else {}),
                 **({"instance_poses": self._engine.instance_poses()}
@@ -1152,7 +1153,14 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
     if not (1 <= w <= 8192 and 1 <= h <= 8192 and w * h <= 16 * 1024 * 1024):
         raise ValueError("camera dimensions exceed renderer limits")
     settings = camera or CameraSpec()
-    state = world.snapshot()
+    # Snapshot joint readback and the solver configuration in the same tick.
+    # Never hold the clock lock during GL setup, rendering or PNG encoding.
+    with world._lock:
+        state = world.snapshot()
+        engine = world._engine
+        if engine is not None:
+            from copy import copy
+            model, qpos = copy(engine.model), engine.data.qpos.copy()
     pose = state.get("pose") or {}
     def gimbal_angle(joint_id, role, fallback):
         for joint in reversed(world.shape.joints):
@@ -1162,13 +1170,19 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
                 break
         return fallback
 
-    yaw = (float(pose.get("yaw", 0.0))
-           + math.radians(gimbal_angle(settings.yaw_joint, "gimbal_yaw", settings.yaw_neutral)
-                          - settings.yaw_neutral))
+    pan = math.radians(gimbal_angle(settings.yaw_joint, "gimbal_yaw", settings.yaw_neutral)
+                       - settings.yaw_neutral)
+    yaw = float(pose.get("yaw", 0.0)) + pan
     pitch = max(-settings.pitch_limit, min(
         settings.pitch_limit,
         math.radians(gimbal_angle(settings.pitch_joint, "gimbal_pitch", settings.pitch_neutral)
                      - settings.pitch_neutral) * settings.pitch_scale + settings.pitch_offset))
+    if engine is not None:
+        from .mujoco_camera import capture
+        image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb)
+        buffer = io.BytesIO()
+        Image.fromarray(image).save(buffer, format="PNG")
+        return buffer.getvalue()
     cam_x = float(pose.get("x", 0.0))
     cam_y = float(pose.get("y", 0.12)) + settings.eye_height
     cam_z = float(pose.get("z", 0.0))

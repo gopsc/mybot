@@ -494,7 +494,7 @@ View3D {
             rotation: geom ? view.worldRotation(geom.quat) : Qt.quaternion(1, 0, 0, 0)
             PrincipledMaterial {
                 id: alloy
-                baseColor: link.lower ? "#9aa7b4" : "#475569"
+                baseColor: link.lower ? "#9aa7b4" : (link.geom && (link.geom.role === "left" || link.geom.role === "right") ? "#d49743" : "#475569")
                 metalness: 0.65
                 roughness: 0.4
             }
@@ -518,9 +518,9 @@ View3D {
                 scale: Qt.vector3d(link.diameterScale, link.diameterScale, link.diameterScale)
                 materials: [alloy]
             }
-            // Visual-only fingers run alongside the lower capsule, not below its tip.
+            // Older models without physical fingers keep the visual servo animation.
             Repeater3D {
-                model: link.lower ? 2 : 0
+                model: link.lower && !view.robotGeometry.physicalClaws ? 2 : 0
                 delegate: Node {
                     required property int index
                     readonly property real sign: index === 0 ? 1 : -1

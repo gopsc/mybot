@@ -23,8 +23,38 @@ def _collider(body, spec):
         size = [size[0], size[1] / 2]
         attrs["zaxis"] = "0 1 0"
     ET.SubElement(body, "geom", type=shape, pos=_vec(*spec["center"]), size=_vec(*size),
-                  mass=str(spec["mass"]), contype="4", conaffinity="7",
+                  mass=str(spec["mass"]), contype="4", conaffinity="7", group="3",
                   friction=_vec(spec["friction"], 0.005, 0.0001), **attrs)
+
+
+def _add_claw(thigh, number, tip, beta, joint, cfg, actuators, tendons, equality):
+    """Opposite hinge axes, equal excursions; tendon length = total opening (rad)."""
+    mount = ET.SubElement(thigh, "body", pos=tip, axisangle=_vec(0, 1, 0, beta))
+    length, r, offset = cfg["length"], cfg["radius"], cfg["outset"]
+    ET.SubElement(mount, "geom", name=f"palm{number}", type="capsule", size=str(r),
+                  fromto=_vec(0, 0, 0, offset, 0, 0), mass=str(cfg["mass"]),
+                  contype="2", conaffinity="1", solref="0.008 1")
+    lo, hi = joint.limits or (0, 180)
+    lo, hi = math.radians(max(0, lo - joint.offset)), math.radians(min(180, hi - joint.offset))
+    if hi <= lo:
+        raise WorldSpecError(f"invalid claw range for {joint.id}")
+    name = f"axis{joint.index}"
+    tendon = ET.SubElement(tendons, "fixed", name=name)
+    for side, sign in (("left", -1), ("right", 1)):
+        label = f"{side}{number}"
+        finger = ET.SubElement(mount, "body", pos=_vec(offset, 0, sign * r))
+        ET.SubElement(finger, "joint", name=label, type="hinge", axis=_vec(0, -sign, 0),
+                      limited="true", range=_vec(lo / 2, hi / 2), armature="0.0001", damping="0.001")
+        ET.SubElement(finger, "geom", name=label, type="capsule", size=str(r),
+                      fromto=_vec(0, 0, 0, length, 0, 0), mass=str(cfg["mass"]),
+                      contype="2", conaffinity="1", priority="1", solref="0.006 1",
+                      friction=_vec(cfg["friction"], 0.001, 0.0001), condim="4")
+        ET.SubElement(tendon, "joint", joint=label, coef="1")
+    ET.SubElement(equality, "joint", joint1=f"left{number}", joint2=f"right{number}",
+                  polycoef="0 1 0 0 0", solref="0.006 1")
+    ET.SubElement(actuators, "position", tendon=name, kp=str(cfg["kp"]), kv=str(cfg["kv"]),
+                  ctrllimited="true", ctrlrange=_vec(lo, hi), forcelimited="true",
+                  forcerange=_vec(-cfg["max_torque"], cfg["max_torque"]))
 
 
 def _model(world):
@@ -50,6 +80,9 @@ def _model(world):
                       mass=str(p.chassis_mass), **collision)
     actuators = ET.SubElement(root, "actuator")
     axes = {}
+    if p.claw:
+        tendons = ET.SubElement(root, "tendon")
+        equality = ET.SubElement(root, "equality")
     splay = math.radians(p.splay)
     radius = p.thigh_radius
     drop = p.stand_height - p.limb * math.cos(splay) - radius
@@ -85,6 +118,12 @@ def _model(world):
         ET.SubElement(thigh, "geom", name=f"thigh{number}", type="capsule", size=str(radius), fromto="0 0 0 " + tip,
                       mass=str(p.thigh_mass), **collision)
         ET.SubElement(thigh, "site", name=f"foot{number}", pos=tip, size="0.001")
+        if p.claw:
+            joint = world.shape.joint_by_id(leg.joints[2])
+            if joint.index in axes or joint.role != "claw":
+                raise WorldSpecError("mujoco: a physical claw requires a unique claw joint per leg")
+            axes[joint.index] = joint
+            _add_claw(thigh, number, tip, beta, joint, p.claw, actuators, tendons, equality)
     # Append after the primary tree so its joint addresses remain unchanged.
     instances = {}
     for i, item in enumerate(world.instances):
@@ -117,19 +156,35 @@ class MujocoBackend:
         self.instances = {key: self.model.body(name).id for key, name in instances.items()}
         self.primary_geoms = {i for i, body in enumerate(self.model.geom_bodyid)
                               if body and body not in self.instances.values()}
+        roles = ("hip", "thigh")
+        if world.shape.physics.claw:
+            roles += ("palm", "left", "right")
         self.links = [(leg.id, role, self.model.geom(f"{role}{i}").id)
-                      for i, leg in enumerate(world.shape.legs) for role in ("hip", "thigh")]
+                      for i, leg in enumerate(world.shape.legs) for role in roles]
         self.free = bool(self.model.body_jntnum[1])
         d = self.data
         if self.free:
             d.qvel[:3] = world.vx, world.vy, world.vz
-        moving = set()
+        # One servo channel can drive two physical joints. Never assume qpos
+        # order follows the actuator or SQL declaration order.
+        claws = {world.shape.joint_index(leg.joints[2]): i for i, leg in enumerate(world.shape.legs)
+                 if world.shape.physics.claw}
+        self.claws = {world.shape.legs[claws[j.index]].id: (k, claws[j.index])
+                      for k, j in enumerate(self.axes) if j.index in claws}
+        self.zeros = []
         for k, joint in enumerate(self.axes):
-            moving.add(joint.index)
             value = world.joints[joint.index]
             raw = 180 - value if joint.mirror else value
-            d.qpos[7 + k] = d.ctrl[k] = math.radians(raw - joint.offset - joint.neutral)
-        self.dynamic_indices = moving
+            zero = joint.offset + (0 if joint.index in claws else joint.neutral)
+            self.zeros.append(zero)
+            low, high = self.model.actuator_ctrlrange[k]
+            d.ctrl[k] = min(high, max(low, math.radians(raw - zero)))
+            if joint.index in claws:
+                for side in ("left", "right"):
+                    d.joint(f"{side}{claws[joint.index]}").qpos[0] = d.ctrl[k] / 2
+            else:
+                d.joint(f"axis{joint.index}").qpos[0] = d.ctrl[k]
+        self.dynamic_indices = {joint.index for joint in self.axes}
         self.hz = max(500.0, world.shape.physics.substep_hz)
         mj.mj_forward(self.model, d)
         if self.free:
@@ -152,7 +207,23 @@ class MujocoBackend:
                           "quat": quat.tolist(), "radius": float(radius), "halfLength": float(half)})
         box = model.body_geomadr[1]
         return {"position": d.geom_xpos[box].tolist(), "quat": d.xquat[1].tolist(),
-                "size": (2 * model.geom_size[box]).tolist(), "links": links}
+                "size": (2 * model.geom_size[box]).tolist(), "links": links,
+                "physicalClaws": bool(self.claws)}
+
+    def claw_state(self):
+        """Report measured aperture and contact, not a claim of a successful grasp."""
+        d = self.data
+        touching = {int(g) for c in d.contact if c.efc_address >= 0 for g in c.geom}
+        result = {}
+        for leg, (k, i) in self.claws.items():
+            left, right = (self.model.geom(f"{side}{i}").id for side in ("left", "right"))
+            radius, half = self.model.geom_size[left, :2]
+            tips = [d.geom_xpos[g] - half * d.geom_xmat[g][2::3] for g in (left, right)]
+            result[leg] = {"opening_deg": math.degrees(d.actuator_length[k]),
+                           "gap_m": max(0.0, float(math.dist(*tips) - 2 * radius)),
+                           "torque_nm": float(d.actuator_force[k]),
+                           "left_contact": left in touching, "right_contact": right in touching}
+        return result
 
     def instance_poses(self):
         return {key: {"position": self.data.xpos[i].tolist(), "quat": self.data.xquat[i].tolist()}
@@ -170,7 +241,7 @@ class MujocoBackend:
             for k, joint in enumerate(self.axes):
                 value = world.targets[joint.index]
                 raw = 180 - value if joint.mirror else value
-                target = math.radians(raw - joint.offset - joint.neutral)
+                target = math.radians(raw - self.zeros[k])
                 low, high = self.model.actuator_ctrlrange[k]
                 delta = min(high, max(low, target)) - d.ctrl[k]
                 d.ctrl[k] += max(-rate, min(rate, delta))
@@ -197,7 +268,7 @@ class MujocoBackend:
         world.contact = any(c.geom1 in self.primary_geoms or c.geom2 in self.primary_geoms
                             for c in d.contact)
         for k, joint in enumerate(self.axes):
-            raw = math.degrees(d.qpos[7 + k]) + joint.neutral + joint.offset
+            raw = math.degrees(d.actuator_length[k]) + self.zeros[k]
             world.joints[joint.index] = 180 - raw if joint.mirror else raw
 
     def foot(self, index):

@@ -182,6 +182,17 @@ servo_kp = 16.0
 servo_kv = 0.38
 max_torque = 1.0
 
+# 双指安装在足端外侧；演示参数，非真机标定。长度/半径/外移量 m，单指质量 kg。
+[physics.claw]
+length = 0.026
+radius = 0.003
+outset = 0.016
+mass = 0.004
+friction = 1.1
+max_torque = 0.08 # 舵机侧 N·m
+kp = 0.35
+kv = 0.009
+
 # support_groups 和腿的几何同样来自结构，这里不声明。
 
 # 设备、通道绑定、关节都来自结构 SQL：

@@ -1,0 +1,19 @@
+# 右后爪 s11：初始张开 25°；闭合至 0°，再张开至 60°。
+spec_version = 1
+name = "spider-claw-contact"
+primary = "spider"
+
+[physics]
+backend = "mujoco"
+substep_hz = 500
+
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [0, 0.12, 0]
+
+[[instances]]
+id = "block"
+model = "claw_block.toml"
+position = [0.197, 0, 0.1005]
+yaw_deg = -5.7

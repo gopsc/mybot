@@ -187,6 +187,7 @@ class PhysicsSpec:
     servo_kv: float = 0.38
     max_torque: float = 1.0
     rigid_body: dict | None = None
+    claw: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -387,7 +388,7 @@ def _rigid_body(raw, where):
 
 def _parse_physics(raw, where):
     table = _require_table(raw, where)
-    _reject_unknown(table, _PHYSICS_KEYS + _BODY_SCALARS + ("chassis_size", "rigid_body"), where)
+    _reject_unknown(table, _PHYSICS_KEYS + _BODY_SCALARS + ("chassis_size", "rigid_body", "claw"), where)
     physics = PhysicsSpec()
     if "model" in table:
         physics = PhysicsSpec(model=_enum(table["model"], PHYSICS_MODELS, f"{where}.model"))
@@ -411,6 +412,18 @@ def _parse_physics(raw, where):
             values[key] = _number(table[key], f"{where}.{key}", minimum=1e-6, maximum=maximum)
     if "chassis_size" in table:
         values["chassis_size"] = _dimensions(table["chassis_size"], f"{where}.chassis_size", 3)
+    if "claw" in table:
+        label = f"{where}.claw"
+        raw_claw = _require_table(table["claw"], label)
+        bounds = {"length": 1, "radius": 0.1, "outset": 1, "mass": 10, "friction": 100,
+                  "max_torque": 100, "kp": 100, "kv": 10}
+        _reject_unknown(raw_claw, tuple(bounds), label)
+        claw = {key: _number(raw_claw.get(key), f"{label}.{key}", maximum=high,
+                             minimum=0 if key in ("kv", "friction") else 1e-6)
+                for key, high in bounds.items()}
+        if claw["length"] <= 2 * claw["radius"] or claw["outset"] < values.get("thigh_radius", physics.thigh_radius):
+            raise WorldSpecError(f"{label}: length must exceed diameter and outset must clear thigh radius")
+        values["claw"] = claw
     if "rigid_body" in table:
         values["rigid_body"] = _rigid_body(table["rigid_body"], f"{where}.rigid_body")
     groups = {}
@@ -919,6 +932,8 @@ def _build_spec(document, model_resolver):
         raise WorldSpecError("world spec requires 'joints'")
     joints = _parse_joints(document["joints"], limits, "world spec.joints")
     legs = _parse_legs(document.get("legs", []), joints, "world spec.legs")
+    if physics.claw and not legs:
+        raise WorldSpecError("physics.claw requires legs")
     if physics.rigid_body and legs:
         raise WorldSpecError("physics.rigid_body cannot be combined with articulated legs")
     for group, members in physics.support_groups.items():

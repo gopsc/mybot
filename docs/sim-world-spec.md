@@ -107,8 +107,16 @@
 
 - `pymybot/mujoco_backend.py` 根据 `legs`、`hip_arm`、`limb`、`splay` 和 `stand_height` 生成浮动机身和每腿两个铰链。Y 向上，地面为 Y=0，长度用米，姿态用弧度，舵机读数用度。`max_rate` 限制位置指令变化率，不硬截实际速度。`friction` 在此后端是地面滑动摩擦系数，不是轻量模型的速度衰减率。
 - 每次 `step(dt)` 等分为不超过 `1 / max(500, substep_hz)` 秒的小步。500 Hz 是本实现的数值稳定性设置，不改变外层时钟。机身尺寸参考蜘蛛示例；质量、伺服增益、扭矩限制和接触参数是演示假设，未按真机标定。
-- 不使用 `body_drop`、`ground_height`、`stance_tolerance` 等轻量支撑规则；非空 `support_groups` 与 MuJoCo 不兼容，带 `rigid_body` 的模型可保留旧 `static_support` 配置供轻量预览。主机器人与声明碰撞体的实例共用求解器；爪夹和云台仍限速更新，无自碰撞或物理抓取。第一人称图像仍来自原相机。
+- 不使用 `body_drop`、`ground_height`、`stance_tolerance` 等轻量支撑规则；非空 `support_groups` 与 MuJoCo 不兼容，带 `rigid_body` 的模型可保留旧 `static_support` 配置供轻量预览。主机器人与声明碰撞体的实例共用求解器；模型可选双指物理爪夹，云台仍限速更新，无机器人自碰撞。MuJoCo 第一人称 PNG 需要可用的离屏 OpenGL 上下文。抓图时复制当前模型和关节状态，不推进时钟。相机随机身旋转，云台中位朝局部 -Z，正向水平舵量绕 +Y；水平安装偏移取 `view.gimbal.position` 的 X/Z，高度、焦距、俯仰校准和近裁剪取 `camera`。轻量后端仍用原 Pillow 相机。
 - 验证：`python -m pytest -q tests/test_sim_mujoco.py`。未装可选依赖时，动力学测试跳过。
+
+#### 双指爪夹（仅 MuJoCo，模型可选）
+
+在蜘蛛模型 `[physics.claw]` 中提供 `length`、`radius`、`outset`（指长、胶囊半径、掌部外伸长度，米），`mass`（单指质量，掌部同值，kg），`friction`（滑动摩擦系数），`max_torque`（N·m）和 `kp`、`kv`（弧度制位置伺服增益）。示例采用足端径向外伸、水平对夹的假设，未按实物标定。省略整个表时保持原视觉爪夹。
+
+每腿第三个关节的原舵机经校准后控制总开角；两个反向铰链用等角约束同步，固定腱长为两指角度之和。0° 合拢，25° 是示例初态而非零点。`claws[腿ID]` 输出实际 `opening_deg`、指尖球面间距 `gap_m`、执行器力矩 `torque_nm` 及 `left_contact` / `right_contact`。接触包括地面，不能据此断定已抓牢同一物体。
+
+用 `--world demos/claw_world.toml` 和 `demos/sim_spider/spider_sim.sql` 验证：初始右后爪中放置独立的 `claw_block.toml` 动态测试块；令 s11 从 25° 闭到 0°，再开到 60°。此例测试受阻和释放，不保证提起或搬运。
 
 ### 4.3 `[[joints]]`
 
@@ -181,7 +189,7 @@ yaw_deg = 90
 - `model` 相对入口世界所在目录，路径须与实际节点大小写一致（同一入口不能引用仅大小写不同的两个文件）；不允许 URL、绝对路径、`..` 或引用目录外的文件。DNFS 在入口节点所在目录下解析并下载依赖，保留相对路径；配置仍只需映射入口 world。
 - 可以直接引用完整的 `spec_version = 1` world：读取并校验整份配置，保留设备和绑定等声明，实例化 `[view]` 中除 `floor` 外的几何和可选的 `[physics.rigid_body]`，不注册附属设备、不启用实例相机，也不允许嵌套实例。
 - 纯几何文件仍支持 `model_version = 1` 和 `[parts.<id>]`，最多 64 个零件。`primitive` 支持 `cube`、`cylinder` 和 `sphere`；`position` 是模型局部坐标（米）；`scale` 以 0.1 米基本几何体为基准；`color` 沿用命名色板。
-- 有实例时，快照的 `scene.instances` 提供各实例的 `id`、`position`（米）、`yawDeg` 和局部 `parts`。MuJoCo 的 `instance_poses` 以实例 ID 给出当前 `position`（米）及 `quat`（w,x,y,z）；Qt 只更新变换，不重建场景。未声明刚体的附属实例只展示。第一人称抓图仍不渲染附属实例。
+- 有实例时，快照的 `scene.instances` 提供各实例的 `id`、`position`（米）、`yawDeg` 和局部 `parts`。MuJoCo 的 `instance_poses` 以实例 ID 给出当前 `position`（米）及 `quat`（w,x,y,z）；Qt 只更新变换，不重建场景。未声明刚体的附属实例只展示。MuJoCo 抓图按实例变换绘制外观并进行深度遮挡；轻量后端的第一人称抓图仍不渲染附属实例。
 
 **纯场景入口**：在顶层设置 `primary = "spider"`，指向一个 `[[instances]].id`。除 `spec_version`、`name`、`description`、`primary` 和 `instances` 外，还支持顶层 `dt` 与场景 `[physics]`（仅 `backend`、`gravity`、`friction`、`substep_hz`）。显式字段覆盖主模型同名值，未指定字段兼容旧入口继承规则，不允许在场景重定义物体质量、关节或布线。主实例必须引用完整机器人 spec：该 spec 供应关节、腿、设备、物理、道具和视图配置；实例的位置与朝向覆盖其初始位置和朝向（主实例的位置是机身初始位置）。结构 SQL 仍负责接线和校准。主实例走原有机器人渲染路径，不再重复画成静态模型。旧入口不写 `primary`，仍按原规则加载。
 
@@ -189,7 +197,7 @@ yaw_deg = 90
 
 ## 5. Snapshot v2 契约
 
-腿式 MuJoCo 快照另带顶层 `robot_geometry`：机身 `position`、`quat`、`size`（全边长），以及 `links` 中每个 `leg` / `role` 对应的胶囊体 `position`、`quat`、`radius`、`halfLength`。变换均为世界坐标（米、Y 向上、四元数 wxyz），半长不含半球，局部 -Z 端为远端。Qt 只做单位和基本几何轴转换，不再由舵机角重建髋和腿。云台、爪夹是附着装饰，不是独立碰撞体。轻量引擎和旧快照不带该字段，沿用关节渲染；动态几何不参与 `scene_revision` 的判定。
+腿式 MuJoCo 快照另带顶层 `robot_geometry`：机身 `position`、`quat`、`size`（全边长），以及 `links` 中每个 `leg` / `role` 对应的胶囊体 `position`、`quat`、`radius`、`halfLength`。变换均为世界坐标（米、Y 向上、四元数 wxyz），半长不含半球，局部 -Z 端为远端。Qt 只做单位和基本几何轴转换，不再由舵机角重建髋和腿。云台仍是装饰。启用 `[physics.claw]` 后 `physicalClaws = true`，每腿增加 `palm`、`left`、`right` 三个几何体，Qt 不再画旧的装饰夹指。轻量引擎和旧快照不带该字段，沿用关节渲染；动态几何不参与 `scene_revision` 的判定。
 
 现有字段全部保留（GUI 与 6 个测试文件依赖），**追加**两个字段：
 
