@@ -57,6 +57,52 @@ def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
     root.deleteLater()
 
 
+def test_simulator_side_columns_collapse_independently(monkeypatch, tmp_path):
+    from pymybot.gui.app import App, QToolButton
+    from pymybot.gui.config import GuiConfig
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("MYBOT_HOME", str(tmp_path))
+    qapp = _app()
+    monkeypatch.setattr(App, "_refresh_hardware", lambda self: None)
+    app = App(GuiConfig(workspace=str(tmp_path)), tmp_path / "config.toml")
+    app._start_timer.stop()
+    try:
+        app.show()
+        qapp.processEvents()
+        splitter = app.scene3d.parentWidget()
+        settings = splitter.widget(0).findChild(QToolButton)
+        dialogue = splitter.widget(2).findChild(QToolButton)
+        initial_width = app.scene3d.width()
+        app.task_box.setPlainText("保留草稿")
+        settings.click()
+        qapp.processEvents()
+        assert settings.text() == "展开设置"
+        assert not app.hardware_tree.isVisible() and app.task_box.isVisible()
+        assert settings.isVisible() and app.scene3d.width() > initial_width
+        wider = app.scene3d.width()
+
+        dialogue.click()
+        qapp.processEvents()
+        assert dialogue.text() == "展开对话"
+        assert not app.hardware_tree.isVisible() and not app.task_box.isVisible()
+        assert dialogue.isVisible() and app.scene3d.width() > wider
+
+        settings.click()
+        qapp.processEvents()
+        assert settings.text() == "折叠设置"
+        assert app.hardware_tree.isVisible() and not app.task_box.isVisible()
+        dialogue.click()
+        qapp.processEvents()
+        assert dialogue.text() == "折叠对话"
+        assert app.task_box.isVisible() and app.task_box.toPlainText() == "保留草稿"
+        assert app.scene3d.isVisible()
+    finally:
+        app.shutdown()
+        app.close()
+        app.wait_for_shutdown()
+
+
 def test_scene3d_can_be_disabled_by_env(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "windows")
     monkeypatch.setenv("MYBOT_GUI_3D", "0")

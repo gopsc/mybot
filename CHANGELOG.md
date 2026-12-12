@@ -6,6 +6,13 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.1] – 2026-12-13
+
+### Added
+
+- The simulator's settings and conversation panels can be collapsed independently.
+  The 3D view gains the freed width without losing the conversation or draft.
+
 ## [0.9.0] – 2026-12-13
 
 ### Added
