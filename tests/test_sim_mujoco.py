@@ -18,6 +18,23 @@ def spider(backend="mujoco", **state):
     return build_rig_from_spec(spec, structure=(DEMO / "spider_sim.sql").read_text(encoding="utf-8"))
 
 
+def test_first_preview_without_followup_rpc():
+    """The pipe reader must not stall native imports until another command arrives."""
+    import sys
+    from pymybot.gui.protocol import ServeClient
+
+    pytest.importorskip("mujoco")
+    client = ServeClient(sys.executable, str(DEMO.parents[1]),
+                         python_args=("-m", "pymybot", "serve", "--no-session-log"))
+    try:
+        client.request("initialize", timeout=15)
+        result = client.request("sim.preview", {"world": str(DEMO.parent / "claw_world.toml"),
+                                                "robot": str(DEMO / "spider_sim.sql")}, timeout=10)
+        assert result["ok"] and result["legs"] == 4
+    finally:
+        client.stop(grace=2)
+
+
 def test_optional_backend(monkeypatch):
     monkeypatch.setitem(sys.modules, "mujoco", None)
     spider("kinematic").world.step()

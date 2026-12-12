@@ -46,8 +46,8 @@ def _visuals(mj, scene, data, world, palette):
     if extent > 0 and lines <= 513:
         for i in range(lines):
             at = i * step - extent
-            add(types.mjGEOM_BOX, [extent, 0.0002, 0.0008], [0, 0.0003, at], np.eye(3), "slate_500")
-            add(types.mjGEOM_BOX, [0.0008, 0.0002, extent], [at, 0.0003, 0], np.eye(3), "slate_500")
+            add(types.mjGEOM_BOX, [extent, 0.0002, 0.0008], [0, 0.0003, at], np.eye(3), "black")
+            add(types.mjGEOM_BOX, [0.0008, 0.0002, extent], [at, 0.0003, 0], np.eye(3), "black")
     for prop in world.props:
         x, y, z = prop.position
         half = (prop.height or 0.002) / 2
@@ -73,7 +73,8 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     top = near * height / (2 * settings.focal_scale * min(width, height))
     model.vis.global_.offwidth, model.vis.global_.offheight = width, height
     model.vis.quality.offsamples = 0
-    model.geom_rgba[0] = [0.17, 0.22, 0.31, 1]
+    model.geom_rgba[0] = [1, 1, 1, 1]
+    model.vis.rgba.fog[:] = [0.93, 0.94, 0.95, 1]
     model.vis.headlight.ambient[:] = 0.65
     model.vis.headlight.diffuse[:] = 0.45
     model.vis.headlight.specular[:] = 0.08

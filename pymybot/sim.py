@@ -1220,18 +1220,18 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
             draw.line([a, b], fill=color, width=width)
 
     horizon = cy + focal * math.tan(pitch)
-    image = Image.new("RGB", (w, h), (18, 26, 40))
+    image = Image.new("RGB", (w, h), (237, 240, 243))
     draw = ImageDraw.Draw(image)
     top = max(0, min(h, int(horizon)))
-    draw.rectangle([0, top, w, h], fill=(34, 44, 58))
+    draw.rectangle([0, top, w, h], fill=(255, 255, 255))
 
-    grid = (72, 92, 112)
+    grid = (10, 10, 10)
     extent = settings.grid_extent
     for offset in range(-extent, extent + 1):
         segment((offset, 0, -extent), (offset, 0, extent), grid, 1)
         segment((-extent, 0, offset), (extent, 0, offset), grid, 1)
     if 0 <= horizon <= h:
-        draw.line([(0, horizon), (w, horizon)], fill=(88, 112, 136), width=2)
+        draw.line([(0, horizon), (w, horizon)], fill=(205, 210, 214), width=1)
 
     # Props come from the world, so the operator decides what the camera sees.
     for prop in world.props:

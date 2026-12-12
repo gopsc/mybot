@@ -62,9 +62,13 @@ def _model(world):
     root = ET.Element("mujoco")
     ET.SubElement(root, "compiler", angle="radian", eulerseq="ZXY")
     ET.SubElement(root, "option", gravity=_vec(0, -world.gravity, 0), integrator="implicitfast")
+    assets = ET.SubElement(root, "asset")
+    ET.SubElement(assets, "texture", type="skybox", builtin="flat", width="64", height="64",
+                  rgb1="0.93 0.94 0.95", rgb2="0.93 0.94 0.95")
+    ET.SubElement(assets, "material", name="tile", rgba="1 1 1 1", emission="0.35", specular="0")
     bodies = ET.SubElement(root, "worldbody")
     # Collision bits: floor 1, articulated robot 2, passive rigid bodies 4.
-    ET.SubElement(bodies, "geom", type="plane", size="0 0 0.1", zaxis="0 1 0",
+    ET.SubElement(bodies, "geom", type="plane", material="tile", size="0 0 0.1", zaxis="0 1 0",
                   contype="1", conaffinity="0", solref="0.008 1",
                   friction=_vec(world.friction, 0.005, 0.0001))
     body = ET.SubElement(bodies, "body", name="base", pos=_vec(world.x, world.y, world.z),

@@ -142,7 +142,7 @@ View3D {
     property real cameraPitch: -24
     anchors.fill: parent
     environment: SceneEnvironment {
-        clearColor: "#0a0e14"
+        clearColor: "#edf0f3"
         backgroundMode: SceneEnvironment.Color
         antialiasingMode: SceneEnvironment.MSAA
     }
@@ -166,7 +166,10 @@ View3D {
             }
         }
     }
-    DirectionalLight { eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.6 }
+    DirectionalLight {
+        eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.4
+        ambientColor: "#505050"
+    }
     DirectionalLight {
         eulerRotation.x: -120
         eulerRotation.y: -40
@@ -539,14 +542,17 @@ View3D {
         }
     }
 
-    // floor at y=0 with a visible grid
+    // White tiles, with narrow black joints independent of scene scale.
+    readonly property real floorSpan: Math.max(1, gridLines - 1) * gridStep / 100
+    readonly property real seam: Math.max(0.008, Math.min(0.03, gridStep * 0.00012))
     Model {
         source: "#Rectangle"
         y: 0
-        scale: Qt.vector3d(40, 40, 1)
+        scale: Qt.vector3d(view.floorSpan, view.floorSpan, 1)
         eulerRotation.x: -90
         materials: PrincipledMaterial {
-            baseColor: "#1f2937"
+            baseColor: "#ffffff"
+            lighting: PrincipledMaterial.NoLighting
             roughness: 0.95
             cullMode: Material.NoCulling
         }
@@ -558,8 +564,8 @@ View3D {
             delegate: Model {
                 source: "#Cube"
                 position: Qt.vector3d(0, 0, (index - view.gridHalf) * view.gridStep)
-                scale: Qt.vector3d(view.gridStep * 0.2, 0.06, 0.06)
-                materials: PrincipledMaterial { baseColor: "#475569"; roughness: 1.0 }
+                scale: Qt.vector3d(view.floorSpan, 0.004, view.seam)
+                materials: PrincipledMaterial { baseColor: "#090909"; lighting: PrincipledMaterial.NoLighting }
             }
         }
         Repeater3D {
@@ -567,8 +573,8 @@ View3D {
             delegate: Model {
                 source: "#Cube"
                 position: Qt.vector3d((index - view.gridHalf) * view.gridStep, 0, 0)
-                scale: Qt.vector3d(0.06, 0.06, view.gridStep * 0.2)
-                materials: PrincipledMaterial { baseColor: "#475569"; roughness: 1.0 }
+                scale: Qt.vector3d(view.seam, 0.004, view.floorSpan)
+                materials: PrincipledMaterial { baseColor: "#090909"; lighting: PrincipledMaterial.NoLighting }
             }
         }
     }

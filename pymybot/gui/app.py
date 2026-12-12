@@ -150,6 +150,7 @@ class App(QMainWindow):
         self._restart_pending = False
         self._retiring = False
         self.generation = 0
+        self._preview_id = 0
         self.greeted = False
         self.serve_state = "未启动"
         self.agent_available = False
@@ -936,6 +937,9 @@ class App(QMainWindow):
             "cachedOnly": True,
         }
 
+        self._preview_id += 1
+        request_id = self._preview_id
+
         def run():
             try:
                 return client.request("sim.preview", params)
@@ -943,6 +947,8 @@ class App(QMainWindow):
                 return {"ok": False, "reason": str(exc)}
 
         def done(value, error):
+            if self._stopping or client is not self.serve or request_id != self._preview_id:
+                return
             if error is not None:
                 self._log(f"[gui] 世界预览失败：{error}\n")
                 # Waiting forever is worse than showing the profile: reveal it
