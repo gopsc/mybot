@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import zlib
 
 import pytest
+from conftest import FIXTURE_ASSETS
 
 import pymybot.agent_executor as executor_module
 from pymybot.agent_executor import MAX_IMAGE_BASE64, MAX_IMAGES, MAX_TEXT, RobotExecutor
@@ -112,8 +113,8 @@ def setup(tmp_path):
             self.state = "Inactive"
 
     def factory(**kwargs):
-        defaults = dict(scripts_dir=scripts, allow_hardware=False, read_vars=("sensor",), camera_vars=("camera",),
-                        robot_factory=FakeRobot)
+        defaults = dict(scripts_dir=scripts, module_paths=[FIXTURE_ASSETS / "modules"], allow_hardware=False,
+                        read_vars=("sensor",), camera_vars=("camera",), robot_factory=FakeRobot)
         defaults.update(kwargs)
         return RobotExecutor(robot_path, **defaults)
 
@@ -1103,8 +1104,8 @@ def test_real_relay_action_and_read(tmp_path):
     scripts.mkdir()
     (scripts / "relay.mt").write_text("@Action\nrelay0.test;\n1;\n@", encoding="utf-8")
     async def scenario():
-        ex = RobotExecutor(ROOT / "robots" / "relay-test.sql", scripts_dir=scripts,
-                           module_paths=[ROOT / "modules"], allow_hardware=False, read_vars=("relay0",))
+        ex = RobotExecutor(FIXTURE_ASSETS / "robots" / "relay-test.sql", scripts_dir=scripts,
+                           module_paths=[FIXTURE_ASSETS / "modules"], allow_hardware=False, read_vars=("relay0",))
         try:
             assert (await ex.start())["robot"] == "relay-test"
             result = await ex.call("run_action_script", {"script": "relay.mt"})
@@ -1253,7 +1254,7 @@ def test_max_depth_nested_controls_survive_agent_freeze(tmp_path, pattern, inclu
         script = "@Reflex(step)\n" + script + "@\n@Action\nstep.unused;\n0;\n@\n"
     script = "@Vars\nname value;\ncount 0;\n@\n" + script
     parsed = parse_matrices(script)
-    with Robot((ROOT / "robots/relay-test.sql").read_text(encoding="utf-8")) as robot:
+    with Robot((FIXTURE_ASSETS / "robots" / "relay-test.sql").read_text(encoding="utf-8")) as robot:
         assert [item["slept"] for item in robot.run(script)] == [1]
     path = tmp_path / "nested.mt"
     path.write_text(script, encoding="utf-8")
@@ -1264,7 +1265,7 @@ def test_max_depth_nested_controls_survive_agent_freeze(tmp_path, pattern, inclu
     assert parse_matrices(frozen) == parsed
 
     async def scenario():
-        executor = RobotExecutor(ROOT / "robots/relay-test.sql", scripts_dir=tmp_path)
+        executor = RobotExecutor(FIXTURE_ASSETS / "robots" / "relay-test.sql", scripts_dir=tmp_path)
         try:
             result = await executor.call("run_action_script", {"script": path.name})
             assert result["ok"], result
@@ -1291,7 +1292,7 @@ def test_include_merge_and_control_frozen_for_real_robot(tmp_path):
         "@Action\nrelay0.test;\n1;\n@\n@", encoding="utf-8")
     (tmp_path / "fragment.mt").write_text("@Action\ntimer-0.delay;\n1;\n@", encoding="utf-8")
     async def scenario():
-        ex = RobotExecutor(ROOT / "robots" / "relay-test.sql", scripts_dir=tmp_path, allow_hardware=False)
+        ex = RobotExecutor(FIXTURE_ASSETS / "robots" / "relay-test.sql", scripts_dir=tmp_path, allow_hardware=False)
         try:
             result = await ex.call("run_action_script", {"script": "main.mt"})
             assert result["ok"], result
@@ -1315,7 +1316,7 @@ def test_agent_vars_resolve_merge_paths_before_the_frozen_snapshot(tmp_path):
     assert parse_matrices(frozen)[-1].data == [["1", "3"]]
 
     async def scenario():
-        ex = RobotExecutor(ROOT / "robots" / "relay-test.sql", scripts_dir=tmp_path, allow_hardware=False)
+        ex = RobotExecutor(FIXTURE_ASSETS / "robots" / "relay-test.sql", scripts_dir=tmp_path, allow_hardware=False)
         try:
             result = await ex.call("run_action_script", {"script": "main.mt", "vars": {"leg": "two"}})
             assert result["ok"], result
@@ -1359,7 +1360,7 @@ $(count) $count=slept;
 ''', encoding="utf-8")
 
     async def scenario():
-        executor = RobotExecutor(ROOT / "robots" / "relay-test.sql", scripts_dir=tmp_path)
+        executor = RobotExecutor(FIXTURE_ASSETS / "robots" / "relay-test.sql", scripts_dir=tmp_path)
         try:
             for _ in range(2):
                 result = await executor.call("run_action_script", {"script": "main.mt"})
@@ -1399,7 +1400,7 @@ $(last+1);
 ''', encoding="utf-8")
 
     async def scenario():
-        executor = RobotExecutor(ROOT / "robots" / "relay-test.sql", scripts_dir=tmp_path)
+        executor = RobotExecutor(FIXTURE_ASSETS / "robots" / "relay-test.sql", scripts_dir=tmp_path)
         try:
             result = await executor.call("run_action_script", {"script": "main.mt"})
             assert result["ok"], result
@@ -1432,7 +1433,7 @@ $(state.count+1) -;
 ''', encoding="utf-8")
 
     async def scenario():
-        executor = RobotExecutor(ROOT / "robots" / "relay-test.sql", scripts_dir=tmp_path)
+        executor = RobotExecutor(FIXTURE_ASSETS / "robots" / "relay-test.sql", scripts_dir=tmp_path)
         try:
             for _ in range(2):
                 result = await executor.call("run_action_script", {"script": "main.mt"})
@@ -1449,7 +1450,7 @@ def test_struct_invalid_json_rejected_before_agent_activation(tmp_path, monkeypa
     monkeypatch.setattr(Robot, "active", lambda self: pytest.fail("Invalid JSON must not activate the robot"))
 
     async def scenario():
-        executor = RobotExecutor(ROOT / "robots" / "relay-test.sql", scripts_dir=tmp_path)
+        executor = RobotExecutor(FIXTURE_ASSETS / "robots" / "relay-test.sql", scripts_dir=tmp_path)
         try:
             result = await executor.call("run_action_script", {"script": "main.mt"})
             assert result["ok"] is False and result["executed"] is False

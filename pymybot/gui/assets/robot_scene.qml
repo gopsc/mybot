@@ -105,6 +105,21 @@ View3D {
     }
     property real gimbalYaw: 0
     property real gimbalPitch: -5
+    // Body, sensor pod and gimbal geometry, in view units (millimetres). These
+    // come from the world's [view.body]/[view.sensor_pod]/[view.gimbal] tables;
+    // the defaults only apply when a world declares no view parts.
+    property real bodyPartY: 150
+    property real bodyPartScaleX: 1.6
+    property real bodyPartScaleY: 0.6
+    property real bodyPartScaleZ: 2.0
+    property real podY: 188
+    property real podZ: -55
+    property real podScaleX: 0.55
+    property real podScaleY: 0.32
+    property real podScaleZ: 0.55
+    property real gimbalY: 214
+    property real gimbalZ: -55
+    property real gimbalBaseY: 209
     property real bodyRoll: 0
     property real bodyPitch: 0
     property real bodyLift: 0
@@ -169,8 +184,8 @@ View3D {
         // body
         Model {
             source: "#Cube"
-            y: 150
-            scale: Qt.vector3d(1.6, 0.6, 2.0)
+            y: view.bodyPartY
+            scale: Qt.vector3d(view.bodyPartScaleX, view.bodyPartScaleY, view.bodyPartScaleZ)
             materials: PrincipledMaterial {
                 baseColor: "#2563eb"
                 metalness: 0.5
@@ -180,9 +195,9 @@ View3D {
         // front sensor pod
         Model {
             source: "#Cube"
-            y: 188
-            z: -55
-            scale: Qt.vector3d(0.55, 0.32, 0.55)
+            y: view.podY
+            z: view.podZ
+            scale: Qt.vector3d(view.podScaleX, view.podScaleY, view.podScaleZ)
             materials: PrincipledMaterial {
                 baseColor: "#22d3ee"
                 metalness: 0.6
@@ -196,8 +211,8 @@ View3D {
         // and tilting nods it about the axles instead of spinning a solid box.
         Model {
             source: "#Cylinder"
-            y: 209
-            z: -55
+            y: view.gimbalBaseY
+            z: view.gimbalZ
             scale: Qt.vector3d(0.30, 0.10, 0.30)
             materials: PrincipledMaterial {
                 baseColor: "#0f172a"
@@ -207,8 +222,8 @@ View3D {
         }
         Node {
             id: gimbalYawNode
-            y: 214
-            z: -55
+            y: view.gimbalY
+            z: view.gimbalZ
             eulerRotation.y: view.gimbalYaw
 
             Model {

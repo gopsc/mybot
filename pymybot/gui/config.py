@@ -134,9 +134,9 @@ class GuiConfig:
     max_tool_calls: int = 40
     history_turns: int = 6
     max_history_bytes: int = 4 * 1024 * 1024
-    max_context_tokens: int | None = None
+    max_context_tokens: int | None = 64000
     context_reserve_tokens: int = 2048
-    context_summarize: bool = False
+    context_summarize: bool = True
     summary_target_tokens: int = 1024
     summary_keep_recent_turns: int = 2
     prompt_file: str = ""

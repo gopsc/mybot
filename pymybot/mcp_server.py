@@ -119,18 +119,15 @@ def create_server(executor, *, timeout=180, allow_execution=False):
         raise ValueError("Timeout must be finite, positive and at most 3600 seconds")
     if type(allow_execution) is not bool:
         raise ValueError("allow_execution must be a boolean")
-    server = Server("pymybot", version=__version__, instructions=INSTRUCTIONS)
     tools = tool_definitions(timeout)
-    names = {tool.name for tool in tools}
+    definitions = {tool.name: tool for tool in tools}
     resource_map = {}
 
-    @server.list_tools()
     async def list_tools():
         return tools
 
-    @server.call_tool()
     async def call_tool(name, arguments):
-        if name not in names:
+        if name not in definitions:
             return tool_result(_not_executed("Unknown tool"))
         arguments = dict(arguments)
         seconds = arguments.pop("timeout", timeout)
@@ -157,7 +154,6 @@ def create_server(executor, *, timeout=180, allow_execution=False):
             raise _resource_error("Resource unavailable, busy or exceeds the output limit")
         return result["data"]
 
-    @server.list_resources()
     async def list_resources():
         entries, mapping = [], {}
         index = await resource_data("list_action_scripts", {})
@@ -181,7 +177,6 @@ def create_server(executor, *, timeout=180, allow_execution=False):
         resource_map.update(mapping)
         return entries
 
-    @server.read_resource()
     async def read_resource(uri):
         if not resource_map:
             await list_resources()
@@ -193,7 +188,44 @@ def create_server(executor, *, timeout=180, allow_execution=False):
         return [ReadResourceContents(content=data["content"],
                                      mime_type="text/markdown" if name == "read_skill" else "text/plain")]
 
-    return server
+    options = {"version": __version__, "instructions": INSTRUCTIONS}
+    if hasattr(Server, "list_tools"):
+        server = Server("pymybot", **options)
+        server.list_tools()(list_tools)
+        server.call_tool()(call_tool)
+        server.list_resources()(list_resources)
+        server.read_resource()(read_resource)
+        return server
+
+    # SDK 2.x uses typed callbacks and does not validate tool schemas for
+    # low-level callbacks. Keep the same closed inputs as the 1.x decorator.
+    from jsonschema import ValidationError, validate
+
+    async def on_call_tool(ctx, params):
+        arguments = params.arguments or {}
+        tool = definitions.get(params.name)
+        if tool is not None:
+            try:
+                validate(instance=arguments, schema=tool.input_schema)
+            except ValidationError:
+                return tool_result(_not_executed("Invalid tool arguments"))
+        return await call_tool(params.name, arguments)
+
+    async def on_list_tools(ctx, params):
+        return types.ListToolsResult(tools=await list_tools())
+
+    async def on_list_resources(ctx, params):
+        return types.ListResourcesResult(resources=await list_resources())
+
+    async def on_read_resource(ctx, params):
+        contents = await read_resource(params.uri)
+        return types.ReadResourceResult(contents=[
+            types.TextResourceContents(uri=params.uri, text=item.content, mimeType=item.mime_type)
+            for item in contents
+        ])
+
+    return Server("pymybot", **options, on_list_tools=on_list_tools, on_call_tool=on_call_tool,
+                  on_list_resources=on_list_resources, on_read_resource=on_read_resource)
 
 
 def _resource_error(message):

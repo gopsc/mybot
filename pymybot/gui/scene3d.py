@@ -113,6 +113,13 @@ def _scene_props(props):
     return out
 
 
+def _triple(values):
+    """Read a world-spec vector as three floats, padding missing axes with None."""
+    items = list(values or ())[:3]
+    out = [float(item) if item is not None else None for item in items]
+    return out + [None, None, None][:3 - len(out)]
+
+
 def _use_3d() -> bool:
     """Whether to attempt a real QtQuick3D view in this environment."""
     if _env_off("MYBOT_GUI_3D"):
@@ -222,6 +229,45 @@ class RobotScene3D(QWidget):
             ok = self._set("gridLines", int(lines)) and ok
         return ok
 
+    def _push_body_geometry(self, parts):
+        """Place the body, sensor pod and gimbal where the world says.
+
+        A legged world draws its body from the view's own nodes, because those
+        follow the gimbal and the body tilt, so these parts never travel through
+        the part table. Their positions and scales still come from the world's
+        ``[view.body]``/``[view.sensor_pod]``/``[view.gimbal]`` tables; the
+        view's defaults only apply when a world declares none.
+        """
+        ok = True
+        body = parts.get("body") or {}
+        position = _triple(body.get("position"))
+        scale = _triple(body.get("scale"))
+        if position[1] is not None:
+            ok = self._set("bodyPartY", position[1] * 1000.0) and ok
+        for axis, name in enumerate(("bodyPartScaleX", "bodyPartScaleY", "bodyPartScaleZ")):
+            if scale[axis] is not None:
+                ok = self._set(name, scale[axis]) and ok
+        pod = parts.get("sensor_pod") or {}
+        position = _triple(pod.get("position"))
+        scale = _triple(pod.get("scale"))
+        if position[1] is not None:
+            ok = self._set("podY", position[1] * 1000.0) and ok
+        if position[2] is not None:
+            ok = self._set("podZ", position[2] * 1000.0) and ok
+        for axis, name in enumerate(("podScaleX", "podScaleY", "podScaleZ")):
+            if scale[axis] is not None:
+                ok = self._set(name, scale[axis]) and ok
+        gimbal = parts.get("gimbal") or {}
+        position = _triple(gimbal.get("position"))
+        if position[1] is not None:
+            ok = self._set("gimbalY", position[1] * 1000.0) and ok
+            # The pedestal sits a little below the yaw drum; keep the gap the
+            # built-in view uses so a moved gimbal still has its mount.
+            ok = self._set("gimbalBaseY", position[1] * 1000.0 - 5.0) and ok
+        if position[2] is not None:
+            ok = self._set("gimbalZ", position[2] * 1000.0) and ok
+        return ok
+
     def set_spider(self, hip, thigh, claw, yaw=None, pitch=None):
         """Drive 4 legs x (hip, thigh, claw) = 12 DOF plus the gimbal.
 
@@ -269,10 +315,20 @@ class RobotScene3D(QWidget):
         if scene.get("cameraPitch") is not None:
             ok = self._set("cameraPitch", float(scene["cameraPitch"])) and ok
         ok = self._push_floor(scene.get("parts") or {}) and ok
+        ok = self._push_body_geometry(scene.get("parts") or {}) and ok
         # Re-frame after a swap: the orbit controller keeps the angle the user
         # last dragged to, which belongs to the previous world's scale.
         self._reset_view()
         ok = self._set("sceneOrder", scene.get("order") or []) and ok
+        # The gimbal rides the same state feed as the legs: a snapshot that
+        # describes a world still has to move the camera head, otherwise the
+        # 3-D gimbal stays at its neutral angle while the servos do move.
+        gimbal = (state or {}).get("gimbal") or {}
+        if isinstance(gimbal, dict):
+            if gimbal.get("yaw") is not None:
+                ok = self._set("gimbalYaw", float(gimbal["yaw"]) - 90.0) and ok
+            if gimbal.get("pitch") is not None:
+                ok = self._set("gimbalPitch", float(gimbal["pitch"]) - 90.0) and ok
         ok = self._set("legHip", [leg["hip"] for leg in values]) and ok
         ok = self._set("legThigh", [leg["thigh"] for leg in values]) and ok
         ok = self._set("legClaw", [leg["claw"] for leg in values]) and ok

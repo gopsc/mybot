@@ -511,6 +511,14 @@ def json_accounting():
                            z.If(z.Or(z.And(phase == 1, ch == "K"), z.And(phase == 2, ch == "W")), 2, 3)))
     next_trimmed = z.If(ch == "W", trimmed, z.If(trimmed == "", ch, z.Concat(trimmed, gap, ch)))
     next_gap = z.If(ch == "W", z.Concat(gap, ch), "")
+    yield prove(
+        "edge.streaming_receipt_status_dfa",
+        [z.Or(ch == "W", ch == "O", ch == "K", ch == "X")],
+        z.And(classify(z.StringVal(""), z.StringVal("")) == 0,
+              next_phase == classify(next_trimmed, next_gap)),
+        "Strip-status DFA base case and induction over character classes",
+    )
+
     # A duplicate-free object has at most one decoded 'result' member. All
     # prior members can be summarized by this optional status and their bytes.
     valid_json, obj, has_status, good, new_status, is_text = z.Bools(
@@ -519,12 +527,15 @@ def json_accounting():
     appended = z.Bool("append_member")
     root_count = members + z.If(appended, 1, 0)
     saw_result = z.Or(has_status, z.And(appended, new_status))
-    status_ok = z.If(z.And(appended, new_status), z.And(is_text, next_phase == 2), good)
+    # The DFA theorem above proves that next_phase == 2 iff the next
+    # trimmed string is OK. Use their shared truth value in the policy VC.
+    next_ok = z.Bool("next_status_ok")
+    status_ok = z.If(z.And(appended, new_status), z.And(is_text, next_ok), good)
     stream = z.And(valid_json, obj, root_count != 0, z.Or(z.Not(saw_result), status_ok),
                    count < MAX_OUTPUTS, charged <= MAX_OUTPUT_BYTES - bytes_used)
     # The DOM policy queries the object by key after the member arrives.
     lookup_ok = z.And(z.Implies(has_status, good),
-                      z.Implies(z.And(appended, new_status), z.And(is_text, next_trimmed == "OK")))
+                      z.Implies(z.And(appended, new_status), z.And(is_text, next_ok)))
     dom = z.And(valid_json, obj, root_count > 0, lookup_ok,
                 count + 1 <= MAX_OUTPUTS, bytes_used + charged <= MAX_OUTPUT_BYTES)
     # An envelope hit fixes every byte outside a validated integer VALUE span.
@@ -539,8 +550,7 @@ def json_accounting():
         [z.Or(ch == "W", ch == "O", ch == "K", ch == "X"), members >= 0,
          z.Implies(has_status, members > 0), z.Not(z.And(has_status, appended, new_status)),
          bytes_used >= 0, bytes_used <= MAX_OUTPUT_BYTES, charged >= 0, count >= 0],
-        z.And(classify(z.StringVal(""), z.StringVal("")) == 0, next_phase == classify(next_trimmed, next_gap),
-              patched_charge == fresh_charge,
+        z.And(patched_charge == fresh_charge,
               (patched_charge <= MAX_OUTPUT_BYTES - bytes_used) == (bytes_used + fresh_charge <= MAX_OUTPUT_BYTES),
               stream == dom, z.If(stream, bytes_used + charged, bytes_used) == z.If(dom, bytes_used + charged, bytes_used)),
         "Decoded unique keys, strip-status DFA induction, nonempty root and exact normalized compact-byte admission",

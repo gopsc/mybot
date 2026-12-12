@@ -22,7 +22,7 @@ from pymybot.robot import Robot
 from pymybot.runtime import LuaState
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ROOT / "modules"
+MODULES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "assets" / "modules"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "virt"
 VIRT_SQL = sorted(FIXTURES.glob("*_virt.sql"))
 # Migrated drivers whose file carries no <NAME>_VIRT model (AD9833, H03ARR,

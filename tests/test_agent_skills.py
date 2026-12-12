@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 
 import pytest
+from conftest import FIXTURE_ASSETS
 
 from pymybot.agent_executor import RobotExecutor
 from pymybot.agent_skills import SkillsLibrary
@@ -175,7 +176,7 @@ def executor_case(tmp_path, skills):
     scripts.mkdir()
 
     async def scenario():
-        executor = RobotExecutor(robot, module_paths=[ROOT / "modules"], scripts_dir=scripts,
+        executor = RobotExecutor(robot, module_paths=[FIXTURE_ASSETS / "modules"], scripts_dir=scripts,
                                  skills=skills)
         try:
             listed = await executor.call("list_skills", {})
@@ -215,7 +216,7 @@ def test_executor_creates_skill_in_empty_root(tmp_path):
     scripts.mkdir()
 
     async def scenario():
-        executor = RobotExecutor(robot, module_paths=[ROOT / "modules"], scripts_dir=scripts,
+        executor = RobotExecutor(robot, module_paths=[FIXTURE_ASSETS / "modules"], scripts_dir=scripts,
                                  skills=SkillsLibrary(root))
         try:
             created = await executor.call("create_skill", {
@@ -256,7 +257,7 @@ def test_make_agent_wires_skills_into_instructions_and_tools():
     library = SkillsLibrary(ROOT / "skills")
 
     async def scenario(skills):
-        executor = RobotExecutor(ROOT / "robots" / "relay-test.sql", scripts_dir=ROOT / "scripts", skills=skills)
+        executor = RobotExecutor(FIXTURE_ASSETS / "robots" / "relay-test.sql", scripts_dir=FIXTURE_ASSETS / "scripts", skills=skills)
         session = AgentSession(executor, TestModel(custom_output_text="done"), skills=skills)
         try:
             await session.ask("hello")
@@ -286,7 +287,7 @@ def test_create_skill_requires_host_approval(tmp_path):
     library = SkillsLibrary(root)
 
     async def scenario():
-        executor = RobotExecutor(ROOT / "robots" / "relay-test.sql", scripts_dir=ROOT / "scripts", skills=library)
+        executor = RobotExecutor(FIXTURE_ASSETS / "robots" / "relay-test.sql", scripts_dir=FIXTURE_ASSETS / "scripts", skills=library)
 
         async def confirm(name, _arguments):
             return name == "create_skill" and _arguments["name"] == "approved-skill"
