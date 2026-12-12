@@ -25,13 +25,13 @@ from pydantic_ai.capabilities.hooks import Hooks
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.messages import (CompactionPart, FunctionToolCallEvent, FunctionToolResultEvent,
                                   ModelMessagesTypeAdapter, ModelRequest, PartDeltaEvent,
-                                  PartStartEvent, TextPart, TextPartDelta, ToolReturnPart)
+                                  PartStartEvent, TextPart, TextPartDelta, ToolReturnPart, UserPromptPart)
 from pydantic_ai.usage import UsageLimits
 
 from .agent_context import build_project_context
 from .agent_executor import RobotExecutor
 from .agent_intent import MODES, classify_intent
-from .agent_memory import estimate_request_tokens, estimate_tokens
+from .agent_memory import estimate_request_breakdown, estimate_request_tokens, estimate_tokens
 from .agent_prompt import DEFAULT_CONTEXT_BYTES, read_operator_prompt
 from .agent_skills import SkillsLibrary, default_skills_root
 from .errors import AgentInterrupted
@@ -302,7 +302,9 @@ def _attachments(images):
     """Images travel as binary content, never as base64 text inside the receipt."""
     if not images:
         return None
-    return [BinaryContent(data=item["data"], media_type=item["media_type"]) for item in images]
+    return [BinaryContent(data=item["data"], media_type=item["media_type"],
+                          identifier="mybot-tool-" + hashlib.sha256(item["data"]).hexdigest()[:16])
+            for item in images]
 
 
 def _has_binary_content(content):
@@ -312,6 +314,10 @@ def _has_binary_content(content):
     if isinstance(content, (list, tuple)):
         return any(isinstance(item, BinaryContent) for item in content)
     return False
+
+
+def _tool_attachment(item):
+    return isinstance(item, BinaryContent) and item.identifier.startswith("mybot-tool-")
 
 
 def _binary_bytes(content):
@@ -688,9 +694,18 @@ class AgentSession:
             self._log("context_prune", dropped_turns=dropped, estimated_tokens_before=before,
                       estimated_tokens_after=estimated, input_token_limit=input_limit)
         if estimated > input_limit:
+            compression = (f"enabled; estimate before tool compaction: {before}"
+                           if self.config.context_summarize else "disabled")
+            message_tokens, metadata_tokens = estimate_request_breakdown(request_context)
+            self._log("context_budget_exceeded", context_summarize=self.config.context_summarize,
+                      estimated_tokens_before=before, estimated_tokens_after=estimated,
+                      message_tokens=message_tokens, instruction_and_schema_tokens=metadata_tokens,
+                      input_token_limit=input_limit)
             raise AgentBudgetExceeded(
                 f"Model request needs approximately {estimated} input tokens, but only {input_limit} remain "
-                f"within max_context_tokens={limit} after output/reserve budgets; reduce the current turn, "
+                f"within max_context_tokens={limit} after output/reserve budgets "
+                f"(context compression: {compression}; messages: {message_tokens}; "
+                f"instructions and tool schemas: {metadata_tokens}); reduce the current turn, "
                 "tool results or attachments, or increase the context limit")
         return request_context
 
@@ -810,17 +825,31 @@ class AgentSession:
         if not self.config.context_summarize:
             return request_context
         messages = getattr(request_context, "messages", None)
-        live = getattr(ctx, "messages", None)
-        if messages is None or live is None or len(live) != len(messages):
+        live = getattr(ctx, "messages", ())
+        if messages is None:
             return request_context
         if estimate_request_tokens(request_context) <= input_limit:
             return request_context
         candidates = []
-        for index, (message, live_message) in enumerate(zip(messages, live)):
-            if not isinstance(message, ModelRequest) or not isinstance(live_message, ModelRequest):
+        live_parts = {}
+        for message in live:
+            if isinstance(message, ModelRequest):
+                for slot, part in enumerate(message.parts):
+                    live_parts.setdefault(id(part), []).append((message, slot))
+        for message in messages:
+            if not isinstance(message, ModelRequest):
                 continue
-            targets = (message,) if message is live_message else (message, live_message)
+            # ToolReturn.content travels separately from the structured receipt
+            # in PydanticAI. Only touch attachment prompts on tool-result requests.
+            tool_request = any(isinstance(part, ToolReturnPart) for part in message.parts)
             for part_index, part in enumerate(message.parts):
+                if isinstance(part, UserPromptPart) and isinstance(part.content, (list, tuple)):
+                    attachments = [item for item in part.content if _tool_attachment(item)
+                                   or (tool_request and isinstance(item, BinaryContent))]
+                    if attachments:
+                        candidates.append((message, part_index, part, "tool_attachment",
+                                           _binary_bytes(attachments), True))
+                    continue
                 if not isinstance(part, ToolReturnPart):
                     continue
                 content = part.content
@@ -834,24 +863,39 @@ class AgentSession:
                     if not binary:
                         continue
                     size = _binary_bytes(content)
-                # A single camera frame serializes to base64 far larger than any
-                # text receipt, so it is compacted even when it is the only
-                # candidate or one of the most recent receipts.
-                if binary or size >= TOOL_RESULT_COMPACT_MIN_BYTES:
-                    candidates.append((index, part_index, targets, part.tool_name, size, binary))
-        if not candidates:
-            return request_context
-        keep = [item for item in candidates if not item[5]][-MIN_RECENT_TOOL_RESULTS:]
-        keep_indexes = {(item[0], item[1]) for item in keep}
-        for index, part_index, targets, tool, size, binary in candidates:
-            if (index, part_index) in keep_indexes:
+                candidates.append((message, part_index, part, part.tool_name, size, binary))
+        # The size threshold is a priority, not a cutoff: several individually
+        # small receipts can together account for the last few hundred tokens.
+        large = [c for c in candidates if not c[5] and c[4] >= TOOL_RESULT_COMPACT_MIN_BYTES]
+        recent = {id(item[2]) for item in large[-MIN_RECENT_TOOL_RESULTS:]}
+
+        def priority(candidate):
+            _, _, part, _, size, binary = candidate
+            if binary or (size >= TOOL_RESULT_COMPACT_MIN_BYTES and id(part) not in recent):
+                return 0
+            return 1 if size >= TOOL_RESULT_COMPACT_MIN_BYTES else 2
+
+        for message, slot, part, tool, size, binary in sorted(candidates, key=priority):
+            if message.parts[slot] is not part:
                 continue
-            note = "image attachment omitted" if binary else "full receipt is in the session log"
-            marker = (f"[tool result omitted to fit context budget: {tool}, {size} bytes; {note}]")
-            for target in targets:
-                part = target.parts[part_index]
-                if isinstance(part, ToolReturnPart):
-                    target.parts[part_index] = replace(part, content=marker)
+            note = "image attachment omitted" if binary else "details omitted"
+            marker = f"[tool result omitted to fit context budget: {tool}, {size} bytes; {note}]"
+            if isinstance(part, UserPromptPart):
+                tool_request = any(isinstance(item, ToolReturnPart) for item in message.parts)
+                content = [item for item in part.content if not (_tool_attachment(item)
+                           or (tool_request and isinstance(item, BinaryContent)))] + [marker]
+            elif isinstance(part.content, dict):
+                content = {key: part.content[key] for key in ("ok", "executed", "state") if key in part.content}
+                content["context_compaction"] = marker
+            else:
+                content = marker
+            if not binary and len(dumps(content).encode("utf-8")) >= size:
+                continue  # already compact; never replace it with a larger marker
+            updated = replace(part, content=content)
+            message.parts[slot] = updated
+            for target, live_slot in live_parts.get(id(part), ()):
+                if target.parts[live_slot] is part:
+                    target.parts[live_slot] = updated
             estimated = estimate_request_tokens(request_context)
             self._log("tool_result_compact", tool=tool, omitted_bytes=size,
                       attachment=binary, estimated_tokens=estimated)

@@ -9,14 +9,22 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Context compression now also trims oversized tool receipts inside a single
-  tool loop, keeping the two most recent receipts intact; full receipts remain
-  in the session transcript. Camera frames are always compacted, even as the
-  only or most recent receipt, because one PNG serializes to far more tokens
-  than any text receipt. New GUI profiles enable compression by default with a
-  64000-token context cap.
+  tool loop, preferring to keep the two most recent large text receipts.
+  If still over budget, details from recent large receipts and then smaller
+  receipts can be omitted while preserving execution status. Full receipts
+  remain in the session transcript when logging is enabled. When over budget, camera
+  attachments can also be omitted regardless of recency, oldest first. This
+  includes attachments PydanticAI puts in a separate prompt part, without
+  replacing the corresponding structured tool receipt. New GUI profiles enable
+  compression by default with a 64000-token context cap.
 
 ### Fixed
 
+- Count active instructions once per outgoing request instead of counting every
+  saved instruction snapshot in a multi-step tool loop.
+- Estimate recognizable binary image attachments from their dimensions and frame
+  count, not their Base64 transport size. The original image still goes to the
+  model if the request fits; other binary payloads retain byte-based accounting.
 - The 3D scene's gimbal follows the `sim.state` snapshot again. The window uses
   the world-snapshot path and returns before the legacy four-leg path that fed
   the gimbal, so a declared `gimbal_yaw`/`gimbal_pitch` pair stayed at its
