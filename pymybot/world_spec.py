@@ -462,7 +462,7 @@ def _parse_devices(raw, where):
         device_type = _enum(item["type"], COMPONENT_TYPES, f"{where}[{position}].type")
         bus = _enum(item["bus"], ("i2c", "spi"), f"{where}[{position}].bus")
         path = item["path"]
-        if not isinstance(path, str) or not (path.startswith("sim://") or _SIM_PATH_PATTERN.match(path)):
+        if not is_sim_path(path):
             raise WorldSpecError(f"{where}[{position}].path must be a sim:// bus")
         address = item["address"]
         if isinstance(address, str):
@@ -810,7 +810,12 @@ def _structure_channel(raw, where):
         raise WorldSpecError(f"{where} must be a channel number") from None
 
 
-def apply_structure(spec, structure_text, *, bus_map=None):
+def is_sim_path(path):
+    return isinstance(path, str) and (path.startswith("sim://") or
+                                      _SIM_PATH_PATTERN.fullmatch(path) is not None)
+
+
+def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False):
     """Merge a structure's topology into a world spec.
 
     The structure is authoritative for the topology: how many joints there
@@ -826,12 +831,29 @@ def apply_structure(spec, structure_text, *, bus_map=None):
     """
     topology = parse_structure_topology(structure_text)
     mapping = dict(bus_map or {})
+    controllers, servos, sensors = topology.controllers, topology.servos, topology.sensors
+    if simulated_only:
+        def simulated(bus):
+            return is_sim_path(mapping.get(bus, topology.bus_path(bus)))
+
+        controllers = tuple(row for row in controllers if simulated(row[1]))
+        names = {row[0] for row in controllers}
+        servos = tuple(row for row in servos if row[4] in names)
+        sensors = tuple(row for row in sensors if simulated(row[2]))
     spec_joints = {joint.id: joint for joint in (spec.shape.joints if spec.shape else ())}
     spec_bindings = {(b.device, b.channel): b.joint for b in spec.bindings}
     spec_devices = {device.id: device for device in spec.devices}
 
+    extra = set(spec_joints) - {row[0] for row in servos}
+    if extra:
+        raise WorldSpecError(
+            f"world spec declares joints the structure does not have: {', '.join(sorted(extra))}")
+    reserved = {joint.index for joint in spec_joints.values()}
+    if len({row[0] for row in servos}) != len(servos):
+        raise WorldSpecError("structure contains duplicate servo IDs")
+    undeclared_indexes = (index for index in range(len(servos)) if index not in reserved)
     joints = []
-    for index, entry in enumerate(topology.servos):
+    for entry in servos:
         name, maximum, _minimum, offset_text, controller, channel = entry
         declared = spec_joints.get(name)
         neutral = declared.neutral if declared is not None else 0.0
@@ -845,27 +867,17 @@ def apply_structure(spec, structure_text, *, bus_map=None):
         mirror = _negative(maximum)
         # The index is spatial, not topological: the spec owns it, and the
         # structure row order is only the fallback for a joint nobody placed.
-        joint_index = declared.index if declared is not None else index
+        joint_index = declared.index if declared is not None else next(undeclared_indexes)
         # The structure owns the mechanical zero: it is a property of the build.
         offset = _structure_offset(offset_text)
         joints.append(JointSpec(id=name, index=joint_index, neutral=neutral, role=role,
                                 mirror=mirror, leg=leg, limits=limits, offset=offset))
 
-    extra = set(spec_joints) - {joint.id for joint in joints}
-    if extra:
-        raise WorldSpecError(
-            f"world spec declares joints the structure does not have: {', '.join(sorted(extra))}")
-    seen_indexes = {}
-    for joint in joints:
-        if joint.index in seen_indexes:
-            raise WorldSpecError(
-                f"joints {seen_indexes[joint.index]!r} and {joint.id!r} share index {joint.index}")
-        seen_indexes[joint.index] = joint.id
     # Keep the joint list in index order so it reads like the joint array.
     joints.sort(key=lambda joint: joint.index)
 
     bindings = []
-    for entry in topology.servos:
+    for entry in servos:
         name, _maximum, _minimum, _offset, controller, channel = entry
         number = _structure_channel(channel, f"structure Servo {name} channel")
         if spec_bindings and (controller, number) in spec_bindings:
@@ -877,12 +889,12 @@ def apply_structure(spec, structure_text, *, bus_map=None):
         bindings.append(BindingSpec(device=controller, channel=number, joint=name))
 
     devices = []
-    for name, bus_name, address in topology.controllers:
+    for name, bus_name, address in controllers:
         path = topology.bus_path(bus_name)
         if path is None:
             raise WorldSpecError(f"structure controller {name!r} references unknown bus {bus_name!r}")
         path = mapping.get(bus_name, path)
-        if not (path.startswith("sim://") or _SIM_PATH_PATTERN.match(path)):
+        if not is_sim_path(path):
             raise WorldSpecError(
                 f"structure bus {bus_name!r} is {path!r}, which a simulation cannot open; "
                 f"map it explicitly, for example {{'{bus_name}': 'sim://spider'}}")
@@ -902,17 +914,17 @@ def apply_structure(spec, structure_text, *, bus_map=None):
     # sensor of the same kind, its bus and its readings are the defaults, so a
     # structure that names bme0 at 0x76 still lands on the sim:// bus the world
     # opened rather than trying to open /dev/i2c-0.
-    for name, kind, bus_name, address in topology.sensors:
+    for name, kind, bus_name, address in sensors:
         declared = spec_devices.get(name)
-        if declared is not None:
-            continue  # the spec already names it; keep the spec's copy
-        same_kind = next((d for d in spec.devices if d.type == kind), None)
+        if declared is not None and declared.type != kind:
+            raise WorldSpecError(f"world spec uses a different type for sensor {name!r}")
+        same_kind = declared or next((d for d in spec.devices if d.type == kind), None)
         path = None
         if bus_name:
             raw = topology.bus_path(bus_name)
             if raw is not None:
                 path = mapping.get(bus_name, raw)
-        if path is None or not (path.startswith("sim://") or _SIM_PATH_PATTERN.match(path)):
+        if not is_sim_path(path):
             path = same_kind.path if same_kind is not None else "sim://planter"
         number = _structure_address(address, f"structure sensor {name} address")
         params = dict(same_kind.params) if same_kind is not None else {}
@@ -924,7 +936,7 @@ def apply_structure(spec, structure_text, *, bus_map=None):
     structure_names = {entry.id for entry in devices}
     for device in spec.devices:
         if device.id not in structure_names and device.type not in {
-                kind for _name, kind, _bus, _addr in topology.sensors}:
+                kind for _name, kind, _bus, _addr in sensors}:
             devices.append(device)
 
     if spec_bindings:
@@ -943,10 +955,45 @@ def apply_structure(spec, structure_text, *, bus_map=None):
         legs = tuple(leg for leg in shape.legs
                      if all(joint_id in known for joint_id in leg.joints))
         shape = BodyShape(joints=tuple(joints), legs=legs, physics=shape.physics)
-    return WorldSpec(name=spec.name, seed=spec.seed, description=spec.description,
-                      dt=spec.dt, limits=spec.limits, state=spec.state, shape=shape,
-                      devices=tuple(devices), bindings=tuple(bindings), props=spec.props,
-                      camera=spec.camera, view=spec.view)
+    merged = WorldSpec(name=spec.name, seed=spec.seed, description=spec.description,
+                       dt=spec.dt, limits=spec.limits, state=spec.state, shape=shape,
+                       devices=tuple(devices), bindings=tuple(bindings), props=spec.props,
+                       camera=spec.camera, view=spec.view)
+    validate_topology(merged)
+    return merged
+
+
+def validate_topology(spec):
+    joints = spec.shape.joints
+    joint_ids = {joint.id for joint in joints}
+    if len(joints) > spec.limits.get("max_joints", 16):
+        raise WorldSpecError("simulation joint count is over the limit")
+    if len(joint_ids) != len(joints) or {j.index for j in joints} != set(range(len(joints))):
+        raise WorldSpecError("joint IDs and indexes must be unique, with no index gaps")
+    devices, slots = {}, {}
+    for device in spec.devices:
+        if device.id in devices:
+            raise WorldSpecError(f"duplicate simulation device ID {device.id!r}")
+        slot = (device.bus, device.path, device.address)
+        if slot in slots:
+            raise WorldSpecError(f"devices {slots[slot]!r} and {device.id!r} share bus slot {slot}")
+        slots[slot] = device.id
+        devices[device.id] = device
+    used = {}
+    for binding in spec.bindings:
+        device = devices.get(binding.device)
+        if device is None or binding.joint not in joint_ids:
+            raise WorldSpecError(f"binding references unknown device or joint: {binding}")
+        if not 0 <= binding.channel <= 15:
+            raise WorldSpecError(f"channel out of range: {binding}")
+        key = (binding.device, binding.channel)
+        if key in used:
+            raise WorldSpecError(f"joints {used[key]!r} and {binding.joint!r} share channel {key}")
+        used[key] = binding.joint
+    if spec.camera is not None:
+        for joint_id in (spec.camera.yaw_joint, spec.camera.pitch_joint):
+            if joint_id is not None and joint_id not in joint_ids:
+                raise WorldSpecError(f"camera references unknown joint {joint_id!r}")
 
 
 def _negative(value):

@@ -9,11 +9,12 @@ from __future__ import annotations
 import io
 import math
 import threading
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass, field, replace
 
 from .world_spec import (BindingSpec, BodyShape, CameraSpec, DeviceSpec,
                          JointSpec, LegSpec, PhysicsSpec, PropSpec, ViewSpec,
-                         WorldSpec, WorldSpecError, apply_structure)
+                         WorldSpec, WorldSpecError, apply_structure, validate_topology)
 
 MAX_JOINTS = 16
 DEFAULT_JOINTS = 4
@@ -286,7 +287,10 @@ class SimWorld:
         if self.shape is None:
             self.shape = SPIDER_SHAPE
         if self.joints is None:
-            self.joints = [_driven(j.neutral, j) for j in self.shape.joints]
+            ordered = sorted(self.shape.joints, key=lambda joint: joint.index)
+            if [joint.index for joint in ordered] != list(range(len(ordered))):
+                raise WorldSpecError("joint indexes must uniquely cover 0..len(joints)-1")
+            self.joints = [_driven(j.neutral, j) for j in ordered]
         if self.targets is None:
             self.targets = list(self.joints)
 
@@ -414,7 +418,10 @@ class SimWorld:
         front/back support differences produce damped roll/pitch. Horizontal
         velocity decays with friction. Fixed 120 Hz substeps keep it stable.
         """
-        dt = self.dt if dt is None else max(0.0, float(dt))
+        dt = self.dt if dt is None else float(dt)
+        if not math.isfinite(dt):
+            raise ValueError("simulation step must be finite")
+        dt = max(0.0, dt)
         with self._lock:
             remaining = dt
             while remaining > 1e-9:
@@ -439,8 +446,9 @@ class SimWorld:
             self.vy -= self.gravity * span
             self.contact = False
         self.y += self.vy * span
-        if self.y < 0.02:
-            self.y, self.vy = 0.02, max(0.0, self.vy)
+        floor = self.shape.physics.ground_height
+        if self.y < floor:
+            self.y, self.vy = floor, max(0.0, self.vy)
 
         roll_target, pitch_target = self._tilt()
         roll_target = max(-0.35, min(0.35, roll_target))
@@ -460,7 +468,7 @@ class SimWorld:
         # Ground friction: a planted foot sticks to the floor, so the motion a
         # leg sweeps out under it moves the body the other way. Solving the
         # rigid-body twist (not just a translation) lets an asymmetric gait turn.
-        planted = self._planted()
+        planted = self._planted() if self.contact else ()
         if planted:
             count = float(len(planted))
             sx = sz = sr2 = sdx = sdz = sdxz = 0.0
@@ -799,13 +807,15 @@ class PCA9685Sim:
             return True
         reg = data[0] & 0xFF
         self.pointer = reg
+        affected = set()
         for offset, value in enumerate(data[1:]):
-            self.regs[(reg + offset) & 0xFF] = value & 0xFF
-        if not 0x06 <= reg <= 0x45:
-            return True
-        first = (reg - 0x06) // 4
-        last = (reg - 0x06 + max(0, len(data) - 2)) // 4
-        for channel in range(max(0, first), min(16, last + 1)):
+            register = (reg + offset) & 0xFF
+            self.regs[register] = value & 0xFF
+            if 0x06 <= register <= 0x45:
+                channel, slot = divmod(register - 0x06, 4)
+                if slot >= 2:  # OFF_L or OFF_H, not an address-only or ON write
+                    affected.add(channel)
+        for channel in sorted(affected):
             joint = self.channels.get(channel)
             if joint is not None:
                 self.world.set_joint(joint, self.off_to_angle(self._off_value(channel)))
@@ -818,9 +828,48 @@ class PCA9685Sim:
 class SimRig:
     """One world plus the devices attached to ``sim://`` buses."""
 
-    def __init__(self, world=None):
+    def __init__(self, world=None, *, camera=None):
         self.world = world or SimWorld()
+        self.camera = camera
         self._devices = {}
+        self._clock_lock = threading.Lock()
+        self._clock_owner = None
+        self._clock_stop = None
+        self._clock_thread = None
+
+    def start_clock(self, owner):
+        """Run fixed physics ticks for exactly one execution owner."""
+        with self._clock_lock:
+            if self._clock_owner is owner:
+                return
+            if self._clock_owner is not None:
+                raise RuntimeError("simulation rig already has a clock owner")
+            dt = self.world.dt
+            if not math.isfinite(dt) or dt <= 0:
+                raise ValueError("simulation clock requires a finite positive step")
+            stop = threading.Event()
+            thread = threading.Thread(target=self._tick, args=(stop, dt),
+                                      name="pymybot-sim", daemon=True)
+            thread.start()
+            self._clock_owner = owner
+            self._clock_stop, self._clock_thread = stop, thread
+
+    def _tick(self, stop, dt):
+        deadline = time.monotonic() + dt
+        while not stop.wait(max(0.0, deadline - time.monotonic())):
+            # Cap catch-up after a suspend or a slow physics tick.
+            now = time.monotonic()
+            if now - deadline >= 8 * dt:
+                deadline = now - 7 * dt
+            self.world.step(dt)
+            deadline += dt
+
+    def stop_clock(self, owner):
+        with self._clock_lock:
+            if self._clock_owner is owner:
+                self._clock_stop.set()
+                self._clock_thread.join()
+                self._clock_owner = self._clock_stop = self._clock_thread = None
 
     def attach(self, kind, identity, device):
         """Attach a device that answers on every bus of that kind."""
@@ -835,7 +884,10 @@ class SimRig:
         without colliding and a structure that reaches for a device it did
         not declare gets a clear "not attached" error.
         """
-        self._devices[(kind, path, identity)] = device
+        key = (kind, path, identity)
+        if key in self._devices:
+            raise WorldSpecError(f"duplicate simulation bus slot {key}")
+        self._devices[key] = device
         return device
 
     def device(self, kind, identity, path=None):
@@ -890,7 +942,8 @@ COMPONENT_REGISTRY = {
 }
 
 
-def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None):
+def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
+                        simulated_only=False):
     """Build a rig from a world spec: the body it simulates and its devices.
 
     Passing ``structure`` makes the structure the authority for the topology:
@@ -902,13 +955,26 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None):
     binds reach the joints it declares.
     """
     if structure is not None:
-        spec = apply_structure(spec, structure, bus_map=bus_map)
+        spec = apply_structure(spec, structure, bus_map=bus_map, simulated_only=simulated_only)
     if spec.shape is None:
         raise WorldSpecError("world spec carries no body shape")
+    if structure is None:
+        validate_topology(spec)
     if world is None:
-        world = SimWorld(shape=spec.shape, props=spec.props, view=spec.view,
-                         max_objects=spec.limits.get("max_objects", 64))
-    rig = SimRig(world)
+        physics = spec.shape.physics
+        world = SimWorld(dt=spec.dt, shape=spec.shape, props=spec.props, view=spec.view,
+                         max_objects=spec.limits.get("max_objects", 64),
+                         max_rate=physics.max_rate, gravity=physics.gravity,
+                         friction=physics.friction, **spec.state)
+    else:
+        for joint_id in (binding.joint for binding in spec.bindings):
+            try:
+                compatible = (world.shape.joint_index(joint_id) == spec.shape.joint_index(joint_id))
+            except KeyError:
+                compatible = False
+            if not compatible:
+                raise WorldSpecError(f"injected world has incompatible joint {joint_id!r}")
+    rig = SimRig(world, camera=spec.camera)
     for device in spec.devices:
         factory = COMPONENT_REGISTRY.get(device.type)
         if factory is None:
@@ -954,6 +1020,30 @@ def build_rig(profile="default", *, world=None, spec=None, structure=None):
         raise ValueError(f"unknown simulation profile: {profile!r}")
     chosen = _spider_spec() if profile == "spider" else _default_spec()
     return build_rig_from_spec(chosen, world=world, structure=structure)
+
+
+def build_robot_rig(structure):
+    """Choose built-in geometry by topology, not by the last preview."""
+    from .world_spec import is_sim_path, parse_structure_topology
+
+    topology = parse_structure_topology(structure)
+    simulated = {name for name, bus, _ in topology.controllers
+                 if is_sim_path(topology.bus_path(bus))}
+    simulated_sensors = any(is_sim_path(topology.bus_path(bus))
+                            for _, _, bus, _ in topology.sensors)
+    if not simulated and not simulated_sensors:
+        return build_rig("spider")
+    names = {name for name, _, _, _, controller, _ in topology.servos
+             if controller in simulated}
+    spider = _spider_spec()
+    if names == {joint.id for joint in spider.shape.joints}:
+        # Built-in channel/address defaults apply only without a structure.
+        spec = replace(spider, bindings=(),
+                       devices=tuple(d for d in spider.devices if d.type != "pca9685"))
+    else:
+        spec = WorldSpec(name="sim-robot", shape=BodyShape((), (), PhysicsSpec()),
+                         devices=_default_spec().devices)
+    return build_rig_from_spec(spec, structure=structure, simulated_only=True)
 
 
 def default_rig():
@@ -1026,27 +1116,30 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
         from PIL import Image, ImageDraw
     except ImportError as exc:  # pragma: no cover - Pillow is a base dependency
         raise RuntimeError("sim camera needs Pillow") from exc
+    # HAL enforces the per-axis and pixel ceilings before calling this renderer.
     try:
-        w = max(64, min(4096, int(width)))
-        h = max(64, min(4096, int(height)))
-    except (TypeError, ValueError):
+        w, h = int(width), int(height)
+    except (TypeError, ValueError, OverflowError):
         raise ValueError("camera width/height must be integers") from None
+    if not (1 <= w <= 8192 and 1 <= h <= 8192 and w * h <= 16 * 1024 * 1024):
+        raise ValueError("camera dimensions exceed renderer limits")
     settings = camera or CameraSpec()
     state = world.snapshot()
     pose = state.get("pose") or {}
-    objects = state.get("objects") or []
-    gimbal = next((item.get("joints") or {} for item in objects
-                   if item.get("type") == "gimbal"), {})
+    def gimbal_angle(joint_id, role, fallback):
+        for joint in reversed(world.shape.joints):
+            if (joint.id == joint_id if joint_id is not None else joint.role == role):
+                if joint.index < len(state["joints"]):
+                    return float(state["joints"][joint.index])
+                break
+        return fallback
 
-    def gimbal_angle(role, fallback):
-        return float(gimbal.get(role, fallback))
-
-    yaw = (math.radians(float(pose.get("yaw", 0.0)))
-           + math.radians(gimbal_angle("gimbal_yaw", settings.yaw_neutral)
+    yaw = (float(pose.get("yaw", 0.0))
+           + math.radians(gimbal_angle(settings.yaw_joint, "gimbal_yaw", settings.yaw_neutral)
                           - settings.yaw_neutral))
     pitch = max(-settings.pitch_limit, min(
         settings.pitch_limit,
-        math.radians(gimbal_angle("gimbal_pitch", settings.pitch_neutral)
+        math.radians(gimbal_angle(settings.pitch_joint, "gimbal_pitch", settings.pitch_neutral)
                      - settings.pitch_neutral) * settings.pitch_scale + settings.pitch_offset))
     cam_x = float(pose.get("x", 0.0))
     cam_y = float(pose.get("y", 0.12)) + settings.eye_height

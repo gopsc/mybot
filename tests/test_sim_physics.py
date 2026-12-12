@@ -38,6 +38,15 @@ def test_planted_feet_push_the_body():
     assert abs(world.x - start[0]) + abs(world.z - start[1]) > 0.003
 
 
+def test_airborne_leg_motion_cannot_push_or_turn_the_body():
+    world = SimWorld(y=2.0)
+    world.set_joint(0, 45)
+    world.step(0.05)
+    assert world.contact is False
+    assert world.joints[0] < 90
+    assert (world.x, world.z, world.yaw) == (0, 0, 0)
+
+
 def test_lifted_leg_does_not_push_the_body():
     """A folded thigh puts that foot off the ground; its sweep must not push."""
     targets = list(SPIDER_NEUTRAL)

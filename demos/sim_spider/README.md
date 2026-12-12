@@ -79,8 +79,8 @@ python -m pymybot run --source dnfs --robot sim-spider --input <script-subdir>/c
 python -m pymybot run --source dnfs --robot sim-spider --input <script-subdir>/head-mv.mt --var H=30 --var V=-15
 ```
 
-> 命令行 `run` 与 GUI 现在共用同一个 rig，且每个设备都绑定到自己的总线：`sim://spider` 的 0x40 是 `PCA9685Sim`，`sim://imu` 的 0x40 是通用姿态传感器，`sim://servo` 的 0x20 是通用舵机库。
-> 所以 `run` 也会真的驱动关节，不再只是验证 MT/驱动语法；访问未声明的总线会直接报出总线与地址（见 `tests/test_sim_demo.py`）。
+> 命令行 `run` 与 GUI 使用相同的 rig 装配规则，但各执行会话拥有自己的实例。设备按总线和地址定位，未声明的设备不会被路由到别的总线。
+> 运行时打开仿真设备后会以固定步长推进世界，不依赖 GUI 订阅；动作脚本写入的是关节目标，实际角由物理步进推进（见 `tests/test_sim_demo.py`）。
 
 ### 本地文件系统（离线测试）
 
@@ -121,5 +121,4 @@ python -m pymybot check --source filesystem \
 2. 结构/模块/脚本目录由 `dnfs.toml` 自动映射（按上面的占位符换成自己的节点）；
 3. 在右侧对 agent 说“运行 std”或“运行 walk-fl”。
 
-GUI 的 serve 会用自己的 `build_rig("spider")`（0x40 处的 `PCA9685Sim`），动作写入后 `sim.state`
-推送，三维场景的 4 条腿与云台随角度平滑移动。
+GUI 的预览和活动会话使用独立世界。会话运行时，`sim.state` 只读取并推送活动世界的快照，三维场景的腿和云台随实际关节角更新；切换预览不会改变正在执行的机器人。
