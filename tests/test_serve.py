@@ -1180,8 +1180,10 @@ def test_open_agent_wires_workspace_shell_and_file_write_grants(monkeypatch, tmp
     monkeypatch.setattr(agent_module, "AgentSession", FakeSession)
 
     server = serve.Server(io.StringIO(), threading.Event())
+    robot_path = tmp_path / "robot.sql"
+    robot_path.write_text("CREATE TABLE Dummy (name String);\n", encoding="utf-8")
     key = {
-        "robot": "r.sql", "modulePaths": [], "cameraSrcDir": "", "scriptsDir": "scripts",
+        "robot": str(robot_path), "modulePaths": [], "cameraSrcDir": "", "scriptsDir": "scripts",
         "skillsDir": "", "model": "", "baseUrl": "", "apiKeyEnv": "", "readVars": [],
         "cameraVars": [], "allowActions": False, "allowHardware": False, "vars": {},
         "timeout": 10, "maxRequests": 1, "maxToolCalls": 1, "historyTurns": 6,

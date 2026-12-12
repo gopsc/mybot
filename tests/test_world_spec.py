@@ -52,6 +52,41 @@ def _props(spec):
     return [(p.id, p.kind, p.position, p.height, p.color) for p in spec.props]
 
 
+def test_rig_uses_declared_state_physics_and_joint_indexes():
+    spec = parse_world_spec('''
+        spec_version = 1
+        name = "custom"
+        dt = 0.04
+        [state]
+        x = 2
+        yaw = 1.57
+        [physics]
+        max_rate = 20
+        gravity = 1
+        friction = 0.5
+        [[joints]]
+        id = "second"
+        index = 1
+        neutral = 30
+        role = "aux"
+        [[joints]]
+        id = "first"
+        index = 0
+        neutral = 10
+        role = "aux"
+    ''')
+    world = build_rig_from_spec(spec).world
+    assert world.snapshot()["joints"] == [10, 30]
+    assert world.x == 2 and world.yaw == 1.57
+    world.vx = 1
+    world.set_joint(0, 60)
+    world.step()
+    assert world.t == pytest.approx(0.04)
+    assert world.joints[0] == pytest.approx(10.8)
+    assert world.vy == pytest.approx(-0.04)
+    assert world.vx == pytest.approx(0.98, abs=0.001)
+
+
 def test_a_minimal_spec_parses():
     spec = parse_world_spec(MINIMAL)
     assert spec.name == "unit"
@@ -290,6 +325,32 @@ def test_a_mapped_bus_becomes_a_simulation_bus():
         ("pca9685-0", "pca9685", "sim://spider", 0x40)]
     assert [(b.device, b.channel, b.joint) for b in merged.bindings] == [
         ("pca9685-0", 11, "s1"), ("pca9685-0", 12, "s2")]
+
+
+def test_builtin_spider_geometry_does_not_pin_structure_wiring():
+    from pymybot.sim import build_robot_rig
+
+    sql = DEMO_STRUCTURE.replace("'0x40'", "'0x41'").replace("11);", "0);")
+    rig = build_robot_rig(sql)
+    chip = rig.device("i2c", 0x41, "sim://spider")
+    assert chip.channels[0] == rig.world.shape.joint_index("s1")
+    assert len(rig.world.shape.legs) == 4
+
+
+def test_merged_structure_rejects_duplicate_bus_slots():
+    sql = PHYSICAL_STRUCTURE + """
+        INSERT INTO PCA9685 (name, I2C, address) VALUES ('second', '$i2c-1', '0x40');
+    """
+    with pytest.raises(WorldSpecError, match="second.*share bus slot"):
+        apply_structure(parse_world_spec(STRUCT_SPEC), sql,
+                        bus_map={"i2c-1": "sim://spider"})
+
+
+def test_merged_structure_rejects_duplicate_channels():
+    sql = PHYSICAL_STRUCTURE.replace("'pca9685-0', 12", "'pca9685-0', 11")
+    with pytest.raises(WorldSpecError, match="share channel"):
+        apply_structure(parse_world_spec(STRUCT_SPEC), sql,
+                        bus_map={"i2c-1": "sim://spider"})
 
 
 def test_the_structure_owns_the_joint_count():

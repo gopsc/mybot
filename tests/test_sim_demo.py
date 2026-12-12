@@ -78,6 +78,43 @@ def test_servo_limit_clamps():
     assert abs(rig.world.targets[0] - 90) <= 2  # max=90 clamps the commanded 120
 
 
+def test_serve_keeps_execution_rig_separate_from_preview():
+    import asyncio
+    import io
+    import threading
+
+    from pymybot import serve
+
+    async def scenario():
+        cancel = threading.Event()
+        server = serve.Server(io.StringIO(), cancel, enable_agent=False)
+        robot = serve.Params({"robot": str(DEMO / "spider_sim.sql"),
+                              "modulePaths": [str(path) for path in MODULE_PATHS]})
+        preview = serve.Params({"world": str(DEMO / "spider_world.toml")})
+        try:
+            assert (await server.m_sim_preview(1, preview, cancel))["ok"]
+            before = server.preview_rig
+            assert not before.devices()
+            server.requests[2] = {"hooks": []}
+            await server.m_session_activate(2, robot, cancel)
+            active = server.active_rig
+            assert active is server.robot.hal.sim is server.sim_rig()
+            assert active is not before and active.devices()
+            assert (await server.m_sim_preview(3, preview, cancel))["ok"]
+            assert server.preview_rig is not before
+            assert server.sim_rig() is active
+            await server.m_sim_subscribe(4, serve.Params({"intervalMs": 1000}), cancel)
+            await server.m_sim_unsubscribe(5, serve.Params({}), cancel)
+            await server.m_session_deactivate(6, serve.Params({}), cancel)
+            assert server.sim_rig() is server.preview_rig
+            assert active._clock_thread is None
+        finally:
+            server.requests.clear()
+            await server.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_demo_drives_the_joints_without_an_injected_world():
     """Q2: a run without an injected world still moves the spider.
 
@@ -92,9 +129,13 @@ def test_demo_drives_the_joints_without_an_injected_world():
         robot.run(
             "@Action\n"
             "s1.A spk.F spk.delay;\n"
-            "60   10    20;\n"
+            "60   10    250;\n"
             "@\n",
             base_dir=str(DEMO / "scripts"), timeout=15)
+        world = robot.hal.sim.world
+        assert abs(world.targets[0] - 60) <= 2
+        assert world.snapshot()["joints"][0] < 85  # actual angle, not just a written target
+        assert world.snapshot()["t"] > 0
     finally:
         robot.deactivate()
-    assert abs(robot.hal.sim.world.targets[0] - 60) <= 2  # s1: no calibration
+    assert robot.hal.sim._clock_thread is None

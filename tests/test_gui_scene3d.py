@@ -73,6 +73,18 @@ def _scene_snapshot(parts=None, **gimbal):
     }
 
 
+def test_pose_updates_preserve_orbit_until_scene_switch(monkeypatch):
+    widget, recorder = _patched_scene(monkeypatch)
+    resets = []
+    monkeypatch.setattr(widget, "_reset_view", lambda: resets.append(True))
+    for revision, yaw in [(1, 90), (1, 120), (2, 150)]:
+        frame = _scene_snapshot(yaw=yaw)
+        frame["scene_revision"] = revision
+        assert widget.set_scene(frame)
+        assert len(resets) == revision
+        assert recorder.values["gimbalYaw"] == yaw - 90
+
+
 def test_set_scene_drives_the_gimbal(monkeypatch):
     """A world snapshot must move the camera head, not just the legs.
 

@@ -154,7 +154,8 @@ class HALManager:
     }
 
     def __init__(self, camera_src_root: Path | None = None, *,
-                 cancel_check: Callable[[], None] | None = None, sim=None):
+                 cancel_check: Callable[[], None] | None = None, sim=None,
+                 realtime_sim=False, sim_factory=None):
         self.camera_src_root = (Path(camera_src_root).resolve(strict=True)
                                 if camera_src_root is not None else None)
         if self.camera_src_root is not None and not self.camera_src_root.is_dir():
@@ -172,6 +173,16 @@ class HALManager:
         self._calls = threading.local()
         self._owners: dict[int, object] = {}
         self._sim_rig = sim
+        self._sim_init_lock = threading.Lock()
+        self._sim_factory = sim_factory
+        self._realtime_sim = realtime_sim
+        self._sim_running = False
+
+    def _start_sim(self):
+        # Called with the HAL lock when the first simulated resource opens.
+        if self._realtime_sim and not self._sim_running:
+            self.sim.start_clock(self)
+            self._sim_running = True
 
     @property
     def sim(self):
@@ -181,10 +192,12 @@ class HALManager:
         so the CLI and the GUI drive the same world: the bus path selects the
         device instead of the caller picking a different rig.
         """
-        if self._sim_rig is None:
-            from .sim import build_rig
-            self._sim_rig = build_rig("spider")
-        return self._sim_rig
+        # Do not take the resource-table lock while a transfer holds a bus lock.
+        with self._sim_init_lock:
+            if self._sim_rig is None:
+                from .sim import build_rig
+                self._sim_rig = self._sim_factory() if self._sim_factory else build_rig("spider")
+            return self._sim_rig
 
     def call(self, operation: str, *args, cancel_check=None,
              owner=None, loopback_addresses=None) -> dict | list[int] | int | str | None:
@@ -406,8 +419,10 @@ class HALManager:
                 return self._register(r, cs=cs, mode=0, bits=8, speed=1000000)
             device = None
             try:
-                if backend in {"virtual", "sim"}:
-                    pass  # Virtual models attach per owner; sim devices live in the shared rig.
+                if backend == "sim":
+                    self._start_sim()
+                elif backend == "virtual":
+                    pass  # Virtual models attach per owner.
                 elif backend == "serial":
                     serial = importlib.import_module("serial")
                     device = serial.serial_for_url(path, baudrate=baud, timeout=0,
@@ -970,14 +985,21 @@ class HALManager:
             return device
         return cls._integer(device, 0, 255)
 
-    def _camera_open(self, device=0, width=640, height=480):
-        width, height = self._size(width, height)
+    def _camera_open(self, device=0, width=None, height=None):
         sim = isinstance(device, str) and (
             device.startswith("sim://") or re.fullmatch(r"sim-\w[\w_./-]*", device) is not None)
         if sim:
             with self._lock:
+                if self._closed:
+                    raise RuntimeError("HAL manager is closed")
+                camera = self.sim.camera
+                width, height = self._size(
+                    width if width is not None else (camera.width if camera else 640),
+                    height if height is not None else (camera.height if camera else 480))
+                self._start_sim()
                 return self._register(_Resource("camera", None, "sim", None,
                                                  device=device, width=width, height=height))
+        width, height = self._size(640 if width is None else width, 480 if height is None else height)
         device = self._camera_device(device)
         with self._lock:
             # Do not import av or probe devices during robot activation.
@@ -1182,7 +1204,7 @@ class HALManager:
                 from .sim import render_camera
                 width, height = self._size(options.get("width", r.state["width"]),
                                            options.get("height", r.state["height"]))
-                data = render_camera(self.sim.world, width, height,
+                data = render_camera(self.sim.world, width, height, camera=self.sim.camera,
                                      device=r.state.get("device") or "sim://camera")
                 fmt, size = self._image_header(data)
                 return self._image_result(data, fmt, size, "sim",
@@ -1270,3 +1292,6 @@ class HALManager:
                 except Exception as exc:
                     self._errors.message = f"close: {exc}"
             self._closed = True
+            if self._sim_running:
+                self._sim_rig.stop_clock(self)
+                self._sim_running = False
