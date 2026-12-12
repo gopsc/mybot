@@ -6,6 +6,7 @@ loaded only when the agent is enabled and is never executed.
 | Skill | Purpose |
 | --- | --- |
 | [`pymybot-scripting/`](pymybot-scripting/SKILL.md) | Structure SQL, MT actions, Python/Lua drivers, daemon, virtbus and error workflow references |
+| [`amap-lbs/`](amap-lbs/SKILL.md) | Calling Amap (高德) Web services with coordinates: interfaces, query building, infocode handling, key injection and loopback testing |
 
 ## Single source of truth
 
@@ -21,6 +22,19 @@ already own. Each topic has exactly one authority:
 | Daemon sampling | [`../docs/architecture.md`](../docs/architecture.md) | [`references/daemon.md`](pymybot-scripting/references/daemon.md) |
 | Virtual device models | [`../docs/testing.md`](../docs/testing.md) | [`references/virt-model.md`](pymybot-scripting/references/virt-model.md) |
 | CLI commands and gates | [`../docs/cli.md`](../docs/cli.md), [`../docs/security.md`](../docs/security.md) | [`references/workflow-errors.md`](pymybot-scripting/references/workflow-errors.md) |
+
+The Amap skill has no prose authority in this repository: the upstream vendor
+documentation at `lbs.amap.com` owns the interface semantics, and the runtime
+boundaries live in `pymybot/hal.py` and `pymybot/runtime.py`. Its references are
+the written summary the agent reads, so they carry the `Source:` line themselves.
+
+| Topic | Skill reference |
+| --- | --- |
+| Amap endpoint paths, parameters and response shapes | [`amap-lbs/references/endpoints.md`](amap-lbs/references/endpoints.md) |
+| Query-string building, percent-encoding, coordinates, `strategy` | [`amap-lbs/references/params.md`](amap-lbs/references/params.md) |
+| Two-layer status checks, full `infocode` table, retry policy | [`amap-lbs/references/errors.md`](amap-lbs/references/errors.md) |
+| Key injection, digital signature, quotas, privacy | [`amap-lbs/references/security-quota.md`](amap-lbs/references/security-quota.md) |
+| Key-free loopback verification and acceptance checklist | [`amap-lbs/references/testing.md`](amap-lbs/references/testing.md) |
 
 The scripting grammars have no prose authority outside the implementation, so
 the reference *is* the written source of truth for them; docs link here instead
