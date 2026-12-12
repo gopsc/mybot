@@ -305,6 +305,21 @@ def _attachments(images):
     return [BinaryContent(data=item["data"], media_type=item["media_type"]) for item in images]
 
 
+def _has_binary_content(content):
+    """Report whether a tool receipt carries an image/audio/document payload."""
+    if isinstance(content, BinaryContent):
+        return True
+    if isinstance(content, (list, tuple)):
+        return any(isinstance(item, BinaryContent) for item in content)
+    return False
+
+
+def _binary_bytes(content):
+    """Raw payload size of the binary parts of a receipt."""
+    items = content if isinstance(content, (list, tuple)) else [content]
+    return sum(len(item.data) for item in items if isinstance(item, BinaryContent))
+
+
 def make_agent(model, *, read_vars=(), camera_vars=(), skills=None, workspace=False, enable_shell=False,
                mcp_servers=(), mcp_timeout=180, sandbox_label="",
                enable_web=False, web_search_enabled=False, enable_dnfs=False):
@@ -809,25 +824,37 @@ class AgentSession:
                 if not isinstance(part, ToolReturnPart):
                     continue
                 content = part.content
+                binary = _has_binary_content(content)
                 try:
                     size = (len(content.encode("utf-8")) if isinstance(content, str)
                             else len(dumps(content).encode("utf-8")))
                 except (TypeError, ValueError):
-                    continue
-                if size >= TOOL_RESULT_COMPACT_MIN_BYTES:
-                    candidates.append((index, part_index, targets, part.tool_name, size))
-        if len(candidates) <= MIN_RECENT_TOOL_RESULTS:
+                    # A frame is not JSON-serializable; its base64 payload is the
+                    # size that matters, and it always clears the text threshold.
+                    if not binary:
+                        continue
+                    size = _binary_bytes(content)
+                # A single camera frame serializes to base64 far larger than any
+                # text receipt, so it is compacted even when it is the only
+                # candidate or one of the most recent receipts.
+                if binary or size >= TOOL_RESULT_COMPACT_MIN_BYTES:
+                    candidates.append((index, part_index, targets, part.tool_name, size, binary))
+        if not candidates:
             return request_context
-        for index, part_index, targets, tool, size in candidates[:-MIN_RECENT_TOOL_RESULTS]:
-            marker = (f"[tool result omitted to fit context budget: {tool}, {size} bytes; "
-                      "full receipt is in the session log]")
+        keep = [item for item in candidates if not item[5]][-MIN_RECENT_TOOL_RESULTS:]
+        keep_indexes = {(item[0], item[1]) for item in keep}
+        for index, part_index, targets, tool, size, binary in candidates:
+            if (index, part_index) in keep_indexes:
+                continue
+            note = "image attachment omitted" if binary else "full receipt is in the session log"
+            marker = (f"[tool result omitted to fit context budget: {tool}, {size} bytes; {note}]")
             for target in targets:
                 part = target.parts[part_index]
                 if isinstance(part, ToolReturnPart):
                     target.parts[part_index] = replace(part, content=marker)
             estimated = estimate_request_tokens(request_context)
             self._log("tool_result_compact", tool=tool, omitted_bytes=size,
-                      estimated_tokens=estimated)
+                      attachment=binary, estimated_tokens=estimated)
             if estimated <= input_limit:
                 break
         return request_context

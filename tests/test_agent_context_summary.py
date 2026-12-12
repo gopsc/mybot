@@ -13,7 +13,7 @@ import pytest
 pytest.importorskip("pydantic_ai")
 
 from pydantic_ai import models
-from pydantic_ai.messages import (CompactionPart, ModelRequest, ModelResponse, TextPart,
+from pydantic_ai.messages import (BinaryContent, CompactionPart, ModelRequest, ModelResponse, TextPart,
                                   ToolReturnPart, UserPromptPart)
 from pydantic_ai.models.function import FunctionModel
 
@@ -218,3 +218,58 @@ def test_summary_configuration_is_validated():
     with pytest.raises(AgentConfigurationError, match="summary_max_per_turn"):
         AgentConfig(max_context_tokens=8192, context_summarize=True, summary_max_per_turn=0)
     assert AgentConfig(max_context_tokens=8192, context_summarize=True).summary_target_tokens == 1024
+
+
+def _binary_tokens(request_context):
+    """Count a captured frame at its base64 size, like the real estimator does."""
+    total = 0
+    for message in request_context.messages:
+        for part in getattr(message, "parts", ()):
+            if not isinstance(part, ToolReturnPart):
+                continue
+            if isinstance(part.content, str):
+                total += len(part.content)
+            else:
+                total += 30000  # one camera frame, well over any text receipt
+    return total
+
+
+def _image_context(text_sizes=(0,)):
+    parts = [ToolReturnPart(tool_name="capture_image",
+                            content=[BinaryContent(data=b"x" * 200000, media_type="image/png")],
+                            tool_call_id="0")]
+    parts += [ToolReturnPart(tool_name=f"tool{index}", content="x" * size, tool_call_id=str(index + 1))
+              for index, size in enumerate(text_sizes)]
+    message = ModelRequest(parts=parts)
+    return SimpleNamespace(messages=[message]), SimpleNamespace(messages=[message],
+                                                                model_settings={"max_tokens": 4096})
+
+
+def test_compacts_a_single_camera_frame(monkeypatch):
+    """One image is the whole overflow, so the recent-receipt floor must not keep it."""
+    monkeypatch.setattr(agent_module, "estimate_request_tokens", _binary_tokens)
+    config = AgentConfig(max_context_tokens=20000, context_reserve_tokens=0,
+                         context_summarize=True)
+    session = AgentSession(FakeExecutor(), _Model().model(), config)
+    ctx, request_context = _image_context()
+
+    fitted = asyncio.run(session._fit_context(ctx, request_context))
+
+    assert _binary_tokens(fitted) < 1000  # the 30k-token frame is gone
+    assert "image attachment omitted" in ctx.messages[0].parts[0].content
+
+
+def test_compacts_camera_frame_even_when_most_recent(monkeypatch):
+    """A frame stays compacted even with text receipts after it."""
+    monkeypatch.setattr(agent_module, "estimate_request_tokens", _binary_tokens)
+    config = AgentConfig(max_context_tokens=20000, context_reserve_tokens=0,
+                         context_summarize=True)
+    session = AgentSession(FakeExecutor(), _Model().model(), config)
+    ctx, request_context = _image_context(text_sizes=(100, 200))
+
+    fitted = asyncio.run(session._fit_context(ctx, request_context))
+
+    assert _binary_tokens(fitted) < 1300  # frame dropped, both text receipts kept
+    assert "image attachment omitted" in ctx.messages[0].parts[0].content
+    assert ctx.messages[0].parts[1].content == "x" * 100
+    assert ctx.messages[0].parts[2].content == "x" * 200
