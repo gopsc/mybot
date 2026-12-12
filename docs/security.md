@@ -141,9 +141,12 @@ outright, as disclosed above.
 
 ## Credentials
 
-- API keys are read from environment variables named by `--api-key-env` or the
-  provider default; they are never accepted on the command line.
-- Settings files store only the *name* of the key variable.
+- API keys are normally read from environment variables named by `--api-key-env`
+  or the provider default; they are never accepted as a CLI argument.
+- `$MYBOT_HOME/config.toml` stores the *name* of the key variable in
+  `api_key_env`. As an explicit single-user opt-in it may instead hold a literal
+  `api_key`: `config init`/`config set` create the file `0600`, `config show`
+  redacts it, and `config export` strips it. An environment value still wins.
 - A public binary cannot keep a secret. Do not ship a shared key; the withdrawn
   `gui-v1` binary is an example of what not to do.
 - Rotate a key immediately if it was pasted into an issue, log or chat.

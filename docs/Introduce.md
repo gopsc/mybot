@@ -52,7 +52,7 @@ python -m venv .venv
 
 Windows 使用 `.venv\Scripts\pip` 和 `.venv\Scripts\python`。
 
-换一台机器只需要配一次：`pymybot config init` 在 `~/.mybot/config.toml` 生成带注释的模板，模型、端点、工作区、模块/脚本路径、每个机器人的默认机器人和设备绑定都写在这里，CLI、GUI、`serve`、MCP 四个入口共用。密钥仍然只放环境变量，文件里写变量名（`api_key_env`）；设备路径可以用 `MYBOT_DEVICE_<NAME>` 按机器覆盖。详见 [CLI 的操作员配置](cli.md#operator-configuration)。
+换一台机器只需要配一次：`pymybot config init` 在 `~/.mybot/config.toml` 生成带注释的模板，模型、端点、工作区、模块/脚本路径、每个机器人的默认机器人和设备绑定都写在这里，CLI、GUI、`serve`、MCP 四个入口共用。默认在文件里写密钥变量名（`api_key_env`）；也可以显式 opt-in 在 `0600` 的 `config.toml` 里写明文 `api_key`（`config show` 遮蔽、`config export` 剥离，环境变量优先，CLI 参数不收密钥）；设备路径可以用 `MYBOT_DEVICE_<NAME>` 按机器覆盖。详见 [CLI 的操作员配置](cli.md#operator-configuration)。
 
 不想分组装、怕漏掉某部分的话，一条命令装齐全部可选依赖（GUI、测试、摄像头、web、MCP、Agent、Linux 硬件、打包）：
 
@@ -115,9 +115,9 @@ Agent 也能通过 `--mcp-config` 接外部 MCP 服务，把它们的工具放�
   --mcp-config ./mcp.json
 ```
 
-提示词和普通配置不太一样：它直接决定模型能做什么，所以不能随便改。六个提示词层按 `manifest.json` 排顺序（默认打包库已迁 dnfs；本地库可用 `PYMB_PROMPTS_BUNDLE` 指向一个目录，比如 `tests/fixtures/prompts`，或用 `--dnfs-prompts` 加载云端层）。0 和 100 是安全前后缀，本地库模式下校验的是打包时写死的哈希，改一个字节就会失败（dnfs 提示词模式不做哈希校验，信任操作者自己的远端树，见 [security.md](security.md)）；10 是 core，只有操作员能改；97/98/99 是 SOUL、USER、STATS。Agent 想改这三层，每次都要单独确认（GUI 弹窗、CLI 终端提示），动作和文件的自动批准管不到这里。
+提示词和普通配置不太一样：它直接决定模型能做什么，所以不能随便改。本地库的六个提示词层按 `manifest.json` 排顺序；默认库已迁 dnfs，标准 wheel/sdist/冻结包**不再自带** `prompts/` 默认包。要么用 `PYMB_PROMPTS_BUNDLE` 指向一个本地目录（比如 `tests/fixtures/prompts`），要么用 `--dnfs-prompts` 或机器人 `dnfs.toml` 里的 `prompts` 加载云端层。0 和 100 是安全前后缀，本地库模式下校验的是打包时写死的哈希，改一个字节就会失败（dnfs 提示词模式不做哈希校验，信任操作者自己的远端树，见 [security.md](security.md)）；10 是 core，只有操作员能改；97/98/99 是 SOUL、USER、STATS。Agent 想改这三层，每次都要单独确认（GUI 弹窗、CLI 终端提示），动作和文件的自动批准管不到这里。上面这些编号和角色只是**本地库**的约定：dnfs 节点自己决定层编号，pymybot 只按节点里提供的编号列出层，不假设固定编号，也不对远端层做哈希钉扎。
 
-第一次用到提示词时，默认文件会复制到 `$MYBOT_HOME/prompts`（默认 `~/.mybot/prompts`），你已经改过的文件不会被悄悄覆盖。整个组合上限 128 KiB。GUI 状态栏显示这一轮实际使用的提示词短哈希，设置里的「提示词」页可以查看、编辑 97/98/99，也能补齐缺失或整库恢复。
+有本地包可用时，第一次用到提示词会把默认文件复制到 `$MYBOT_HOME/prompts`（默认 `~/.mybot/prompts`），你已经改过的文件不会被悄悄覆盖；没有本地包也没有 dnfs 源时，提示词相关命令会直接失败（fail closed），不会凭空生成默认层。整个组合上限 128 KiB。GUI 状态栏显示这一轮实际使用的提示词短哈希，设置里的「提示词」页可以查看、编辑 97/98/99，也能补齐缺失或整库恢复。
 
 ```sh
 pymybot prompts list                         # 不需要机器人或模型，输出层状态和完整 SHA-256
@@ -172,6 +172,8 @@ flowchart LR
 | --- | --- | --- |
 | `new` | 生成可运行的 `robots/`、`scripts/`、`modules/` 骨架 | 否 |
 | `check` | 静态检查 SQL、模块、引用和 MT/Include 语法 | 否 |
+| `compile` | 把动作编译成 MT-CIR 或 LLVM 产物，不激活硬件 | 否 |
+| `discover` | 只读枚举 UART/FTDI/I2C/SPI，并给出结构 SQL 建议 | 否 |
 | `hardware` | 列出声明的硬件和元数据 | 否 |
 | `scripts` | 列出动作脚本 | 否 |
 | `query` | `SHOW TABLES` / `SELECT *` | 否 |
@@ -179,12 +181,34 @@ flowchart LR
 | `sample` | 采样一个命名变量 | 是 |
 | `apply-sql` | 对临时会话应用受限 SQL | 是 |
 | `agent` | PydanticAI 任务/REPL | 经审批 |
-| `serve` | 长驻 JSON-RPC 服务 | 经请求 |
+| `gui` | 显式打开 GUI（不带子命令时默认就是 GUI） | 否 |
+| `serve` | 长驻 stdio JSON-RPC 服务 | 经请求 |
 | `mcp` | 标准 MCP stdio 服务端 | 经 `--allow-execution` |
 | `doctor` | 环境、依赖、资产诊断 | 否 |
 | `sessions` | 列出或清理 `~/.mybot/sessions` 转录 | 否 |
+| `prompts` | 列出或恢复运行时提示词层 | 否 |
+| `roles` | 管理角色提示词、技能、MCP 与可续接历史 | 否 |
+| `config` | `show/init/set/export/import` 共享配置 | 否 |
+| `assets` | 列出/读取随包资产，只读 | 否 |
+| `dnfs` | 列出/初始化 dnfs 映射，只读检查远端树 | 否 |
 
 退出码：`0` 成功，`1` 运行错误，`2` 用法错误，`130` 中断。完整参数、JSON 契约和 `serve` 协议见 [docs/cli.md](cli.md)。
+
+### 配置与世界规格
+
+四入口共用 `~/.mybot/config.toml`；`--config FILE` 或 `MYBOT_CONFIG` 可以换文件，永远是 **CLI 参数 > 环境变量 > 文件 > 内置默认值**。常用子命令：
+
+```sh
+pymybot config init                         # 生成带注释的模板（0600）
+pymybot config show                         # 合并后视图，密钥遮蔽
+pymybot config set agent.model openai:gpt-4o
+pymybot config set devices.uart_arm /dev/ttyUSB2
+pymybot config set agent.model --unset
+pymybot config export --path portable.toml  # 导出可迁移副本，剥离密钥
+pymybot config import portable.toml         # 合并另一个配置
+```
+
+`--world FILE` 传入声明式仿真世界（TOML）：关节、腿、物理、设备、场景和相机都由它描述；用 `--source dnfs` 时则读取机器人自己的 `world` 映射。`@Vars` 和结构 `Vars` 行还支持 `round` 列（0..15）：它改变**数值本身**（表达式、Reflex 实参和驱动参数都可见），与只影响显示精度的 `precision` 独立；非法值在声明时报错。详见 [世界规格](sim-world-spec.md) 与 [MT 形式化规范](mt-formal-spec.zh-CN.md)。
 
 ## GUI
 
@@ -276,9 +300,9 @@ class Driver:
 {"ok":true,"command":"run","outputs":[{"result":"OK","ping":1.0}]}
 ```
 
-想看更完整的驱动链路，读 `demos/sim_spider`：它的结构直接复用 dnfs `basic` 的真实 `Servo.lua`
-与 `PCA9685.lua`（角度 → 限位/反向 → PCA9685 寄存器帧），整条链路跑在 `sim://` 仿真总线上，
-同样不碰硬件，且动作脚本可与真实蜘蛛共用。
+想看更完整的驱动链路，读 `demos/sim_spider`：它的结构和驱动来自操作员配置的 dnfs 内容源，
+复用真实机器人的驱动链路（角度 → 限位/反向 → 寄存器帧），整条链路跑在 `sim://` 仿真总线上，
+同样不碰硬件，动作脚本可与真实机器人共用。具体节点名称由 dnfs 侧维护，这里不写死。
 
 TCP 可直接由 MT 控制：结构只配置 `name`、`host`、`port`，动作用 `connect`、`close`、
 `timeout`、`num_recv`、`send_hex`、`send_str`、`recv_hex`、`recv_str`（操作表见

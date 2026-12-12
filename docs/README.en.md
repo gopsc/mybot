@@ -121,23 +121,30 @@ never read into the transcript). Disable with `--no-session-log`,
 
 ## Prompt layers
 
-The agent's instructions are six Markdown layers ordered by `manifest.json`.
-The default bundle has moved to dnfs: packaged builds resolve it through
-`pymybot/assets/prompts/`, `PYMB_PROMPTS_BUNDLE` points at a local bundle
-directory (the test fixture `tests/fixtures/prompts` is one), and
-`--dnfs-prompts NODE` loads the layers from a dnfs node. With a local bundle,
-layers 0 and 100 are the safety prefix and suffix, pinned to hashes baked into
-the build — change one byte and validation fails; dnfs prompt mode performs no
-hash pinning (see [security.md](security.md)). 10 is the
+The agent's instructions are Markdown layers ordered by `manifest.json`. The
+default bundle has moved to dnfs and is **not shipped** in the standard wheel,
+sdist or frozen build: `PYMB_PROMPTS_BUNDLE` points at a local bundle directory
+(the test fixture `tests/fixtures/prompts` is one), `--dnfs-prompts NODE` loads
+the layers from a dnfs node, and a robot's `prompts` entry in `dnfs.toml`
+selects a node for that robot. `paths.asset_path('prompts')` still resolves a
+bundle placed at `pymybot/assets/prompts/` by a custom build. With a local
+bundle, layers 0 and 100 are the safety prefix and suffix, pinned to hashes
+baked into the bundle — change one byte and validation fails; dnfs prompt mode
+performs no hash pinning (see [security.md](security.md)). 10 is the
 operator's core. 97, 98 and 99 are SOUL, USER and STATS, and those are the only
 layers the model may touch, each time through a dedicated `prompt:update_prompt`
-approval. Auto-approved actions or file writes do not cover it.
+approval. Auto-approved actions or file writes do not cover it. These numbers
+and roles are the **local bundle** convention: a dnfs node owns its own
+numbering, so remote layers are listed as provided and are not pinned to
+trusted hashes or assumed to carry these roles.
 
-First use copies the defaults to `$MYBOT_HOME/prompts` (default
-`~/.mybot/prompts`) without overwriting files you already changed. The composed
-prompt is capped at 128 KiB. The status bar shows a short hash of the snapshot
-actually used for the turn; 设置 → 提示词 lets you read the layers, edit 97/98/99,
-refill missing files, or restore everything.
+When a local bundle is available, first use copies its defaults to
+`$MYBOT_HOME/prompts` (default `~/.mybot/prompts`) without overwriting files you
+already changed; without a bundle or dnfs source, prompt-backed commands fail
+closed and no defaults are invented. The composed prompt is capped at 128 KiB.
+The status bar shows a short hash of the snapshot actually used for the turn;
+设置 → 提示词 lets you read the layers, edit 97/98/99, refill missing files, or
+restore everything.
 
 ```sh
 pymybot prompts list                     # no robot, no model

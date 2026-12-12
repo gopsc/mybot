@@ -55,6 +55,29 @@ release; security and reproducibility work takes precedence.
   turns before pruning when over the context budget (provider-agnostic; also in
   GUI 设置 → 模型与预算).
 
+## 0.7.x — compiler and formal checks
+
+- [x] Formalized `.mt` action-DSL compiler lowering to LLVM IR (in-process JIT
+  and AOT cross-compilation), with MT-CIR and a standalone C11 edge runtime.
+- [x] Z3 verification of 36 language-level obligations plus CIR and post-`-O2`
+  LLVM translation checks, with bilingual specifications and benchmarks.
+
+## 0.8.x — shared config and declarative worlds
+
+- [x] One `~/.mybot/config.toml` shared by CLI, GUI, `serve` and `mcp`:
+  `config init/show/set/export/import`, `--config`/`MYBOT_CONFIG`, per-robot
+  presets, device bindings and explicit opt-in plaintext `api_key`.
+- [x] Declarative simulation world spec (`world_spec.py`, `--world`, per-robot
+  `world` mapping). Structure SQL is the topology authority; physics, scene,
+  camera and props come from the world.
+- [x] `round` column (0..15) on `@Vars`/`Vars` rows, rounding the value itself
+  independently of display `precision`.
+- [x] Snapshot v2 with stable object ids and a real gimbal report; simulated
+  BME280/BH1750 components and world-declared scene props.
+- [x] Fixes: GUI world loading/preview, grid scale, servo-mount double-undo,
+  `serve`/dnfs bounds, context-summary parameter propagation and portable
+  config export.
+
 ## Before 1.0
 
 - Freeze the `serve` JSON-RPC protocol and publish a JSON schema.

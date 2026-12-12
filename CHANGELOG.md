@@ -6,6 +6,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+No unreleased changes.
+
+## [0.8.0] – 2026-12-12
+
 ### Added
 
 - One operator-owned configuration file, `$MYBOT_HOME/config.toml`, shared by
@@ -77,6 +81,21 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   angles and the props -- and draws exactly those, so a world with six legs or
   none renders without editing the QML; `schema_version` is now 2.
 
+- A world can now carry the 3D scene a non-robot device needs. `ViewSpec` gained
+  `camera_distance`, `camera_height` and `camera_pitch`, so a 14 cm planter and a
+  2 m quadruped can each be framed by its own world instead of sharing one
+  hard-wired camera.
+- Simulated `BME280` and `BH1750` components, plus the `bme280` and `bh1750`
+  device types a world spec may declare. Readings are fixed values from the
+  spec, because a reading that changes every call can neither be asserted on
+  nor reasoned about in a control loop.
+- `demos/sim_planter/planter.toml`: a smart planter standing on its own, with
+  BME280 (0x76) and BH1750 (0x23) on one simulated bus.
+- `demos/sim_spider/spider_world.toml`: the spider's scene as a declaration
+  rather than Python. Built with `spider_sim.sql` it reproduces the built-in
+  world byte for byte, so a device's structure, its 3D and its `dnfs` entry can
+  all live in one place.
+
 ### Changed
 
 - Simulation devices are bound to one bus. `sim.build_rig()` attaches the pose
@@ -112,6 +131,40 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   expression, and an expression that resolves to a scalar is refused as a second
   hop. Scripts that used the bare form must add the parentheses; aliases in
   expressions, captures and parameter names are unchanged.
+
+
+- Agent script inventories (`list_action_scripts` and the project context) now
+  omit `.mt` files whose name starts with `_`. Such files are Include/Merge
+  fragments rather than entry points; they remain readable, runnable by path
+  and includable, so a helper script can stay out of the model's menu without
+  changing how scripts reference each other.
+
+- A dnfs prompt node keeps its own numbering. Every numbered note is a layer
+  and they compose in numeric order, so a node written as `001`..`006` supplies
+  all six; a number the built-in order does not name is placed among the named
+  slots by its value instead of being ignored. A bundled manifest, which has a
+  fixed set of layers with checksums, is unaffected.
+- A robot's `prompts` paths resolve from the robot's own dnfs `root`, as its
+  structure and scripts already do. A node path no longer depends on there
+  being nothing of that name above the root, and a path that only exists from
+  the top of the tree still loads.
+- A robot's `prompts` entry in `dnfs.toml` may name several nodes, and the
+  layers of all of them are used. Two nodes holding a `10-identity` both
+  contribute: they are read in the order the nodes are listed, so a shared set
+  of layers can come first and a deployment's own after it. Layer ids carry the
+  node's position (`1:10`), which is what keeps the second copy from being
+  dropped and tells a write-back which node it came from. One node is unchanged:
+  its ids stay the plain numbers.
+- The GUI no longer has a "dnfs 提示词节点" field. Prompts are named in
+  `dnfs.toml` only; the field was a second source for the same fact and it
+  silently won over the file.
+- A world spec may declare no joints at all, and a structure's `BME280` and
+  `BH1750` tables now become simulation devices. The structure stays the
+  authority for what hardware exists and where it sits; the world supplies what
+  it reads. A sensor the spec also names keeps the spec's bus, so a structure
+  saying `/dev/i2c-0` still reaches the `sim://` bus the world opened.
+- `pymybot hardware --source dnfs` reports the `world` and `prompts` of each
+  configured robot, which it previously dropped.
 
 ### Fixed
 
@@ -185,64 +238,6 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   slashes on every platform, and the export test builds its TOML input with
   proper string escaping instead of interpolating a raw Windows path.
 
-### Changed
-
-- Agent script inventories (`list_action_scripts` and the project context) now
-  omit `.mt` files whose name starts with `_`. Such files are Include/Merge
-  fragments rather than entry points; they remain readable, runnable by path
-  and includable, so a helper script can stay out of the model's menu without
-  changing how scripts reference each other.
-
-## [0.8.0] – 2026-12-12
-
-### Added
-
-- A world can now carry the 3D scene a non-robot device needs. `ViewSpec` gained
-  `camera_distance`, `camera_height` and `camera_pitch`, so a 14 cm planter and a
-  2 m quadruped can each be framed by its own world instead of sharing one
-  hard-wired camera.
-- Simulated `BME280` and `BH1750` components, plus the `bme280` and `bh1750`
-  device types a world spec may declare. Readings are fixed values from the
-  spec, because a reading that changes every call can neither be asserted on
-  nor reasoned about in a control loop.
-- `demos/sim_planter/planter.toml`: a smart planter standing on its own, with
-  BME280 (0x76) and BH1750 (0x23) on one simulated bus.
-- `demos/sim_spider/spider_world.toml`: the spider's scene as a declaration
-  rather than Python. Built with `spider_sim.sql` it reproduces the built-in
-  world byte for byte, so a device's structure, its 3D and its `dnfs` entry can
-  all live in one place.
-
-### Changed
-
-- A dnfs prompt node keeps its own numbering. Every numbered note is a layer
-  and they compose in numeric order, so a node written as `001`..`006` supplies
-  all six; a number the built-in order does not name is placed among the named
-  slots by its value instead of being ignored. A bundled manifest, which has a
-  fixed set of layers with checksums, is unaffected.
-- A robot's `prompts` paths resolve from the robot's own dnfs `root`, as its
-  structure and scripts already do. Writing `qing/spider_prompts` no longer
-  depends on there being nothing of that name above the root, and a path that
-  only exists from the top of the tree still loads.
-- A robot's `prompts` entry in `dnfs.toml` may name several nodes, and the
-  layers of all of them are used. Two nodes holding a `10-identity` both
-  contribute: they are read in the order the nodes are listed, so a shared set
-  of layers can come first and a deployment's own after it. Layer ids carry the
-  node's position (`1:10`), which is what keeps the second copy from being
-  dropped and tells a write-back which node it came from. One node is unchanged:
-  its ids stay the plain numbers.
-- The GUI no longer has a "dnfs 提示词节点" field. Prompts are named in
-  `dnfs.toml` only; the field was a second source for the same fact and it
-  silently won over the file.
-- A world spec may declare no joints at all, and a structure's `BME280` and
-  `BH1750` tables now become simulation devices. The structure stays the
-  authority for what hardware exists and where it sits; the world supplies what
-  it reads. A sensor the spec also names keeps the spec's bus, so a structure
-  saying `/dev/i2c-0` still reaches the `sim://` bus the world opened.
-- `pymybot hardware --source dnfs` reports the `world` and `prompts` of each
-  configured robot, which it previously dropped.
-
-### Fixed
-
 - The 3D view stays blank until the selected robot's own world has loaded. It
   used to open on the built-in profile and swap a moment later, which on a slow
   source meant a flash of a two-metre quadruped before the planter appeared.
@@ -258,8 +253,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The camera re-frames when the world changes. The orbit controller kept the
   angle and distance the user last dragged to, which belong to the previous
   world's scale and made a planter look like scattered fragments.
-- The 3D view no longer undoes the servo mount a second time. `Servo.lua` has
-  already applied the calibration and flipped the backwards-wired servos, so the
+- The 3D view no longer undoes the servo mount a second time. The servo driver
+  has already applied the calibration and flipped the backwards-wired servos, so the
   angle a joint reports is the physical angle; the view subtracted the offset and
   mirrored the result again, which cancelled the driver out and swung the leg the
   wrong way. A joint is now drawn at the reading minus its neutral.

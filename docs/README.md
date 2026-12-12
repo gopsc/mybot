@@ -8,6 +8,10 @@
 | [Architecture](architecture.md) | understand the layers, runtime flow and package map |
 | [Simulation world spec](sim-world-spec.md) | design the declarative world spec that makes every simulated item extensible |
 | [Topology derivation analysis](sim-world-topology-analysis.md) | see what a structure SQL can derive and what a world spec must still say |
+| [P3 simulation design](p3-simulation-design.md) | read the simulation design notes that led to the declarative world |
+| [World spec example](sim-world-spec.example.toml) | copy a complete declarative world declaration |
+| [Operator config example](config.toml.example) | fill in the shared `config.toml` used by all entry points |
+| [dnfs mapping example](dnfs.toml.example) | map your own robot to structure, driver and script nodes |
 | [CLI reference](cli.md) | run commands, compile actions, parse JSON, use `serve` |
 | [MT formal specification](mt-formal-spec.md) · [简体中文](mt-formal-spec.zh-CN.md) | formal grammar, typing rules, operational semantics, and bounds of `.mt` |
 | [Native MT runtime ABI](mt-runtime-abi.md) · [简体中文](mt-runtime-abi.zh-CN.md) | integrate compiled `.mt` actions with standalone C11 edge hosts or custom runtimes |

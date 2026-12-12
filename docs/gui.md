@@ -137,18 +137,21 @@ history and releases hardware; **清空对话** only clears the visible window. 
 
 **设置 → 提示词** lazily opens the selected role's `prompts` library, or the
 global runtime library in `$MYBOT_HOME/prompts` when no role is selected
-(default `~/.mybot/prompts`). Bundled prompt defaults were removed from the
-repository in 0.6.0: the panel loads layers from the configured dnfs prompt node
-(the dnfs 提示词节点 field, or the robot's `prompts` entry in dnfs.toml), or from
-a local defaults bundle (`assets/prompts`, overridable with `PYMB_PROMPTS_BUNDLE`).
-With a local bundle present, the first use copies missing files without
-overwriting custom text.
+(default `~/.mybot/prompts`). It follows the active prompt source: a local
+defaults bundle (`assets/prompts`, overridable with `PYMB_PROMPTS_BUNDLE`) or
+the dnfs source selected at launch (`--dnfs-prompts`, or the robot's `prompts`
+reference in the dnfs config). There is no separate editable dnfs-node field
+in this dialog: the nodes are derived read-only from that config entry. With a
+local bundle present, first use copies missing files without overwriting custom
+text; with neither bundle nor dnfs source, prompt-backed commands fail closed.
 
 - The layer table shows filename, bytes/limit, modified flag, permissions, mtime
-  and status. Layers 0/10/100 are read-only in this editor; operators maintain
-  core externally, while safety 0/100 must match trusted bundled hashes. Only
-  97/98/99 can be saved here, with backup and a compare-and-swap hash check to
-  catch intervening edits.
+  and status. The role mapping below is the **local bundle** convention: layers
+  0/10/100 are read-only in this editor, operators maintain core externally,
+  safety 0/100 must match trusted bundled hashes, and only 97/98/99 can be
+  saved here with backup and a compare-and-swap hash check. A dnfs node owns its
+  own numbering; the panel lists the layers the node provides without pinning
+  them to bundled hashes or assuming those roles.
 - **仅补齐缺失** preserves existing text; **恢复全部默认…** requires confirmation,
   backs up the current library, and can recover a corrupt runtime manifest or
   safety layer. The backup location is displayed. These writes take effect

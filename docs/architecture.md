@@ -109,9 +109,11 @@ sequenceDiagram
 
 Key invariants:
 
-- The whole command emits exactly **one JSON line** on stdout. Diagnostics go
-  to stderr; Lua `print` and the Python driver's default `print` are redirected.
-  Trusted Python code must keep direct/imported-library output off stdout too.
+- Every ordinary controller command emits exactly **one JSON line** on stdout.
+  Diagnostics go to stderr; Lua `print` and the Python driver's default `print`
+  are redirected. Trusted Python code must keep direct/imported-library output
+  off stdout too. `serve` is the exception: it streams one JSON-RPC object per
+  line and appends one final CLI JSON line on exit.
 - `check`, `hardware`, `scripts` and `query` never activate drivers. Python
   source is compiled without execution; imports, constructors and method
   availability are not validated by this static check.
@@ -127,6 +129,7 @@ Key invariants:
 | Module | Responsibility |
 | --- | --- |
 | `pymybot/cli.py` | Argument parsing, JSON contract, command dispatch |
+| `pymybot/config.py` | Shared `config.toml` loading, flag/env/file precedence and redacted export |
 | `pymybot/robot.py` | Structure loading, validation, activation |
 | `pymybot/hardware.py` | Variable registry (`Registry`), cooperative budgets (`Budget`) and `DriverVariable` wrappers |
 | `pymybot/sql.py` | Strict in-memory SQL grammar and table operations |
@@ -138,6 +141,8 @@ Key invariants:
 | `pymybot/native.py` | Compile-only validation, per-row Python modules, Driver context and results |
 | `pymybot/hal.py` | I2C/SPI/UART/TCP/HTTP/Camera/Shell host operations (physical, `virt` and `sim` backends) |
 | `pymybot/sim.py` | Deterministic in-process simulation world and HAL device adapters behind `sim://` buses |
+| `pymybot/world_spec.py` | Declarative TOML world parsing/validation and structure-topology cross-checks |
+| `pymybot/compiler/` | MT compiler front end, CIR/SSA/LLVM backends and the C11 edge runtime |
 | `pymybot/daemon.py` | Background Lua sampling workers and snapshots |
 | `pymybot/agent.py` | PydanticAI agent, model configuration, tool loop |
 | `pymybot/prompts.py` | Manifest-ordered runtime prompt layers, trusted safety hashes, bounded composition, CAS/backups and private storage |
@@ -212,6 +217,11 @@ and `prompts/` assets have migrated to dnfs, the qsont.me tree-notes site: the
 runtime loads structure, drivers and scripts with `--source dnfs`,
 `--dnfs-config` (see [`dnfs.toml.example`](dnfs.toml.example)), `--dnfs-robot`
 and `--refresh`; `pymybot/source.py` materialises them into a local cache.
+All entry points also read one operator config file (`$MYBOT_HOME/config.toml`;
+`--config FILE` or `MYBOT_CONFIG` selects another) for shared defaults and
+per-robot presets — CLI flags always win over the file. A simulation world
+comes from `--world FILE`, or from the robot's own `world` mapping under
+`--source dnfs`; `pymybot/world_spec.py` validates it before use.
 Prompt layers have two further sources: `--dnfs-prompts NODE` loads them in
 memory from a dnfs node (`pymybot/prompt_dnfs.py`), and `PYMB_PROMPTS_BUNDLE`
 points the file-backed `PromptLibrary` at a local defaults bundle. For local

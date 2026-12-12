@@ -50,7 +50,7 @@ the state of the repository.
 ## Branch and tag policy
 
 - Default branch (`main`; historically `gui-mybot`) — the only long-lived branch.
-- `feat/*`, `fix/*`, `docs/*`, `ci/*`, `chore/*` — short-lived, deleted after
+- `feature/*`, `fix/*`, `docs/*`, `ci/*`, `chore/*` — short-lived, deleted after
   merge.
 - `archive/*` tags preserve historical implementation branches.
 - Never force-push the default branch; never rewrite published release tags.

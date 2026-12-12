@@ -4,13 +4,13 @@
 
 The repository tag `vX.Y.Z` describes the Python package. The version sources
 are `pymybot/__init__.py`, `pyproject.toml` and `CITATION.cff` (currently
-0.6.1). Earlier releases used a `+plus` suffix (a PEP 440 local version: fine
+0.8.0). Earlier releases used a `+plus` suffix (a PEP 440 local version: fine
 for tags, wheels and internal distribution, but PyPI rejects uploads with a
 local version).
 
 ## Compatibility promises
 
-Within a minor line (`0.6.x`):
+Within a minor line (`0.8.x`):
 
 - CLI command names and JSON keys remain stable.
 - `robots/*.sql` and `scripts/*.mt` accepted by earlier 0.2.x/0.3.x/0.4.x
@@ -52,6 +52,11 @@ Active archive tags (resolvable in the repository):
 | `v0.5.0` | GUI editor tab, best-effort abort via serve/GUI, `pymybot new` scaffold, Struct JSON values as text |
 | `v0.5.0+plus` | Block-level MT scope, double-quoted cells, `discover`/`assets` commands, DNS-rebinding hardening |
 | `v0.6.0` | dnfs content source: load structures/drivers/scripts and Agent prompts from the tree-notes site; dnfs helper commands; selective prefetch |
+| `v0.6.1` | `@Parallel` lockstep branches, `@Include` path expressions and agent `read_action_script` |
+| `v0.8.0` | Shared operator config, declarative simulation world spec, topology-aware world merging and world-driven 3D scene |
+
+The 0.7.0 changes are recorded in `CHANGELOG.md` (MT-CIR compiler and Z3
+verification), but no `v0.7.0` tag was published.
 
 Retired tags (removed from the remote, kept only as historical notes):
 

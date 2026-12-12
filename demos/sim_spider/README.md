@@ -1,17 +1,20 @@
 # 四足蜘蛛仿真演示（sim://）
 
-一条**不碰硬件**的端到端链路，且结构与真实蜘蛛一致：
+一条**不碰硬件**的端到端链路，且结构与真机一致：
+
+> 文中的 dnfs 节点 ID 与节点名称来自操作员的示例树，内容可变；请按自己的
+> `dnfs.toml` 替换。pymybot 不依赖这些具体值。
 
 ```
 真实动作脚本（std / walk-fl / clawd-r / head-mv …）
-  →  Servo.lua（角度 + offset → 限位 → 反向）
-  →  PCA9685.lua（写 PCA9685 寄存器帧）
+  →  舵机驱动（角度 + offset → 限位 → 反向）
+  →  PCA9685 驱动（写 PCA9685 寄存器帧）
   →  HAL sim backend（sim://spider）
   →  PCA9685Sim 解码成关节目标  →  SimWorld.step
   →  serve sim.state  →  GUI set_spider
 ```
 
-`spider_sim.sql` 与 dnfs `874/A2/spider1.sql` **同构**：14 路 `Servo(s1..s14)` +
+`spider_sim.sql` 与 dnfs 上的真机结构 **同构**：14 路 `Servo(s1..s14)` +
 一个 `PCA9685` 控制器 + `Timer(spk)` + `Camera`。舵机与云台的通道映射和真机一致：
 
 | 腿 | 髋 | 大腿 | 爪夹 | 云台 |
@@ -27,51 +30,53 @@
 
 ## 驱动来源
 
-本 demo **不再自带 Python 舵机驱动**：dnfs 运行时全部驱动直接来自 `basic`：
+本 demo **不再自带 Python 舵机驱动**：dnfs 运行时全部驱动由操作员在
+`dnfs.toml` 中映射：
 
-- `Servo.lua`（角度 + offset、限位、`max<0` 反向，返回 `{channel, angle}`）
-- `PCA9685.lua`（把 channel/angle 写成 12 位 PWM 帧）
-- `Timer.lua`（`spk.delay` 节拍）
-- `I2C.py`（打开 `sim://spider`，HAL 路由到 sim 后端）
-- `Camera.py`（仿真相机，`sim://spider` 直接渲染）
+- 舵机驱动（角度 + offset、限位、`max<0` 反向，返回 `{channel, angle}`）
+- PCA9685 驱动（把 channel/angle 写成 12 位 PWM 帧）
+- 定时器驱动（`spk.delay` 节拍）
+- I2C 驱动（打开 `sim://spider`，HAL 路由到 sim 后端）
+- 相机驱动（`sim://spider` 直接渲染）
 
 仓库里的 `demos/sim_spider/modules/Camera.py` 只是给**离线文件系统测试**用的副本；
 dnfs 运行时不会加载 `sim_spider/modules`（旧 Python 驱动节点保留但不引用）。
 
-因此**不需要修改 `PCA9685.lua`**：`sim` 是 HAL 按 `sim://` 选择的后端，与 `proto='virt'`
+因此**不需要修改 PCA9685 驱动**：`sim` 是 HAL 按 `sim://` 选择的后端，与 `proto='virt'`
 （驱动内嵌 `*_VIRT` 模型）是不同层次、可并存。
 
 ## 文件
 
 | 文件 | 作用 |
 | --- | --- |
-| `spider_sim.sql` | `sim://spider` 总线 + PCA9685 + 14 路舵机 + Timer + 相机，与 `spider1.sql` 同构 |
-| `modules/Camera.py` | 离线测试用的仿真相机（dnfs 运行时改用 `basic/Camera.py`） |
+| `spider_sim.sql` | `sim://spider` 总线 + PCA9685 + 14 路舵机 + Timer + 相机，与真机结构同构 |
+| `modules/Camera.py` | 离线测试用的仿真相机（dnfs 运行时改用操作员映射的相机驱动） |
 | `scripts/snap.mt` | 从仿真相机取一帧，把 `b64` 返回在动作结果里 |
 
-动作脚本直接用真实蜘蛛的脚本（dnfs `spider` 组 + `PTU_2` 云台组）：`std.mt`、`walk-fl.mt`、
+动作脚本可复用真机脚本（由 dnfs 映射提供）：`std.mt`、`walk-fl.mt`、
 `left-turn.mt`、`clawd-r.mt`、`head-mv.mt` 等，列名是 `s1.A … s14.A`、`spk.F spk.delay`。
 
 ## 运行
 
 ### dnfs（推荐，GUI / CLI）
 
-`~/.mybot/dnfs.toml` 的 `[robots.sim-spider]` 让所有驱动都来自 `basic`：
+在 `~/.mybot/dnfs.toml` 里给 `[robots.sim-spider]` 映射到自己的结构、驱动组和脚本组：
+下面节点名只是示例，请替换成 dnfs 树里实际存在的节点。
 
 ```toml
 [robots.sim-spider]
-root      = 869
-structure = "sim_spider/spider_sim.sql"
-modules   = ["basic"]
-scripts   = ["spider", { group = "PTU_2", subdir = "spider" }, { group = "sim_spider/scripts", subdir = "sim" }]
+root      = "<root-title-or-pid>"
+structure = "<subdir>/<structure>.sql"
+modules   = ["<module-group-title>"]
+scripts   = ["<script-group-title>"]
 ```
 
 ```sh
-# 标准站姿 / 前进 / 抬爪 / 云台（脚本落在 scripts/spider/ 与 scripts/sim/）
-python -m pymybot run --source dnfs --robot sim-spider --input spider/std.mt
-python -m pymybot run --source dnfs --robot sim-spider --input spider/walk-fl.mt
-python -m pymybot run --source dnfs --robot sim-spider --input spider/clawd-r.mt
-python -m pymybot run --source dnfs --robot sim-spider --input spider/head-mv.mt --var H=30 --var V=-15
+# 标准站姿 / 前进 / 抬爪 / 云台；把 <script-subdir> 换成上面映射的脚本子目录
+python -m pymybot run --source dnfs --robot sim-spider --input <script-subdir>/std.mt
+python -m pymybot run --source dnfs --robot sim-spider --input <script-subdir>/walk-fl.mt
+python -m pymybot run --source dnfs --robot sim-spider --input <script-subdir>/clawd-r.mt
+python -m pymybot run --source dnfs --robot sim-spider --input <script-subdir>/head-mv.mt --var H=30 --var V=-15
 ```
 
 > 命令行 `run` 与 GUI 现在共用同一个 rig，且每个设备都绑定到自己的总线：`sim://spider` 的 0x40 是 `PCA9685Sim`，`sim://imu` 的 0x40 是通用姿态传感器，`sim://servo` 的 0x20 是通用舵机库。
@@ -113,7 +118,7 @@ python -m pymybot check --source filesystem \
 ## 在 GUI 里看
 
 1. 左侧把来源切到 `dnfs`，dnfs 机器人选 `sim-spider`；
-2. 结构/模块/脚本目录由 `dnfs.toml` 自动映射（`sim_spider/spider_sim.sql` + `basic` + `spider` 组）；
+2. 结构/模块/脚本目录由 `dnfs.toml` 自动映射（按上面的占位符换成自己的节点）；
 3. 在右侧对 agent 说“运行 std”或“运行 walk-fl”。
 
 GUI 的 serve 会用自己的 `build_rig("spider")`（0x40 处的 `PCA9685Sim`），动作写入后 `sim.state`

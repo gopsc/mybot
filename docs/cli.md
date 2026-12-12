@@ -1,8 +1,9 @@
 # CLI reference
 
-The CLI is the automation-friendly control surface. It prints exactly one JSON
-object on stdout per invocation; diagnostics and streaming agent output go to
-stderr.
+The CLI is the automation-friendly control surface. Ordinary commands print
+exactly one JSON object on stdout; diagnostics and streaming agent output go to
+stderr. `serve` is the exception: it emits one JSON-RPC object per line on
+stdout and appends a final CLI result line on exit (see [`serve` protocol](#serve-protocol)).
 
 ```sh
 python -m pymybot --help
@@ -119,10 +120,14 @@ pymybot prompts restore --missing-only    # default restore mode; keep existing 
 pymybot prompts restore --all --yes       # back up first, then replace all defaults
 ```
 
-The first `prompts list` or agent turn bootstraps `$MYBOT_HOME/prompts`
-(default `~/.mybot/prompts`) from the bundled defaults. Existing files are never
-silently overwritten. Later listings only report missing files; they do not
-repair them. The JSON list result contains `root` and `layers`; each layer reports
+When a valid local bundle is available, the first `prompts list` or agent turn
+bootstraps `$MYBOT_HOME/prompts` (default `~/.mybot/prompts`) from it. Existing
+files are never silently overwritten. The default wheel, sdist, source checkout
+and frozen builds ship **no** `prompts/` bundle, so first use does not create
+defaults by itself: point `PYMB_PROMPTS_BUNDLE` at a bundle, or use the dnfs
+prompt source described below. Without a valid bundle or dnfs source,
+prompt-backed commands fail closed. Later listings only report missing files;
+they do not repair them. The JSON list result contains `root` and `layers`; each layer reports
 `id`, `file`, `editable`, `max_bytes`, `bytes`, `modified`, `mtime`, `sha256` and
 `missing`. Restore reports `root`, `created` and `backup` (the latter is populated
 for a full reset of an existing home). Full restore without `--yes` asks on a TTY;
@@ -136,6 +141,11 @@ may contain private text; keep them out of shared workspaces and version control
 | 10 — core | Operator only |
 | 97 / 98 / 99 — SOUL / USER / STATS | Operator, or a separately approved `prompt:update_prompt` call |
 
+This table describes the **local bundle** convention. A dnfs prompt node owns
+its own numbering: pymybot lists whatever numbered children the node provides,
+does not assume this fixed set of roles, and applies no trusted-hash pinning to
+remote layers.
+
 Action/file auto-approval never approves prompt updates. Updates check the
 previous hash (CAS), retain backups and record audit hashes. Automatic STATS is
 host-generated, sanitized metadata without arguments or secrets; disable it with
@@ -143,16 +153,18 @@ host-generated, sanitized metadata without arguments or secrets; disable it with
 The composed prompt is bounded to 128 KiB; its short hash identifies the snapshot
 shown by the GUI, while layer listings retain full SHA-256 hashes.
 
-The bundled `modules/`, `robots/`, `scripts/` and `prompts/` assets have moved to
-dnfs; source checkouts no longer carry those top-level directories. Packaged
-builds still resolve a bundle through `paths.asset_path('prompts')`
-(`pymybot/assets/prompts/` in wheels, PyInstaller and Nuitka). For a local
-bundle, point `PYMB_PROMPTS_BUNDLE` at a bundle directory (the test fixture
-`tests/fixtures/prompts` is one); `--dnfs-prompts NODE` loads the layers from a
-dnfs node instead. `doctor` validates the packaged manifest and safety hashes
-without initializing or inspecting the real runtime home; an invalid or missing
-bundle is reported as `assets.prompts.valid=false` and does not affect
-`healthy`, which only tracks the interpreter and required dependency checks.
+The `modules/`, `robots/`, `scripts/` and `prompts/` assets have moved to dnfs;
+source checkouts no longer carry those top-level directories, and the default
+wheel, sdist, PyInstaller and Nuitka builds ship no `prompts/` bundle.
+`paths.asset_path('prompts')` is still the lookup point, so an operator or a
+custom build can place a bundle at `pymybot/assets/prompts/`, and
+`PYMB_PROMPTS_BUNDLE` points at a local bundle directory (the test fixture
+`tests/fixtures/prompts` is one). For prompt content in the default
+distribution, use `--dnfs-prompts NODE` or a robot's `prompts` entry in
+`dnfs.toml`. `doctor` validates a bundle when one is present, without
+initializing or inspecting the real runtime home; a missing or invalid bundle
+is reported as `assets.prompts.valid=false` and does not affect `healthy`,
+which only tracks the interpreter and required dependency checks.
 See [security.md](security.md#system-prompt-ownership) for the trust limits.
 
 ## Global options
@@ -343,11 +355,11 @@ The same selection works from `pymybot mcp` (add `--source dnfs`), from the
 **机器人上下文** panel exposes **内容源 / dnfs.toml / dnfs 机器人名**).
 
 ```sh
-pymybot dnfs init                          # scaffold ~/.mybot/dnfs.toml
-pymybot dnfs list                          # show configured robots
-pymybot dnfs groups --pid 869              # inspect the remote tree (read-only)
-pymybot check --source dnfs --robot spider
-pymybot run   --source dnfs --robot spider --input spider/left-b.mt
+pymybot dnfs init                              # scaffold ~/.mybot/dnfs.toml
+pymybot dnfs list                              # show configured robots
+pymybot dnfs groups --pid <root-pid>           # inspect your tree (read-only)
+pymybot check --source dnfs --robot <robot-name>
+pymybot run   --source dnfs --robot <robot-name> --input <script-name>.mt
 ```
 
 The Agent can also read/write dnfs tree notes through `dnfs_list` / `dnfs_read` /
@@ -357,19 +369,22 @@ unapproved; every add/update/delete calls the host approval prompt, and all
 results are treated as untrusted data. Writes need a logged-in owner
 (`[server].username` + `MYBOT_DNFS_PASSWORD`) and pass server-side moderation.
 
-The Agent's own prompt layers can also live on dnfs. Pass `--dnfs-prompts
-mybot/qing/spider_prompts` (or a node id); the six numbered children
-(`000/010/097/098/099/100`) load in numeric order **with no hash verification** —
-the remote tree is treated as the operator's own content, so the bundled
-safety-layer tamper detection is intentionally disabled. During a run the cloud
-is read-only: in-memory updates (prompt edits and automatic STATS) take effect
-immediately and are written back only on a clean exit, which requires a
-logged-in owner and passes server-side moderation.
+The Agent's own prompt layers can also live on dnfs. Pass
+`--dnfs-prompts <node-title-or-id>`; numbered child nodes load in
+numeric order **with no hash verification**. The node owns its numbering, so
+pymybot does not assume a fixed set of layer numbers or roles — the remote tree
+is treated as the operator's own content, and the bundled safety-layer tamper
+detection is intentionally disabled. During a run the cloud is read-only:
+in-memory updates take effect immediately and are written back only on a clean
+exit, which requires a logged-in owner and passes server-side moderation.
 
 The prompts node can also be set per robot in `dnfs.toml` with
-`prompts = "mybot/qing/spider_prompts"` under `[robots.<name>]`. Then
+`prompts = "<node-title-or-id>"` under `[robots.<name>]`. Then
 `--source dnfs --robot <name>` picks it up automatically; an explicit
-`--dnfs-prompts` (or GUI/serve `dnfsPrompts`) still wins over the config.
+`--dnfs-prompts` still wins over the config. The GUI derives the node from that
+config entry rather than exposing a separate editable field; `serve` also
+accepts its own `dnfsPrompts` parameter and otherwise falls back to the robot's
+config entry.
 
 ## Examples
 
@@ -484,7 +499,7 @@ Agent mode is documented in the README. The important flags are:
 | `--allow-actions` | Pre-approve action scripts/reads/captures for this session. |
 | `--enable-dnfs` | Expose dnfs tree-note tools `dnfs_list`/`dnfs_read`/`dnfs_add`/`dnfs_update`/`dnfs_delete`. Every add/update/delete requires host approval; connection uses `--dnfs-config` `[server]` (+ `MYBOT_DNFS_PASSWORD` to log in). |
 | `--debug-tool-errors` | Include a bounded, sanitized driver error reason on stderr and in the executed tool's receipt. Operator opt-in; may reveal driver text (secrets/user data). Default off. |
-| `--dnfs-prompts NODE` | Load the six Agent prompt layers from a dnfs node (id or `mybot/qing/spider_prompts`); numbered children compose in order **with no hash verification**. Runtime is read-only to the cloud; in-memory edits (incl. STATS) flush back on clean exit (needs `[server].username` + `MYBOT_DNFS_PASSWORD` and passes moderation). |
+| `--dnfs-prompts NODE` | Accepts an array of dnfs nodes (or a single id/title); numbered children compose in order **with no hash verification**, and the node owns its numbering. Runtime is read-only to the cloud; in-memory edits (incl. STATS) flush back on clean exit (needs `[server].username` + `MYBOT_DNFS_PASSWORD` and passes moderation). |
 | `--allow-file-writes` | Pre-approve file creation/editing. |
 | `--allow-shell` | Pre-approve shell commands (requires `--enable-shell`). |
 | `--max-requests`, `--max-tool-calls`, `--max-history-bytes`, `--timeout` | Budgets. `--max-history-bytes` bounds retained conversation history (64 KiB–64 MiB, default 4 MiB). |

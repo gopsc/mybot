@@ -110,7 +110,7 @@
 | `role` | str | 是 | 枚举：`hip` / `thigh` / `claw` / `gimbal_yaw` / `gimbal_pitch` / `aux` |
 | `mirror` | bool | 否 `false` | 该关节是否前向安装，取代 `THIGH_MIRROR` |
 | `leg` | str | 否 | 所属 leg id；`gimbal_*` 与 `aux` 可省略 |
-| `limits` | `[float,float]` | 否 | 角度钳制；不写则不钳制（保留现有 `Servo.lua` 的钳制职责） |
+| `limits` | `[float,float]` | 否 | 角度钳制；不写则不钳制（由驱动侧保留钳制职责） |
 
 ### 4.4 `[[legs]]`
 
@@ -157,7 +157,7 @@ v1 注册表：
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "t": 0.0,
   "pose": {"x": 0, "y": 0.12, "z": 0, "yaw": 0, "roll": 0, "pitch": 0},
   "velocity": {"x": 0, "y": 0, "z": 0},
