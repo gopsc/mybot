@@ -273,6 +273,15 @@ class RobotScene3D(QWidget):
         # last dragged to, which belongs to the previous world's scale.
         self._reset_view()
         ok = self._set("sceneOrder", scene.get("order") or []) and ok
+        # The gimbal rides the same state feed as the legs: a snapshot that
+        # describes a world still has to move the camera head, otherwise the
+        # 3-D gimbal stays at its neutral angle while the servos do move.
+        gimbal = (state or {}).get("gimbal") or {}
+        if isinstance(gimbal, dict):
+            if gimbal.get("yaw") is not None:
+                ok = self._set("gimbalYaw", float(gimbal["yaw"]) - 90.0) and ok
+            if gimbal.get("pitch") is not None:
+                ok = self._set("gimbalPitch", float(gimbal["pitch"]) - 90.0) and ok
         ok = self._set("legHip", [leg["hip"] for leg in values]) and ok
         ok = self._set("legThigh", [leg["thigh"] for leg in values]) and ok
         ok = self._set("legClaw", [leg["claw"] for leg in values]) and ok

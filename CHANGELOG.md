@@ -15,6 +15,13 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   than any text receipt. New GUI profiles enable compression by default with a
   64000-token context cap.
 
+### Fixed
+
+- The 3D scene's gimbal follows the `sim.state` snapshot again. The window uses
+  the world-snapshot path and returns before the legacy four-leg path that fed
+  the gimbal, so a declared `gimbal_yaw`/`gimbal_pitch` pair stayed at its
+  neutral angle while the servos did move. The snapshot now drives both.
+
 ## [0.8.0] – 2026-12-12
 
 ### Added

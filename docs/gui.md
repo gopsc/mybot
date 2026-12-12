@@ -39,8 +39,10 @@ About dialog mark.
   with its dnfs.toml, robot name and prompt node fields.
 - **3D robot scene** — a QtQuick3D middle pane (four-legged spider with a
   pan/tilt gimbal) driven by the `serve` child's `sim.subscribe`/`sim.state`
-  stream; `MYBOT_GUI_3D=0` or a headless/offscreen Qt platform degrades it to a
-  placeholder.
+  stream. Legs and the gimbal both follow that one snapshot: a world that
+  declares `gimbal_yaw`/`gimbal_pitch` joints moves the camera head, and a
+  snapshot without them leaves it where it was. `MYBOT_GUI_3D=0` or a
+  headless/offscreen Qt platform degrades it to a placeholder.
 - **Hardware tree** — variables, driver type and configured metadata, read from
   the selected structure without activating devices.
 - **Permissions and budgets** — allow hardware, auto-approve actions, read
