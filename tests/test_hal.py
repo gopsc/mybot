@@ -418,6 +418,14 @@ DSHOW_DEVICES_NONE = (
 @pytest.fixture
 def av_fake(monkeypatch):
     containers = []
+    # Fake camera time advances only while waiting for a live packet. Using
+    # wall-clock time here could make a queued packet look live if CI preempts us.
+    elapsed_ms = 0
+
+    def monotonic():
+        return elapsed_ms / 1000
+
+    monkeypatch.setattr("pymybot.hal.time", SimpleNamespace(monotonic=monotonic))
     monkeypatch.setattr(HALManager, "CAMERA_WARMUP", 0.0)
 
     class FFmpegError(Exception):
@@ -460,6 +468,7 @@ def av_fake(monkeypatch):
             containers.append(self)
 
         def demux(self, stream):
+            nonlocal elapsed_ms
             assert stream is self.streams.video[0]
             while self.read_ok:
                 self.packets += 1
@@ -467,7 +476,7 @@ def av_fake(monkeypatch):
                     self.backlog -= 1
                     yield Packet(False)
                 else:
-                    time.sleep(.002)  # waiting on the camera: a 1000 fps stream's live frame
+                    elapsed_ms += 2  # simulate waiting for a live frame
                     yield Packet(True)
 
         def close(self):
@@ -498,7 +507,7 @@ def av_fake(monkeypatch):
     logging.set_level = lambda level: setattr(logging, "level", level)
     module = SimpleNamespace(open=open_, FFmpegError=FFmpegError, logging=logging,
                              containers=containers, devices=DSHOW_DEVICES,
-                             open_fail=False, encode_fail=False)
+                             open_fail=False, encode_fail=False, monotonic=monotonic)
     monkeypatch.setitem(sys.modules, "av", module)
     monkeypatch.setitem(sys.modules, "av.logging", logging)
     return module
@@ -533,20 +542,16 @@ def test_camera_lazy_capture_fields_reconfigure_close(manager, av_fake):
 def test_camera_fresh_open_discards_warmup_frames(manager, av_fake, monkeypatch):
     monkeypatch.setattr(HALManager, "CAMERA_WARMUP", 0.05)
     h = manager.call("camera_open", 0, 640, 480)
-    started = time.monotonic()
+    started = av_fake.monotonic()
     assert manager.call("camera_capture", h, {})["result"] == "OK", manager.call("last_error")
-    assert time.monotonic() - started >= 0.05
+    assert av_fake.monotonic() - started >= 0.05
     container = av_fake.containers[0]
     # Without warmup the first live packet after the 3-frame backlog is returned.
     assert container.packets > 10
-    warmed = container.packets
-    # An already open stream has settled: the next capture only drains the backlog and
-    # returns one live frame. The exact count depends on the platform's monotonic clock
-    # resolution (Windows ticks at ~15.6 ms, so a 0.5 ms live wait is invisible), hence
-    # the bound: far more than the 5-frame backlog, far less than a repeated warmup.
+    # An already open stream only drains the backlog and reads one live packet.
     container.packets, container.backlog = 0, 5
     assert manager.call("camera_capture", h, {})["result"] == "OK"
-    assert 6 <= container.packets < warmed // 2
+    assert container.packets == 6
     assert manager.call("close_handle", h) == 0
 
 
@@ -554,9 +559,9 @@ def test_camera_warmup_is_bounded_by_timeout(manager, av_fake, monkeypatch):
     monkeypatch.setattr(HALManager, "CAMERA_WARMUP", 60.0)
     monkeypatch.setattr(HALManager, "CAMERA_TIMEOUT", 0.05)
     h = manager.call("camera_open", 0, 640, 480)
-    started = time.monotonic()
+    started = av_fake.monotonic()
     assert manager.call("camera_capture", h, {})["result"] == "OK", manager.call("last_error")
-    assert time.monotonic() - started < 1.0
+    assert av_fake.monotonic() - started == pytest.approx(0.052, abs=0.002)
     assert manager.call("close_handle", h) == 0
 
 
@@ -596,7 +601,8 @@ def test_camera_capture_failures_release_and_retry(manager, av_fake):
     assert response["result"] == "ERR" and "camera unavailable" in response["message"]
     assert not av_fake.containers
     av_fake.open_fail = False
-    assert manager.call("camera_capture", h, {})["result"] == "OK"
+    response = manager.call("camera_capture", h, {})
+    assert response["result"] == "OK", response
     av_fake.containers[-1].read_ok = False
     assert manager.call("camera_capture", h, {})["result"] == "ERR"
     assert av_fake.containers[-1].closed == 1

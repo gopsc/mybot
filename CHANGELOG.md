@@ -6,8 +6,25 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.1] – 2026-12-13
+
 ### Added
 
+- The simulator's settings and conversation panels can be collapsed independently.
+  The 3D view gains the freed width without losing the conversation or draft.
+
+## [0.9.0] – 2026-12-13
+
+### Added
+
+- Simulation scenes can reference existing robot and static model TOML files
+  with independent positions and headings. A `primary` instance supplies the
+  simulated robot without duplicating its joints or physics in the scene.
+  Static instances retain device declarations but do not register devices,
+  participate in collisions, or appear in first-person captures.
+- DNFS resolves model paths relative to the scene node and downloads and
+  validates dependencies before caching them. The spider-and-planters demo
+  reuses the existing spider and planter specs.
 - Context compression now also trims oversized tool receipts inside a single
   tool loop, preferring to keep the two most recent large text receipts.
   If still over budget, details from recent large receipts and then smaller

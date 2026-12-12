@@ -115,6 +115,55 @@ def test_serve_keeps_execution_rig_separate_from_preview():
     asyncio.run(scenario())
 
 
+def test_multi_model_demo_keeps_static_instances_fixed_when_robot_moves():
+    import asyncio
+    import io
+    import threading
+
+    from pymybot import serve
+
+    async def scenario():
+        cancel = threading.Event()
+        server = serve.Server(io.StringIO(), cancel, enable_agent=False)
+        params = serve.Params({"robot": str(DEMO / "spider_sim.sql"),
+                               "world": str(DEMO.parent / "multi_model_world.toml"),
+                               "modulePaths": [str(path) for path in MODULE_PATHS]})
+        try:
+            assert (await server.m_sim_preview(1, params, cancel))["ok"]
+            preview_scene = server.sim_rig().snapshot()["scene"]
+            assert len(preview_scene["legs"]) == 4
+            assert preview_scene["parts"]["gimbal"]["primitive"] == "gimbal_2dof"
+            preview = preview_scene["instances"]
+            assert [item["id"] for item in preview] == ["planter-a", "planter-b"]
+            assert [item["position"][0] for item in preview] == [0.42, -0.42]
+            server.requests[2] = {"hooks": []}
+            await server.m_session_activate(2, params, cancel)
+            rig = server.sim_rig()
+            first, second = rig.world.instances
+            assert first.source_spec is second.source_spec
+            devices = first.source_spec.devices
+            assert {(device.type, device.address) for device in devices} == {
+                ("bme280", 0x76), ("bh1750", 0x23),
+            }
+            assert "sensor_bh1750" in first.parts and "floor" not in first.parts
+            assert any(row[1] == "sim://spider" for row in rig.devices())
+            assert not any(row[1] == "sim://planter" for row in rig.devices())
+            before = rig.snapshot()
+            with rig.world._lock:
+                rig.world.x += 0.25
+                rig.world.set_joint(0, 60)
+                rig.world.step(0.1)
+            after = rig.snapshot()
+            assert before["pose"]["x"] != after["pose"]["x"]
+            assert before["joints"][0] != after["joints"][0]
+            assert before["scene"]["instances"] == after["scene"]["instances"] == preview
+        finally:
+            server.requests.clear()
+            await server.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_demo_drives_the_joints_without_an_injected_world():
     """Q2: a run without an injected world still moves the spider.
 

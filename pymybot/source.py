@@ -41,7 +41,7 @@ from .qsont_notes import (
     QsontNotesClient,
     QsontNotesError,
 )
-from .world_spec import WorldSpecError, parse_world_spec
+from .world_spec import WorldSpecError, load_world_spec, parse_world_spec
 
 
 class SourceError(Exception):
@@ -309,6 +309,8 @@ class DnfsSource:
             self._ensure_login()
             root_id = self._resolve_root(spec)
             fingerprint = self._fingerprint(root_id)
+            if spec.world:
+                fingerprint = hashlib.sha256(f"{fingerprint}\nworld:{spec.world}".encode()).hexdigest()
             if (not self.refresh and marker.is_file()
                     and marker.read_text(encoding="utf-8") == fingerprint):
                 try:
@@ -320,7 +322,7 @@ class DnfsSource:
             # instant it is renamed into place; a concurrent prepare can then
             # recognise an identical snapshot instead of replacing it again.
             (build / ".fingerprint").write_text(fingerprint, encoding="utf-8")
-            self._install(build, cache, fingerprint)
+            self._install(build, cache, fingerprint, spec=spec)
         except QsontNotesError as exc:
             shutil.rmtree(build, ignore_errors=True)
             if marker.is_file():
@@ -373,7 +375,7 @@ class DnfsSource:
 
     # -- cache helpers ----------------------------------------------------
     @staticmethod
-    def _install(build: Path, cache: Path, fingerprint: str = "") -> None:
+    def _install(build: Path, cache: Path, fingerprint: str = "", *, spec: RobotSpec | None = None) -> None:
         # Windows keeps a deleted name in delete-pending while other processes
         # (AV, indexer, a concurrent prepare) hold handles; replacing onto it
         # then raises WinError 5. A concurrent POSIX prepare can also rename
@@ -384,8 +386,14 @@ class DnfsSource:
             try:
                 if fingerprint and marker.is_file():
                     if marker.read_text(encoding="utf-8") == fingerprint:
-                        shutil.rmtree(build, ignore_errors=True)
-                        return
+                        try:
+                            if spec is not None:
+                                DnfsSource._layout(cache, spec)
+                        except SourceError:
+                            pass  # Replace an incomplete cache, even with the same fingerprint.
+                        else:
+                            shutil.rmtree(build, ignore_errors=True)
+                            return
                 if cache.exists():
                     shutil.rmtree(cache)
                 os.replace(build, cache)
@@ -434,6 +442,10 @@ class DnfsSource:
             world = cache / "world.toml"
             if not world.is_file():
                 raise SourceError(f"cached world spec missing: {world}")
+            try:
+                load_world_spec(world)
+            except WorldSpecError as exc:
+                raise SourceError(f"cached world spec for robot {spec.name!r} is invalid: {exc}") from None
         return Layout(structure=structure,
                       module_paths=(modules,) if modules.is_dir() else (),
                       scripts_dir=cache / "scripts",
@@ -459,10 +471,25 @@ class DnfsSource:
             world_node = self._resolve_path(root_id, spec.world)
             world_data = QsontNotesClient._content_to_bytes(
                 self.client.get_note_content(int(world_node["id"])), "world.toml")
+            parent = PurePosixPath(spec.world).parent
+            models = {}
+
+            def fetch_model(relative):
+                path = (parent / relative).as_posix()
+                node = self._resolve_path(root_id, path)
+                raw = QsontNotesClient._content_to_bytes(
+                    self.client.get_note_content(int(node["id"])), PurePosixPath(relative).name)
+                models[relative] = raw
+                return raw
+
             try:
-                parse_world_spec(world_data)
+                parse_world_spec(world_data, model_resolver=fetch_model)
             except WorldSpecError as exc:
                 raise SourceError(f"world spec for robot {spec.name!r} is invalid: {exc}") from None
+            for relative, raw in models.items():
+                target = build / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(raw)
             (build / "world.toml").write_bytes(world_data)
         # drivers: fetch only what this structure needs (approach A), not the whole group
         self._download_modules(root_id, spec, modules_dir, data.decode("utf-8", "replace"))

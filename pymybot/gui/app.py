@@ -251,6 +251,7 @@ class App(QMainWindow):
 
         body = QSplitter(Qt.Orientation.Horizontal)
         body.setHandleWidth(6)
+        body.setChildrenCollapsible(False)
         layout.addWidget(body, 1)
         side_scroll = QScrollArea()
         side_scroll.setWidgetResizable(True)
@@ -258,13 +259,13 @@ class App(QMainWindow):
         side = QWidget()
         side_scroll.setWidget(side)
         self._build_side(side)
-        body.addWidget(side_scroll)
+        body.addWidget(self._collapsible_column("设置", side_scroll, body))
         self.scene3d = RobotScene3D()
         self.scene3d.setMinimumWidth(260)
         body.addWidget(self.scene3d)
         right = QWidget()
         self._build_chat(right)
-        body.addWidget(right)
+        body.addWidget(self._collapsible_column("对话", right, body))
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
         body.setStretchFactor(2, 1)
@@ -287,6 +288,42 @@ class App(QMainWindow):
             self.statusBar().addWidget(label)
         self.statusBar().addWidget(self.status_notice)
         self.statusBar().addPermanentWidget(self.busy_progress)
+
+    def _collapsible_column(self, title, content, splitter):
+        column = QWidget()
+        layout = QVBoxLayout(column)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        toggle = QToolButton(column)
+        toggle.setText(f"折叠{title}")
+        toggle.setCheckable(True)
+        layout.addWidget(toggle, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(content, 1)
+        expanded_width = 0
+
+        def set_collapsed(collapsed):
+            nonlocal expanded_width
+            sizes = splitter.sizes()
+            index = splitter.indexOf(column)
+            if collapsed:
+                expanded_width = sizes[index]
+            toggle.setText(f"{'展开' if collapsed else '折叠'}{title}")
+            content.setVisible(not collapsed)
+            if collapsed:
+                width = toggle.sizeHint().width()
+                column.setMaximumWidth(width)
+            else:
+                column.setMaximumWidth(16777215)
+                desired = max(column.minimumSizeHint().width(), expanded_width)
+                available = sizes[index] + max(0, sizes[1] - self.scene3d.minimumWidth())
+                width = min(desired, available)
+            # Give the released space to the simulator, not to the other panel.
+            sizes[1] += sizes[index] - width
+            sizes[index] = width
+            splitter.setSizes(sizes)
+
+        toggle.toggled.connect(set_collapsed)
+        return column
 
     def _build_menu(self):
         def action(menu, text, slot, shortcut=None):

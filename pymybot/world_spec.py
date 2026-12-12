@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 SPEC_VERSION = 1
@@ -281,6 +281,15 @@ class ViewSpec:
 
 
 @dataclass(frozen=True)
+class ModelInstance:
+    id: str
+    position: tuple[float, float, float]
+    yaw_deg: float
+    parts: dict
+    source_spec: WorldSpec | None = None  # metadata only; never attached to the parent rig
+
+
+@dataclass(frozen=True)
 class WorldSpec:
     """A parsed world: the body it simulates and the devices it exposes."""
 
@@ -296,13 +305,21 @@ class WorldSpec:
     props: tuple[PropSpec, ...] = ()
     camera: CameraSpec | None = None
     view: ViewSpec = field(default_factory=ViewSpec)
+    instances: tuple[ModelInstance, ...] = ()
 
 
 # ---------------------------------------------------------------- parsing
 
 _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
                    "limits", "state", "physics", "joints", "legs", "devices",
-                   "bindings", "props", "camera", "view")
+                   "bindings", "props", "camera", "view", "instances", "primary")
+_SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances")
+_MAX_INSTANCES = 32
+_MAX_MODEL_PARTS = 64
+_MODEL_PRIMITIVES = ("cube", "cylinder", "sphere")
+_MODEL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}")
+_WINDOWS_DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)),
+                         *(f"lpt{i}" for i in range(10))}
 _LIMIT_KEYS = ("max_objects", "max_joints", "max_props")
 _STATE_KEYS = ("x", "y", "z", "yaw", "roll", "pitch")
 _PHYSICS_KEYS = ("model", "gravity", "friction", "substep_hz", "max_rate",
@@ -643,35 +660,160 @@ def _parse_view(raw, legs, where):
                     camera_pitch=camera_pitch, parts=parts)
 
 
-def parse_world_spec(text):
-    """Parse and validate a world spec from TOML text."""
+def _toml_document(text, where):
     if isinstance(text, bytes):
+        if len(text) > MAX_SPEC_BYTES:
+            raise WorldSpecError(f"{where} is larger than {MAX_SPEC_BYTES} bytes")
         try:
             text = text.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise WorldSpecError(f"world spec is not valid UTF-8: {exc}") from None
-    if text.startswith("﻿"):
-        text = text[1:]
+            raise WorldSpecError(f"{where} is not valid UTF-8: {exc}") from None
     try:
-        document = tomllib.loads(text)
+        return tomllib.loads(text.removeprefix("\ufeff"))
     except tomllib.TOMLDecodeError as exc:
-        raise WorldSpecError(f"world spec is not valid TOML: {exc}") from None
-    return _build_spec(document)
+        raise WorldSpecError(f"{where} is not valid TOML: {exc}") from None
+
+
+def _model_path(value, where):
+    if isinstance(value, str) and len(value) <= 240 and value.endswith(".toml"):
+        segments = value.split("/")
+        if (segments[0].lower() not in {"world.toml", "robots", "modules", "scripts"} and
+                all(_MODEL_PATH_SEGMENT.fullmatch(part) and not part.endswith(".")
+                    and part.split(".", 1)[0].lower() not in _WINDOWS_DEVICE_NAMES
+                    for part in segments)):
+            return value
+    raise WorldSpecError(f"{where} must be a safe relative TOML path")
+
+
+def _parse_model(text, where, *, active=False):
+    document = _toml_document(text, where)
+    source_spec = None
+    if "spec_version" in document:
+        if document.get("instances") or "primary" in document:
+            raise WorldSpecError(f"{where} cannot contain nested instances or a primary reference")
+        try:
+            source_spec = _build_spec(document, None)
+            validate_topology(source_spec)
+        except WorldSpecError as exc:
+            raise WorldSpecError(f"{where}: {exc}") from None
+        if active:
+            # The regular robot renderer handles articulated geometry (e.g. gimbal_2dof).
+            return {}, source_spec
+        parts = {name: part for name, part in source_spec.view.parts.items() if name != "floor"}
+    else:
+        if active:
+            raise WorldSpecError(f"{where}: primary instance requires a complete robot spec")
+        _reject_unknown(document, ("model_version", "parts"), where)
+        version = _integer(document.get("model_version"), f"{where}.model_version")
+        if version != 1:
+            raise WorldSpecError(f"{where}.model_version {version} is not supported")
+        parts = _require_table(document.get("parts"), f"{where}.parts")
+    if not 1 <= len(parts) <= _MAX_MODEL_PARTS:
+        raise WorldSpecError(f"{where}.parts requires 1 to {_MAX_MODEL_PARTS} parts")
+    result = {}
+    for name, raw in parts.items():
+        label = f"{where}.parts.{name}"
+        _name(name, label)
+        part = _require_table(raw, label)
+        _reject_unknown(part, _VIEW_PART_KEYS, label)
+        if source_spec is None:
+            scale = _vector(part.get("scale", [1, 1, 1]), f"{label}.scale", length=3)
+            position = _vector(part.get("position", [0, 0, 0]), f"{label}.position", length=3)
+        else:
+            # _parse_view has already validated and normalised these to tuples.
+            scale = part.get("scale", (1, 1, 1))
+            position = part.get("position", (0, 0, 0))
+        if any(not 0 < axis <= 1000 for axis in scale):
+            raise WorldSpecError(f"{label}.scale axes must be > 0 and <= 1000")
+        result[name] = {
+            "primitive": _enum(part.get("primitive"), _MODEL_PRIMITIVES, f"{label}.primitive"),
+            "position": position,
+            "scale": scale,
+            "color": _enum(part.get("color", "slate"), COLOR_NAMES, f"{label}.color"),
+        }
+    return result, source_spec
+
+
+def _parse_instances(raw, resolver, *, primary=None):
+    where = "world spec.instances"
+    items = _require_list(raw, where)
+    if len(items) > _MAX_INSTANCES:
+        raise WorldSpecError(f"{where} allows at most {_MAX_INSTANCES} instances")
+    placements = []
+    ids = set()
+    for index, raw_instance in enumerate(items):
+        label = f"{where}[{index}]"
+        instance = _require_table(raw_instance, label)
+        _reject_unknown(instance, ("id", "model", "position", "yaw_deg"), label)
+        ident = _name(instance.get("id"), f"{label}.id")
+        if ident in ids:
+            raise WorldSpecError(f"{where} has duplicate id {ident!r}")
+        ids.add(ident)
+        model = _model_path(instance.get("model"), f"{label}.model")
+        position = _vector(instance.get("position"), f"{label}.position", length=3)
+        yaw = _number(instance.get("yaw_deg", 0), f"{label}.yaw_deg", minimum=-360, maximum=360)
+        placements.append((ident, model, position, yaw))
+    if primary is not None and primary not in ids:
+        raise WorldSpecError(f"world spec.primary references unknown instance {primary!r}")
+    if placements and resolver is None:
+        raise WorldSpecError(f"{where} requires a model resolver")
+    models = {}
+    paths = {model for _, model, _, _ in placements}
+    folded_paths = {path.lower() for path in paths}
+    if len(folded_paths) != len(paths):
+        raise WorldSpecError(f"{where} has conflicting model paths differing only in case")
+    for path in folded_paths:
+        segments = path.split("/")
+        if any("/".join(segments[:i]) in folded_paths for i in range(1, len(segments))):
+            raise WorldSpecError(f"{where} has conflicting model paths")
+    result = []
+    raw_models = {}
+    for ident, model, position, yaw in placements:
+        active = ident == primary
+        key = (model, active)
+        if key not in models:
+            if model not in raw_models:
+                raw_models[model] = resolver(model)
+            models[key] = _parse_model(raw_models[model], f"model {model!r}", active=active)
+        parts, source_spec = models[key]
+        result.append(ModelInstance(ident, position, yaw, parts, source_spec))
+    return tuple(result)
+
+
+def parse_world_spec(text, *, model_resolver=None):
+    """Parse a world using an optional loader for its relative model files."""
+    return _build_spec(_toml_document(text, "world spec"), model_resolver)
+
+
+def _read_spec_bytes(target, kind):
+    try:
+        with target.open("rb") as stream:
+            raw = stream.read(MAX_SPEC_BYTES + 1)
+    except OSError as exc:
+        raise WorldSpecError(f"cannot read {kind} {target}: {exc}") from None
+    if len(raw) > MAX_SPEC_BYTES:
+        raise WorldSpecError(f"{kind} {target} is larger than {MAX_SPEC_BYTES} bytes")
+    return raw
 
 
 def load_world_spec(path):
-    """Load and validate a world spec from a file."""
+    """Load a world and its models, confining references to the world's directory."""
     target = Path(path).expanduser()
-    try:
-        raw = target.read_bytes()
-    except OSError as exc:
-        raise WorldSpecError(f"cannot read world spec {target}: {exc}") from None
-    if len(raw) > MAX_SPEC_BYTES:
-        raise WorldSpecError(f"world spec {target} is larger than {MAX_SPEC_BYTES} bytes")
-    return parse_world_spec(raw)
+
+    def read_model(relative):
+        try:
+            root = target.parent.resolve()
+            model = (root / relative).resolve()
+        except (OSError, RuntimeError) as exc:
+            raise WorldSpecError(f"cannot resolve model {relative!r}: {exc}") from None
+        if not model.is_relative_to(root) or not model.is_file():
+            raise WorldSpecError(f"model {relative!r} is missing or outside the world directory")
+        return _read_spec_bytes(model, "model spec")
+
+    return parse_world_spec(_read_spec_bytes(target, "world spec"), model_resolver=read_model)
 
 
-def _build_spec(document):
+def _build_spec(document, model_resolver):
     _reject_unknown(document, _TOP_LEVEL_KEYS, "world spec")
     if "spec_version" not in document:
         raise WorldSpecError("world spec requires 'spec_version'")
@@ -685,6 +827,17 @@ def _build_spec(document):
     description = document.get("description", "")
     if not isinstance(description, str) or len(description) > 256:
         raise WorldSpecError("world spec.description must be text of at most 256 characters")
+    if "primary" in document:
+        _reject_unknown(document, _SCENE_KEYS, "scene with primary")
+        primary = _name(document["primary"], "world spec.primary")
+        instances = _parse_instances(document.get("instances", []), model_resolver, primary=primary)
+        active = next(instance for instance in instances if instance.id == primary)
+        robot = active.source_spec
+        x, y, z = active.position
+        # The 3D view displays physics yaw with the opposite sign.
+        state = {**robot.state, "x": x, "y": y, "z": z, "yaw": -math.radians(active.yaw_deg)}
+        return replace(robot, name=name, description=description, state=state,
+                       instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
 
     limits = {}
@@ -723,11 +876,12 @@ def _build_spec(document):
     props = _parse_props(document.get("props", []), limits, "world spec.props")
     camera = _parse_camera(document.get("camera"), joints, "world spec.camera")
     view = _parse_view(document.get("view"), legs, "world spec.view")
+    instances = _parse_instances(document.get("instances", []), model_resolver)
 
     shape = BodyShape(joints=joints, legs=legs, physics=physics)
     return WorldSpec(name=name, seed=seed, description=description, dt=dt, limits=limits,
                       state=state, shape=shape, devices=devices, bindings=bindings,
-                      props=props, camera=camera, view=view)
+                      props=props, camera=camera, view=view, instances=instances)
 
 
 # ------------------------------------------------------- structure topology
@@ -955,10 +1109,7 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False)
         legs = tuple(leg for leg in shape.legs
                      if all(joint_id in known for joint_id in leg.joints))
         shape = BodyShape(joints=tuple(joints), legs=legs, physics=shape.physics)
-    merged = WorldSpec(name=spec.name, seed=spec.seed, description=spec.description,
-                       dt=spec.dt, limits=spec.limits, state=spec.state, shape=shape,
-                       devices=tuple(devices), bindings=tuple(bindings), props=spec.props,
-                       camera=spec.camera, view=spec.view)
+    merged = replace(spec, shape=shape, devices=tuple(devices), bindings=tuple(bindings))
     validate_topology(merged)
     return merged
 

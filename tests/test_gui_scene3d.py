@@ -24,6 +24,85 @@ def test_scene3d_falls_back_offscreen(monkeypatch):
     widget.close()
 
 
+def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from pymybot.gui.scene3d import _QML, _scene_instances
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    parts = {"pot": {"primitive": "cube", "position": [0.1, 0, 0]}}
+    instances = _scene_instances([
+        {"id": "a", "position": [0.5, 0, 0], "yawDeg": 0, "parts": parts},
+        {"id": "b", "position": [-0.5, 0, 0], "yawDeg": 90, "parts": parts},
+    ])
+    assert root.setProperty("sceneInstances", instances)
+    app.processEvents()
+    from PySide6.QtCore import QObject
+
+    a = root.findChild(QObject, "a")
+    b = root.findChild(QObject, "b")
+    assert a is not None and b is not None
+    a_part = a.findChild(QObject, "pot").property("scenePosition")
+    b_part = b.findChild(QObject, "pot").property("scenePosition")
+    assert (a_part.x(), a_part.z()) == pytest.approx((600, 0), abs=0.01)
+    assert (b_part.x(), b_part.z()) == pytest.approx((-500, -100), abs=0.01)
+    assert root.setProperty("sceneInstances", [])
+    app.processEvents()
+    root.deleteLater()
+
+
+def test_simulator_side_columns_collapse_independently(monkeypatch, tmp_path):
+    from pymybot.gui.app import App, QToolButton
+    from pymybot.gui.config import GuiConfig
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("MYBOT_HOME", str(tmp_path))
+    qapp = _app()
+    monkeypatch.setattr(App, "_refresh_hardware", lambda self: None)
+    app = App(GuiConfig(workspace=str(tmp_path)), tmp_path / "config.toml")
+    app._start_timer.stop()
+    try:
+        app.show()
+        qapp.processEvents()
+        splitter = app.scene3d.parentWidget()
+        settings = splitter.widget(0).findChild(QToolButton)
+        dialogue = splitter.widget(2).findChild(QToolButton)
+        initial_width = app.scene3d.width()
+        app.task_box.setPlainText("保留草稿")
+        settings.click()
+        qapp.processEvents()
+        assert settings.text() == "展开设置"
+        assert not app.hardware_tree.isVisible() and app.task_box.isVisible()
+        assert settings.isVisible() and app.scene3d.width() > initial_width
+        wider = app.scene3d.width()
+
+        dialogue.click()
+        qapp.processEvents()
+        assert dialogue.text() == "展开对话"
+        assert not app.hardware_tree.isVisible() and not app.task_box.isVisible()
+        assert dialogue.isVisible() and app.scene3d.width() > wider
+
+        settings.click()
+        qapp.processEvents()
+        assert settings.text() == "折叠设置"
+        assert app.hardware_tree.isVisible() and not app.task_box.isVisible()
+        dialogue.click()
+        qapp.processEvents()
+        assert dialogue.text() == "折叠对话"
+        assert app.task_box.isVisible() and app.task_box.toPlainText() == "保留草稿"
+        assert app.scene3d.isVisible()
+    finally:
+        app.shutdown()
+        app.close()
+        app.wait_for_shutdown()
+
+
 def test_scene3d_can_be_disabled_by_env(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "windows")
     monkeypatch.setenv("MYBOT_GUI_3D", "0")

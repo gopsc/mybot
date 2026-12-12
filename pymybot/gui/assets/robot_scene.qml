@@ -14,6 +14,7 @@ View3D {
     property var sceneLegs: []
     property var sceneProps: []
     property var sceneParts: []
+    property var sceneInstances: []
     // The grid the floor is drawn with, in scene millimetres. A world that
     // describes a 14 cm planter needs a finer grid than one describing a
     // two-metre quadruped, so the spacing comes from the world.
@@ -529,19 +530,36 @@ View3D {
     // pillar, whatever a spec describes. The quadruped draws itself from the
     // leg delegates, so a world with no legs -- a planter -- appears through
     // this repeater alone.
+    component ScenePart: Model {
+        required property var modelData
+        objectName: modelData.id
+        source: view.propSource(modelData.primitive)
+        position: view.propPosition(modelData.px, modelData.py, modelData.pz)
+        scale: view.propScale(modelData.sx, modelData.sy, modelData.sz)
+        materials: PrincipledMaterial {
+            baseColor: view.propColor(modelData.color)
+            metalness: 0.1
+            roughness: 0.85
+        }
+    }
+
     Repeater3D {
         model: view.sceneParts
-        delegate: Model {
-            property var part: modelData
-            source: view.propSource(part ? part.primitive : undefined)
-            position: view.propPosition(part ? part.px : 0, part ? part.py : 0,
-                                        part ? part.pz : 0)
-            scale: view.propScale(part ? part.sx : 1, part ? part.sy : 1,
-                                  part ? part.sz : 1)
-            materials: PrincipledMaterial {
-                baseColor: view.propColor(part ? part.color : undefined)
-                metalness: 0.1
-                roughness: 0.85
+        delegate: ScenePart {}
+    }
+
+    // Instance roots live in world space, outside the moving robot node.
+    Repeater3D {
+        model: view.sceneInstances
+        delegate: Node {
+            id: instanceRoot
+            required property var modelData
+            objectName: modelData.id
+            position: view.propPosition(modelData.px, modelData.py, modelData.pz)
+            eulerRotation.y: modelData.yaw
+            Repeater3D {
+                model: instanceRoot.modelData.parts
+                delegate: ScenePart {}
             }
         }
     }

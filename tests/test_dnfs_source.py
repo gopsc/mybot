@@ -365,6 +365,50 @@ def test_dnfs_world_spec_reaches_the_cache(dnfs_server, tmp_path):
     assert [joint.id for joint in spec.shape.joints] == ["s1"]
 
 
+def test_dnfs_downloads_relative_models_once_and_repairs_incomplete_cache(dnfs_server, tmp_path):
+    from pymybot.world_spec import load_world_spec
+
+    source, api = make_source(dnfs_server, tmp_path, world="A2/multi.toml")
+    parent = next(node["id"] for node in api.nodes.values() if node["title"] == "A2")
+    models = api._add(parent, "models", "")
+    demos = Path(__file__).resolve().parents[1] / "demos"
+    planter = demos / "sim_planter" / "planter.toml"
+    spider = demos / "sim_spider" / "spider_world.toml"
+    api._add(models, "planter.toml", planter.read_text(encoding="utf-8"))
+    api._add(models, "spider.toml", spider.read_text(encoding="utf-8"))
+    entry = ('spec_version = 1\nname = "test-scene"\nprimary = "spider"\n'
+             '[[instances]]\nid = "spider"\nmodel = "models/spider.toml"\n'
+             'position = [0, 0.12, 0]\n') + ''.join(
+        f'\n[[instances]]\nid = "plant-{x}"\nmodel = "models/planter.toml"\nposition = [{x}, 0, 0]\n'
+        for x in (1, 2)
+    )
+    api._add(parent, "multi.toml", entry)
+    fetched = []
+    original = source.client.get_note_content
+
+    def record(node_id):
+        fetched.append(api.nodes[node_id]["title"])
+        return original(node_id)
+
+    source.client.get_note_content = record
+    layout = source.prepare("demo")
+    spec = load_world_spec(layout.world)
+    assert len(spec.shape.joints) == 14
+    assert len(spec.shape.legs) == 4
+    assert fetched.count("spider.toml") == 1
+    instances = spec.instances
+    assert len(instances) == 2
+    assert {device.type for device in instances[0].source_spec.devices} == {"bme280", "bh1750"}
+    assert fetched.count("planter.toml") == 1
+    source.prepare("demo")
+    assert fetched.count("planter.toml") == 1
+    model = layout.world.parent / "models" / "planter.toml"
+    model.unlink()
+    source.prepare("demo")
+    assert model.is_file()
+    assert fetched.count("planter.toml") == 2
+
+
 def test_a_broken_world_spec_never_reaches_the_cache(dnfs_server, tmp_path):
     """A world that does not parse is refused before it is installed."""
     from pymybot.source import SourceError
