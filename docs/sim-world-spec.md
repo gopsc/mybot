@@ -114,9 +114,9 @@
 
 在蜘蛛模型 `[physics.claw]` 中提供 `length`、`radius`、`outset`（指长、胶囊半径、掌部外伸长度，米），`mass`（单指质量，掌部同值，kg），`friction`（滑动摩擦系数），`max_torque`（N·m）和 `kp`、`kv`（弧度制位置伺服增益）。示例采用足端径向外伸、水平对夹的假设，未按实物标定。省略整个表时保持原视觉爪夹。
 
-每腿第三个关节的原舵机经校准后控制总开角；两个反向铰链用等角约束同步，固定腱长为两指角度之和。0° 合拢，25° 是示例初态而非零点。`claws[腿ID]` 输出实际 `opening_deg`、指尖球面间距 `gap_m`、执行器力矩 `torque_nm` 及 `left_contact` / `right_contact`。接触包括地面，不能据此断定已抓牢同一物体。
+每腿第三个关节的原舵机经校准后控制总开角；两个反向铰链用等角约束同步，固定腱长为两指角度之和。0° 合拢，25° 是示例初态而非零点。`claws[腿ID]` 输出实际 `opening_deg`、指尖球面间距 `gap_m`、执行器力矩 `torque_nm` 及 `left_contact` / `right_contact`。接触标志包括地面；`shared_instances` 是两指同时接触的实例 ID 有序列表，不含地面。双指接触同一个物体也不等于提起，仍需检查物体离地高度与其他接触。
 
-用 `--world demos/claw_world.toml` 和 `demos/sim_spider/spider_sim.sql` 验证：初始右后爪中放置独立的 `claw_block.toml` 动态测试块；令 s11 从 25° 闭到 0°，再开到 60°。此例测试受阻和释放，不保证提起或搬运。
+用 `python -m pytest -q tests/test_sim_mujoco.py -k transports` 复现 `demos/claw_world.toml` 和 `demos/sim_spider/spider_sim.sql` 的抓取循环。6 g 物块初始在右后爪内；按 10 ms 步进，依次设定 s11 25°（0.3 s）、s11 0°（0.2 s）、s2 35°（0.8 s，含保持）、s1 75°（0.4 s）、s11 60°（0.6 s）。动作只写舵机目标，不绑定物体。保持与移位期间逐帧检查旋转后方块最低点、两指接触和无其他支撑，释放后检查仅地面接触。此例不包含自主寻物或对准；修改物块几何、质量或接触参数后须重新验证。
 
 ### 4.3 `[[joints]]`
 

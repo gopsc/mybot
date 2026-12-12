@@ -104,6 +104,54 @@ def test_physical_claw_contact_and_release():
     assert released["gap_m"] == pytest.approx(0.026, abs=0.001)
 
 
+def test_claw_lifts_transports_and_releases_free_block():
+    """Drive only servo targets; measure the rotated box, not its spawn origin."""
+    pytest.importorskip("mujoco")
+    spec = load_world_spec(DEMO.parent / "claw_world.toml")
+    w = build_rig_from_spec(spec, structure=(DEMO / "spider_sim.sql").read_text(encoding="utf8")).world
+    engine = w._engine
+    model, data = engine.model, engine.data
+    block = model.body_geomadr[engine.instances["block"]]
+    finger_pair = {model.geom(name).id for name in ("left0", "right0")}
+
+    def measure():
+        center = data.geom_xpos[block].copy()
+        lowest = center[1] - abs(data.geom_xmat[block, 3:6]) @ model.geom_size[block]
+        others = set()
+        for contact in data.contact:
+            if contact.efc_address >= 0 and block in contact.geom:
+                a, b = contact.geom
+                others.add(int(b if a == block else a))
+        return center, lowest, others
+
+    def command(name, degrees, ticks):
+        w.set_joint(w.shape.joint_index(name), degrees)
+        for _ in range(ticks):
+            w.step(0.01)
+
+    command("s11", 25, 30)
+    start, _, support = measure()
+    assert support == {0}  # only ground
+    assert w.snapshot()["claws"]["rb"]["shared_instances"] == []
+    command("s11", 0, 20)
+    assert w.snapshot()["claws"]["rb"]["shared_instances"] == ["block"]
+    command("s2", 35, 30)
+    raised, _, _ = measure()
+    for tick in range(90):
+        if tick == 50:
+            w.set_joint(w.shape.joint_index("s1"), 75)
+        w.step(0.01)
+        center, clearance, support = measure()
+        assert clearance > 0.005 and support == finger_pair
+        assert w.snapshot()["claws"]["rb"]["shared_instances"] == ["block"]
+    assert center[2] - raised[2] > 0.01
+    command("s11", 60, 60)
+    landed, clearance, support = measure()
+    assert support == {0} and abs(clearance) < 0.002
+    assert landed[0] - start[0] > 0.02
+    assert w.snapshot()["claws"]["rb"]["shared_instances"] == []
+
+
 def test_claw_is_model_only_and_optional():
     from dataclasses import replace
 

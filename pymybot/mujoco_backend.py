@@ -154,6 +154,7 @@ class MujocoBackend:
         except ValueError as exc:
             raise WorldSpecError(f"mujoco model: {exc}") from exc
         self.instances = {key: self.model.body(name).id for key, name in instances.items()}
+        self.instance_names = {body: name for name, body in self.instances.items()}
         self.primary_geoms = {i for i, body in enumerate(self.model.geom_bodyid)
                               if body and body not in self.instances.values()}
         roles = ("hip", "thigh")
@@ -213,7 +214,16 @@ class MujocoBackend:
     def claw_state(self):
         """Report measured aperture and contact, not a claim of a successful grasp."""
         d = self.data
-        touching = {int(g) for c in d.contact if c.efc_address >= 0 for g in c.geom}
+        touching = {}
+        for contact in d.contact:
+            if contact.efc_address < 0:
+                continue
+            a, b = contact.geom
+            for geom, peer in ((a, b), (b, a)):
+                names = touching.setdefault(geom, set())
+                name = self.instance_names.get(self.model.geom_bodyid[peer])
+                if name is not None:
+                    names.add(name)
         result = {}
         for leg, (k, i) in self.claws.items():
             left, right = (self.model.geom(f"{side}{i}").id for side in ("left", "right"))
@@ -222,7 +232,8 @@ class MujocoBackend:
             result[leg] = {"opening_deg": math.degrees(d.actuator_length[k]),
                            "gap_m": max(0.0, float(math.dist(*tips) - 2 * radius)),
                            "torque_nm": float(d.actuator_force[k]),
-                           "left_contact": left in touching, "right_contact": right in touching}
+                           "left_contact": left in touching, "right_contact": right in touching,
+                           "shared_instances": sorted(touching.get(left, set()) & touching.get(right, set()))}
         return result
 
     def instance_poses(self):
