@@ -6,6 +6,18 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.1] – 2026-12-13
+
+### Changed
+
+- Use white floor tiles with dark seams in the simulator and its camera views.
+
+### Fixed
+
+- Show the first simulator frame without requiring a model switch, including on
+  Windows when the selected world uses MuJoCo.
+- Refresh the simulator when passive objects move even if the robot stays still.
+
 ## [0.10.0] – 2026-12-13
 
 ### Added
