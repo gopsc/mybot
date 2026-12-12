@@ -235,12 +235,28 @@ require_driver("uart", {
 '''
 
 
+def legacy_module_root(tmp_path):
+    """Legacy ``modules/`` root when a checkout still ships it, else an empty placeholder.
+
+    The top-level assets were migrated to dnfs. Synthetic tests carry their own
+    drivers in a tmp root, so an empty placeholder keeps ``module_roots`` valid
+    without depending on the removed directory. Tests that need a real module
+    from the old root stay listed in ``known_missing_assets.txt``.
+    """
+    root = ROOT / "modules"
+    if root.is_dir():
+        return root
+    placeholder = tmp_path / "legacy_modules"
+    placeholder.mkdir(exist_ok=True)
+    return placeholder
+
+
 @pytest.fixture
 def synthetic_modules(tmp_path):
     for name, source in (("SyntheticI2C", I2C_DRIVER), ("SyntheticSPI", SPI_DRIVER),
                          ("SyntheticUART", UART_DRIVER)):
         (tmp_path / (name + ".lua")).write_text(PRELUDE + source, encoding="utf-8")
-    return [tmp_path, ROOT / "modules"]
+    return [tmp_path, legacy_module_root(tmp_path)]
 
 
 @pytest.fixture

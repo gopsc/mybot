@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from conftest import legacy_module_root
 from pymybot.errors import BudgetExceeded, ControllerError, DriverError, ScriptError
 from pymybot.robot import Robot
 
@@ -28,7 +29,7 @@ end
 function read(d) return {result="OK", count=count} end
 function destroy(d) return {result="OK"} end
 ''')
-    return [tmp_path, ASSETS / "modules"]
+    return [tmp_path, legacy_module_root(tmp_path)]
 
 
 def probe_sql(extra=""):

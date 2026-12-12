@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from conftest import usable_symlink
+from conftest import legacy_module_root, usable_symlink
 from pymybot.errors import BudgetExceeded, DriverError, ScriptError
 from pymybot.hal import HALManager
 from pymybot.native import PythonState
@@ -50,7 +50,7 @@ class Driver:
 
 def make_robot(tmp_path, source=PROBE, sql=SQL, **kwargs):
     (tmp_path / "Probe.py").write_text(source, encoding="utf-8")
-    return Robot(sql, module_paths=[tmp_path, MODULES], **kwargs)
+    return Robot(sql, module_paths=[tmp_path, legacy_module_root(tmp_path)], **kwargs)
 
 
 def test_sql_python_instances_snapshots_and_module_cleanup(tmp_path):
@@ -106,7 +106,7 @@ def test_native_symlinks_rejected(tmp_path):
     target.write_text(PROBE)
     if not usable_symlink(tmp_path / "Probe.py", target):
         pytest.skip("Platform cannot create usable symbolic links")
-    robot = Robot(SQL, module_paths=[tmp_path, MODULES])
+    robot = Robot(SQL, module_paths=[tmp_path, legacy_module_root(tmp_path)])
     with pytest.raises(ScriptError, match="Symlink"):
         robot._validate(robot.tables)
 
