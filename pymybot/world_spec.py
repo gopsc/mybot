@@ -336,6 +336,13 @@ _MAX_INSTANCES = 32
 _MAX_MODEL_PARTS = 64
 _MODEL_PRIMITIVES = ("cube", "cylinder", "sphere")
 _MODEL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}")
+# A model reference may not point into the controller's own asset trees:
+# ``world.toml`` would make a world reference itself, and ``robots``,
+# ``modules`` and ``scripts`` hold structures, drivers and action scripts
+# rather than models. Scene models live beside the world or in a directory of
+# their own, so a reference into those trees is a mistake worth rejecting
+# before anything is read.
+_RESERVED_MODEL_HEADS = frozenset({"world.toml", "robots", "modules", "scripts"})
 _WINDOWS_DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)),
                          *(f"lpt{i}" for i in range(10))}
 _LIMIT_KEYS = ("max_objects", "max_joints", "max_props")
@@ -780,7 +787,7 @@ def _toml_document(text, where):
 def _model_path(value, where, suffix=".toml"):
     if isinstance(value, str) and len(value) <= 240 and value.endswith(suffix):
         segments = value.split("/")
-        if (segments[0].lower() not in {"world.toml", "robots", "modules", "scripts"} and
+        if (segments[0].lower() not in _RESERVED_MODEL_HEADS and
                 all(_MODEL_PATH_SEGMENT.fullmatch(part) and not part.endswith(".")
                     and part.split(".", 1)[0].lower() not in _WINDOWS_DEVICE_NAMES
                     for part in segments)):
