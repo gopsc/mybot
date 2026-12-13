@@ -535,7 +535,7 @@ class DnfsSource:
         """Set of module titles the structure needs, or None to fall back to all."""
         try:
             from .sql import load_structure
-            tables = load_structure(structure_text)
+            tables = load_structure(structure_text, topology_only=True)
         except Exception:
             return None
         needed: set[str] = set()

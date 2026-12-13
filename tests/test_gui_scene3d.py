@@ -74,7 +74,7 @@ def test_simulator_side_columns_collapse_independently(monkeypatch, tmp_path):
     try:
         app.show()
         qapp.processEvents()
-        splitter = app.scene3d.parentWidget()
+        splitter = app.center_tabs.parentWidget()
         settings = splitter.widget(0).findChild(QToolButton)
         dialogue = splitter.widget(2).findChild(QToolButton)
         initial_width = app.scene3d.width()

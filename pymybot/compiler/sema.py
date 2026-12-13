@@ -374,14 +374,17 @@ class _Checker:
         return executable
 
 
-def check_matrices(matrices: list[Matrix], tables=None, bindings=None, *, compat=False) -> None:
+def check_matrices(matrices: list[Matrix], tables=None, bindings=None, *, compat=False, library=False) -> None:
     """Validate expanded matrices and optional SQL tables without activating devices.
 
     Pass compat=True to check expressions with the execution parser's legacy unary
     parity rules. Unresolved receipt types require the corresponding runtime guards.
     """
+    if not library and getattr(tables, "reflexes", None):
+        from ..include import with_public_reflexes
+        matrices = with_public_reflexes(matrices, tables.reflexes)
     checker = _Checker(matrices, tables, compat)
-    if not checker.sequence(matrices, checker.base, bindings=bindings):
+    if not checker.sequence(matrices, checker.base, bindings=bindings) and not library:
         raise ScriptError("No @Action matrix or executable control block found in the script")
 
 

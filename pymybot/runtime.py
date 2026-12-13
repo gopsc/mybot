@@ -158,7 +158,7 @@ class DriverRuntime:
                 virtual_bus = bool(values and (values[-1] is True or nonphysical))
                 physical = operation in {"i2c_open", "spi_open"} and not virtual_bus
                 physical |= operation == "uart_open" and (not values or values[0] != "loop://" and not virtual_bus)
-                if operation == "camera_capture":
+                if operation in {"camera_capture", "camera_frame"}:
                     options = values[1] if len(values) > 1 and isinstance(values[1], dict) else {}
                     physical |= (not bool(options.get("src"))
                                  and not self.hal.sim_handle(values[0] if values else None))
@@ -191,13 +191,17 @@ class DriverRuntime:
             if loopback_addresses is not None:
                 result = self.hal.call(operation, *values, cancel_check=self._check, owner=self._owner,
                                        loopback_addresses=loopback_addresses)
+            elif operation in {"udp_open", "udp_sendto", "udp_recvfrom"}:
+                result = self.hal.call(operation, *values, cancel_check=self._check, owner=self._owner,
+                                       udp_loopback_only=not self.allow_hardware)
             else:
                 result = self.hal.call(operation, *values, cancel_check=self._check, owner=self._owner)
             self._check()
             return result
         except BaseException:
-            handle = result if operation == "tcp_open" else values[0] if values else None
-            if (operation == "tcp_open" and type(handle) is int and handle >= 0
+            opened = operation in {"tcp_open", "udp_open"}
+            handle = result if opened else values[0] if values else None
+            if (opened and type(handle) is int and handle >= 0
                     or operation in {"tcp_read", "tcp_write"} and values):
                 # Bypass the cancelled runtime check: consumed stream bytes cannot be replayed.
                 self.hal.call("close_handle", handle)

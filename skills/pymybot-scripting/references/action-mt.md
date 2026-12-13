@@ -310,7 +310,7 @@ output relay0;
 
 `@Reflex(name)` 是**独立的顶层命名块**，名称须符合 `[A-Za-z_][A-Za-z_0-9-]*`，没有 `name` 列。
 同一脚本可声明多个不同名字，重复名字报错；定义可在调用之后，但不能嵌在 Action、控制块或另一个 Reflex 内。
-声明本身不执行，只有 `reflexName.varName` 动作表头会调用它。块体直接采用与 Action 相同的矩阵，
+声明本身不执行；在 MT 中用 `reflexName.varName` 动作表头调用。由结构 SQL 的 `INCLUDE` 导入后，还能作为普通 `Daemon` 的无参 `target`。块体直接采用与 Action 相同的矩阵，
 也可按顺序混排嵌套 `@Action` / `@if` / `@while`；Action 本身同样支持这些嵌套。
 
 形参**按调用处表头写的名字**绑定，大小写敏感：体内 `$(ST)` 只匹配调用处写的 `反射名.ST`，

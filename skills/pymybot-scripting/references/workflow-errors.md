@@ -112,7 +112,7 @@ HTTP/TCP 的回环主机（`127.0.0.1` / `localhost` / `[::1]`）默认可用，
 | MT 块嵌套 / Include 条数与深度 | 各 32 |
 | 表达式运算符 / 括号嵌套 | 512 / 128 |
 | Merge 输出 | 20000 行、200000 格 |
-| Daemon interval | 1..3600000 ms（缺省 5） |
+| Daemon interval | 1..3600000 ms（`target` 模式必填；旧 `chunk` 模式缺省 5） |
 | Daemon fields | 缺省 ≤64 个；`maxvals` 列可配置至 1024 |
 
 ## 附录 B. 示例索引

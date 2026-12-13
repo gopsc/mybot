@@ -6,6 +6,24 @@ chunk）与 `modules/lib/sensor_aggregate.lua`（聚合）。
 
 ## 1. Daemon 表（结构 SQL）
 
+### 按名称调度普通驱动或公共 Reflex
+
+```sql
+INCLUDE '_behavior.mt';
+CREATE TABLE Counter (name String);
+INSERT INTO Counter (name) VALUES ('counter');
+CREATE TABLE Daemon (name String, target String, interval Number);
+INSERT INTO Daemon (name, target, interval) VALUES ('heartbeat', 'Tick', 100);
+```
+
+- `target` 是已声明的普通 Python / Lua 驱动变量名，或结构 `INCLUDE` 导入的 `@Reflex` 名。不是 `$` 引用、模块名或文件名。不得指向标量或另一 Daemon。普通变量优先，避免与公共 Reflex 同名。
+- 目标无参调用：驱动走正常 `call`（仍有元数据、trigger、controller），Reflex 用块内默认值，条件用 `@if`。各轮不共享局部变量，后台 `?` 不输出到协议流。
+- `interval` 为必填整数毫秒，1..3600000。激活成功后开始，单次执行完成后再等相应间隔，不重入，不积压。每轮有 30 秒协作预算。`NOT_READY` 跳过本轮；其他执行失败停止并保留错误，停用机器人会终止任务。
+- `read()`、`sample` 读取快照，不会主动重跑。`count` 是成功发布次数，`last` 是最后一条驱动回执（尚无样本时为 null，空 Reflex 返回 `{"result":"OK"}`）；连续数值字段 `v0` 起最多 64 项映射到原数值槽。Agent/MCP 的 `read_variables` 不转发 `last`。
+- 实例见 `demos/daemon_reflex/`。原有非空 `chunk` 优先，`target` 即使出现也仍是该 Lua chunk 的自定义参数。旧表无需改写。注意 `-` 可能继承上一行，混合声明时不要用它清空 `chunk`；使用显式空字符串。
+
+### 原有 Lua chunk 方式
+
 ```sql
 CREATE TABLE Daemon (
     name     String,

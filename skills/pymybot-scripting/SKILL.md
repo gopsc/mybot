@@ -30,7 +30,7 @@ references 内的相对路径均以仓库根 `mybot/` 为基准。
 
 ## 硬纪律（高频翻车点）
 
-1. SQL 每条语句必须 `;` 结尾；结构文件只允许 CREATE/INSERT。
+1. SQL 每条语句必须 `;` 结尾；结构文件支持 CREATE、INSERT 和 `INCLUDE 'behavior.mt';`（仅导入具名 Reflex，不执行顶层动作）。
 2. MT 数据格裸文本直接报错——文本必须写 `$("...")`（例外：`?` 是回显格，不发参数、
    调用该设备并立即 print 结果 JSON）；单元格以空白分隔、`;` 结行，
    行格数须等于表头列数。
@@ -49,8 +49,8 @@ references 内的相对路径均以仓库根 `mybot/` 为基准。
    均可混排矩阵与嵌套 Action/if/while。Include 只在最外层，body 内 Merge 只合并其后的纯矩阵，不能横向合并嵌套块。
    只供引用的片段脚本用 `_` 开头的文件名——agent 的脚本清单会隐藏它们，仍可正常 `@Include`。
 10. 默认拒绝物理设备、非回环网络与宿主命令执行（`--allow-hardware` 才放开）；virt 总线、`loop://` 与回环 HTTP（127.0.0.1/localhost/[::1]）不需要该开关。
-11. 使用顶层 `@Reflex(name)` 命名块，无 `name` 列，可声明多个但不得重名或嵌套声明；仅由 `reflexName.varName`
-    表头调用。MT `@Trigger` 和旧无名 `@Reflex` 在解析时拒绝；SQL trigger 完全保留。
+11. 使用顶层 `@Reflex(name)` 命名块，无 `name` 列，可声明多个但不得重名或嵌套声明；在 MT 用 `reflexName.varName`
+    表头调用。结构导入的公共 Reflex 也可由 `Daemon(name, target, interval)` 无参调度。MT `@Trigger` 和旧无名 `@Reflex` 在解析时拒绝；SQL trigger 完全保留。
 12. Alias/Vars/Struct 可声明在顶层与任意 Action/控制块/Reflex body 内（块级作用域，退出即恢复，内层可遮蔽外层）；Reflex 根声明充当局部默认值，实参按数值/文本类型覆盖。
     默认值、参数及所有内部捕获（含全局 Struct 写入）逐次调用隔离，退出即恢复；用外层 `f.capture` 显式取得最后一次内部器件结果。
     参数保护、precision、递归预算等完整规则见 `references/action-mt.md` 第 7 节，勿沿用旧捕获传播语义。

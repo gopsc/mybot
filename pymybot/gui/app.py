@@ -39,6 +39,7 @@ from ..sim import spider_joint_args
 from .protocol import CANCELLED, CliCall, RpcError, ServeClient, cli_args, resolve_python
 from .splash import SplashScreen
 from .theme import PALETTE, apply_theme as _apply_theme
+from .udp_preview import UdpPreview
 
 TITLE = "mybot · 智能体"
 MAX_DIALOG_ARGS = 4000
@@ -261,9 +262,15 @@ class App(QMainWindow):
         side_scroll.setWidget(side)
         self._build_side(side)
         body.addWidget(self._collapsible_column("设置", side_scroll, body))
+        self.center_tabs = QTabWidget()
+        self.center_tabs.setObjectName("centerTabs")
+        self.center_tabs.setMinimumWidth(260)
         self.scene3d = RobotScene3D()
-        self.scene3d.setMinimumWidth(260)
-        body.addWidget(self.scene3d)
+        self.udp_preview = UdpPreview()
+        self.center_tabs.addTab(self.scene3d, "3D 场景")
+        self.center_tabs.addTab(self.udp_preview, "图传")
+        self.udp_preview.state_changed.connect(self._udp_preview_state_changed)
+        body.addWidget(self.center_tabs)
         right = QWidget()
         self._build_chat(right)
         body.addWidget(self._collapsible_column("对话", right, body))
@@ -289,6 +296,12 @@ class App(QMainWindow):
             self.statusBar().addWidget(label)
         self.statusBar().addWidget(self.status_notice)
         self.statusBar().addPermanentWidget(self.busy_progress)
+
+    def _udp_preview_state_changed(self, state):
+        index = self.center_tabs.indexOf(self.udp_preview)
+        suffix = {"live": " · 实时", "waiting": " · 等待", "stale": " · 断流",
+                  "starting": " · 启动中", "stopping": " · 停止中", "error": " · 异常"}
+        self.center_tabs.setTabText(index, "图传" + suffix.get(state, ""))
 
     def _collapsible_column(self, title, content, splitter):
         column = QWidget()
@@ -316,7 +329,7 @@ class App(QMainWindow):
             else:
                 column.setMaximumWidth(16777215)
                 desired = max(column.minimumSizeHint().width(), expanded_width)
-                available = sizes[index] + max(0, sizes[1] - self.scene3d.minimumWidth())
+                available = sizes[index] + max(0, sizes[1] - max(self.center_tabs.minimumWidth(), self.center_tabs.minimumSizeHint().width()))
                 width = min(desired, available)
             # Give the released space to the simulator, not to the other panel.
             sizes[1] += sizes[index] - width
@@ -1880,6 +1893,7 @@ class App(QMainWindow):
         self._start_timer.stop()
         self._notice_timer.stop()
         self._pump_timer.stop()
+        self.udp_preview.shutdown()
         for dialog in tuple(self._dialogs):
             dialog.reject()
         for call in calls:

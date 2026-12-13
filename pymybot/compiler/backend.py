@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 from ..errors import ScriptError
-from ..include import expand_includes
+from ..include import expand_includes, with_public_reflexes
 from ..matrix import parse_matrices
 from .abi import ABI_VERSION
 from .cache import CompilationCache, FileInputs, atomic_write, private_cache_dir, read_bitcode, store_bitcode
@@ -53,7 +53,12 @@ def _digest(data):
 
 
 def schema_digest(tables):
-    return _digest([(key, matrix.rows, getattr(matrix, "column_types", None)) for key, matrix in sorted(tables.items())])
+    schema = [(key, matrix.rows, getattr(matrix, "column_types", None)) for key, matrix in sorted(tables.items())]
+    public = getattr(tables, "reflexes", {})
+    if public:
+        from dataclasses import asdict
+        return _digest([schema, [asdict(matrix) for matrix in public.values()]])
+    return _digest(schema)
 
 
 @lru_cache(maxsize=1)
@@ -136,6 +141,7 @@ def prepare(script, tables, base_dir=".", bindings=None, *, opt=2, compat=True, 
         raise ScriptError("Optimization level must be in 0..3")
     triple = llvm.get_process_triple()
     schema = schema_digest(tables)
+    public = getattr(tables, "reflexes", {})
     source = (sha256(script.encode("utf-8")).hexdigest(), schema, triple, opt, compat, fuse_tables, ABI_VERSION)
     with cache.lock:
         existing = cache.lookup(cache.aliases.get(source))
@@ -162,6 +168,7 @@ def prepare(script, tables, base_dir=".", bindings=None, *, opt=2, compat=True, 
 
         parsed = parse_matrices(script)
         matrices = expand_includes(parsed, Path(base_dir), bindings, expander=record)
+        matrices = with_public_reflexes(matrices, public)
         program = lower(matrices, compat=compat)
         from .sema import check_matrices
         # Live execution must retain effects before a reached error. Strict
@@ -307,6 +314,7 @@ def emit(matrices, tables, bindings, *, output, kind, target=None, opt=2, verify
     from .cir import lower
     from .sema import check_matrices
 
+    matrices = with_public_reflexes(matrices, getattr(tables, "reflexes", {}))
     check_matrices(matrices, tables, bindings)
     program = lower(matrices, compat=False)
     devices, protected, base, overrides = _edge_registry(tables, bindings)

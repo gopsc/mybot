@@ -8,6 +8,7 @@ is involved; slot IDs are capabilities scoped to the daemon and its peers.
 """
 from __future__ import annotations
 
+import copy
 import itertools
 import math
 import re
@@ -15,7 +16,9 @@ import threading
 import time
 from pathlib import Path, PurePosixPath
 
-from .errors import BudgetExceeded, DriverError, ScriptError
+from .errors import BudgetExceeded, DriverError, DriverNotReady, ScriptError
+from .receipt_size import compact_json_size
+from .security import MAX_BODY
 
 SLOT_MAXVALS = 64
 SLOT_CAPACITY_LIMIT = 1024
@@ -68,6 +71,17 @@ def validate_config(config: dict):
             raise ScriptError(f"Daemon {key} contains NUL or ';', corrupting DAEMON_CONFIG")
         if value != "-":
             result[key] = value
+    # A custom legacy chunk may already use a private parameter named target.
+    # Never reinterpret its configuration as a host-scheduled driver.
+    if not result.get("chunk") and "target" in result:
+        result.pop("chunk", None)
+        if not _IDENT.fullmatch(result["target"]) or result["target"] == result.get("name"):
+            raise ScriptError("Daemon target must name a driver or public Reflex, not itself")
+        extra = set(result) - {"name", "target", "interval"}
+        if extra:
+            raise ScriptError(f"Unsupported target Daemon fields: {sorted(extra)}")
+        _integer(result.get("interval"), "interval", 1, MAX_INTERVAL_MS)
+        return result
     chunk = result.get("chunk", "")
     parts = PurePosixPath(chunk)
     if not chunk or parts.is_absolute() or ".." in parts.parts or "\\" in chunk or ":" in chunk:
@@ -212,11 +226,17 @@ class DaemonVariable:
     # Bounded independently of the sampling interval (which can be one hour).
     destroy_timeout = 2.0
 
-    def __init__(self, name, config, registry, runtime_factory, stop_event):
+    def __init__(self, name, config, registry, runtime_factory, stop_event, *, dispatch=None):
         if not isinstance(name, str) or not _IDENT.fullmatch(name):
             raise ScriptError(f"Invalid daemon name {name!r}")
         self.name = name
         self.config = validate_config(dict(config, name=name))
+        self.target = None if "chunk" in self.config else self.config["target"]
+        self._dispatch = dispatch
+        self._receipt = None
+        self.cancel = threading.Event()
+        if self.target and dispatch is None:
+            raise ScriptError("Daemon target requires a robot dispatcher")
         self.registry = registry
         self.runtime_factory = runtime_factory
         self.stop_event = stop_event if stop_event is not None else threading.Event()
@@ -359,10 +379,42 @@ class DaemonVariable:
                     return
                 self.slot.condition.wait(min(remaining, 0.05))
 
+    def _run_target(self):
+        self._ready.set()
+        while not self.stopping:
+            try:
+                result = self._dispatch(self)
+            except DriverNotReady:
+                # An upstream sampling daemon may not have produced its first value.
+                self._wait_interval()
+                continue
+            if self.stopping:
+                break
+            if compact_json_size(result) > MAX_BODY:
+                raise DriverError("Daemon target receipt exceeds the output budget")
+            # Native/Lua conversion already produces detached primitive values.
+            sample = result
+            # Only explicitly numbered, contiguous numeric outputs enter the
+            # legacy slot. Keep the full receipt separate from slot metadata.
+            values = []
+            for index in range(self.slot.capacity):
+                value = sample.get(f"v{index}")
+                if type(value) not in (int, float):
+                    break
+                values.append(value)
+            with self.slot.condition:
+                if not self.slot.publish(values):
+                    break
+                self._receipt = sample
+            self._wait_interval()
+
     def _run(self):
         runtime = None
         try:
             if self.stopping:
+                return
+            if self.target is not None:
+                self._run_target()
                 return
             runtime = self.runtime_factory(daemon=self)
             # Use the same trusted module resolver as dofile inside the chunk.
@@ -420,10 +472,14 @@ class DaemonVariable:
             if self._thread is None:
                 raise DriverError(f"Daemon '{self.name}' is not built")
             snapshot = self.slot.snapshot()
+            receipt = self._receipt
         values = snapshot["values"]
-        return {"result": "OK", "status": "OK", "count": snapshot["count"],
-                "nvals": len(values), "values": values,
-                **{f"v{i}": value for i, value in enumerate(values)}}
+        result = {"result": "OK", "status": "OK", "count": snapshot["count"],
+                  "nvals": len(values), "values": values,
+                  **{f"v{i}": value for i, value in enumerate(values)}}
+        if self.target is not None:
+            result["last"] = copy.deepcopy(receipt)
+        return result
 
     def play(self, params):
         return self.read()
@@ -449,6 +505,7 @@ class DaemonVariable:
                 if self._teardown_deadline is None or deadline < self._teardown_deadline:
                     self._teardown_deadline = deadline
         self.slot.request_stop()
+        self.cancel.set()
 
     def destroy(self):
         self.request_stop()

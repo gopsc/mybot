@@ -6,6 +6,19 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.0] – 2026-12-13
+
+### Added
+
+- Structure SQL `INCLUDE 'file.mt';` imports named Reflex definitions without
+  running top-level actions. Local script definitions shadow public ones.
+- `Daemon(name, target, interval)` schedules a Python/Lua device variable or a
+  public Reflex. Existing Lua chunk declarations continue to work unchanged.
+- UDP datagram HAL, a Python driver example, a standalone JPEG sender/receiver
+  and a Qt preview tab with explicit listening, stale-frame indication and recovery.
+- A regular Daemon can capture once and send shared camera frames with VideoStream.
+  MT passes only `frame_ref`; ordinary captures still return Base64.
+
 ### Changed
 
 - The simulator camera copies only the pose and joint scalars a frame needs

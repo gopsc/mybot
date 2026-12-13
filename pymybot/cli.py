@@ -1036,6 +1036,7 @@ def _apply_dnfs_source(args):
     if spec is not None and spec.prompts and not getattr(args, "dnfs_prompts", None):
         args.dnfs_prompts = spec.prompts
     args.robot = str(layout.structure)
+    args.structure_base = layout.scripts_dir
     args.module_path = [str(path) for path in layout.module_paths]
     if getattr(args, "world", None) is None and layout.world is not None:
         args.world = str(layout.world)
@@ -1247,7 +1248,7 @@ def execute(args, stop):
                           vars=bindings, allow_execution=args.allow_execution,
                           allow_hardware=args.allow_hardware, read_vars=args.read_var,
                           camera_vars=args.camera_var, timeout=args.timeout,
-                          skills_dir=args.skills_dir)
+                          skills_dir=args.skills_dir, structure_base=getattr(args, "structure_base", None))
     bindings = session_bindings(args)
     if getattr(args, "source", "filesystem") == "dnfs":
         _apply_dnfs_source(args)
@@ -1277,7 +1278,11 @@ def execute(args, stop):
             output = Path(args.output).expanduser() if args.output else path.with_suffix(suffix)
             if output.resolve() in {path.resolve(), Path(args.robot).resolve()}:
                 raise UsageError("Compiler output would overwrite an input")
-            return emit(matrices, load_structure(read_file(args.robot)), bindings, output=output,
+            tables = load_structure(read_file(args.robot),
+                                    base_dir=getattr(args, "structure_base", Path(args.robot).parent))
+            if output.resolve() in tables.import_paths:
+                raise UsageError("Compiler output would overwrite an imported MT script")
+            return emit(matrices, tables, bindings, output=output,
                         kind=args.emit, target=args.target, opt=args.opt, verify_z3=args.verify_z3, stats=args.stats)
         if args.command == "check" and not args.robot:
             from .compiler.sema import check_matrices
@@ -1300,7 +1305,7 @@ def execute(args, stop):
     robot = Robot(read_file(args.robot), module_paths=args.module_path,
                   camera_src_root=args.camera_src_dir, stop_event=stop,
                   allow_hardware=getattr(args, "allow_hardware", False), vars=bindings,
-                  world_spec=world_spec)
+                  world_spec=world_spec, base_dir=getattr(args, "structure_base", Path(args.robot).parent))
     robot._validate(robot.tables)
     if args.command == "check":
         if matrices is not None:

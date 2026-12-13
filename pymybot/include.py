@@ -172,6 +172,29 @@ def _specs(matrix: Matrix, env: _PathEnv) -> list[tuple[str, int]]:
     return specs
 
 
+def validate_include_path(requested: str) -> None:
+    """Shared, filesystem-independent check for SQL and MT include paths."""
+    if not isinstance(requested, str) or not requested or "\0" in requested or "\\" in requested or ":" in requested:
+        raise ScriptError("Include path must be a relative .mt path without NUL, ':' or backslashes")
+    if len(requested) > MAX_PATH_CHARS:
+        raise ScriptError("Include path is too long")
+    win = PureWindowsPath(requested)
+    if requested.startswith("/") or win.drive or win.root:
+        raise ScriptError("Include absolute path rejected")
+    if any(part in {"", ".", ".."} for part in requested.split("/")):
+        raise ScriptError("Include path must not traverse outside its base or contain empty/dot segments")
+    if not requested.endswith(".mt"):
+        raise ScriptError("Include/Merge only accepts relative .mt scripts (after evaluating any path expression)")
+
+
+def with_public_reflexes(matrices, public):
+    """Local declarations shadow the library; keep local duplicates for normal diagnostics."""
+    if not public:
+        return matrices
+    local = {reflex_name(matrix.name) for matrix in matrices}
+    return [matrix for name, matrix in public.items() if name not in local] + list(matrices)
+
+
 class _Expander:
     def __init__(self, base: Path, bindings=None):
         try:
@@ -184,24 +207,16 @@ class _Expander:
         self.count = 0
         self.total_bytes = 0
         self.visited: set[Path] = set()
+        self.dependencies: set[Path] = set()
 
     def path(self, base: Path, requested: str, depth: int) -> Path:
         self.count += 1
         if self.count > MAX_INCLUDES or depth > MAX_INCLUDE_DEPTH:
             raise ScriptError(f"Include/Merge exceeds the row/depth limit of {MAX_INCLUDES}")
-        # Reject Windows roots, drive-relative paths and separators on *all*
-        # hosts, so a script cannot gain traversal powers when moved to Windows.
-        win = PureWindowsPath(requested)
-        if not requested or "\0" in requested or "\\" in requested or ":" in requested:
-            raise ScriptError("Include path must be a relative .mt path without NUL, ':' or backslashes")
-        if requested.startswith("/") or win.drive or win.root:
-            raise ScriptError("Include absolute path rejected")
-        if any(part in {"", ".", ".."} for part in requested.split("/")):
-            raise ScriptError("Include path must not traverse outside its base or contain empty/dot segments")
-        if not requested.endswith(".mt"):
-            raise ScriptError("Include/Merge only accepts relative .mt scripts (after evaluating any path expression)")
+        validate_include_path(requested)
         path = base.joinpath(*requested.split("/"))
         self.check_path(path)
+        self.dependencies.add(path)
         return path
 
     def check_path(self, path: Path) -> None:
@@ -365,8 +380,9 @@ class _Expander:
                     acc["Action"] = child if acc["Action"] is None else _merge(acc["Action"], child, phase)
         return acc
 
-    def run(self, matrices: list[Matrix]) -> list[Matrix]:
-        spliced = self.splice(matrices, self.root)
+    def run(self, matrices: list[Matrix], *, base=None) -> list[Matrix]:
+        base = self.root if base is None else base
+        spliced = self.splice(matrices, base)
         # After Include splicing, Merge paths may also use aliases that copied
         # blocks declared. Fragment-owned aliases stay invisible to keep the
         # expansion acyclic.
@@ -374,7 +390,7 @@ class _Expander:
         seq = [Matrix(m.name, m.rows, self.nested(m.children, base, env), m.json_text) for m, base in spliced]
         if not any(m.name.strip() == "Merge" for m in seq):
             return seq
-        acc = self.accumulate(seq, self.root, 0, env, origins=[base for _, base in spliced])
+        acc = self.accumulate(seq, base, 0, env, origins=[origin for _, origin in spliced])
         out = [acc[k] for k in ("Alias", "Vars") if acc[k] is not None] + acc["Struct"]
         action = acc["Action"]
         if action is not None and not any(m.name.strip() == "Action" for m in seq):

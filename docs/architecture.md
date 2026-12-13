@@ -119,8 +119,17 @@ Key invariants:
   availability are not validated by this static check.
 - `run`, `sample` and `apply-sql` activate the robot; activation itself may
   write to hardware.
-- Driver calls are serialised per robot; daemon sampling uses dedicated worker
-  threads with independent Lua states.
+- Foreground scripts are serialized per robot. Existing `chunk` workers use
+  independent Lua states. A `Daemon(name, target, interval)` worker instead calls
+  an existing driver or a public MT Reflex without arguments. It waits until all
+  devices are built. Each driver instance serializes access to its runtime;
+  an entire multi-driver Reflex is **not** atomic. MT overlays and driver budgets
+  are thread-local. Drivers used as targets must support serialized calls from
+  different threads. Hot SQL pauses new ticks while changing the registry.
+- Structure `INCLUDE 'file.mt';` loads named Reflex definitions only, not
+  top-level actions or scalars. Hardware bindings win over script-local Reflexes,
+  which win over the structure library. The library is pinned for the lifetime
+  of the loaded structure and contributes to the compiler cache key.
 - An exception after an action starts is latched as “result unknown”; the
   runtime never claims a rollback.
 
@@ -143,7 +152,7 @@ Key invariants:
 | `pymybot/sim.py` | Deterministic in-process simulation world and HAL device adapters behind `sim://` buses |
 | `pymybot/world_spec.py` | Declarative TOML world parsing/validation and structure-topology cross-checks |
 | `pymybot/compiler/` | MT compiler front end, CIR/SSA/LLVM backends and the C11 edge runtime |
-| `pymybot/daemon.py` | Background Lua sampling workers and snapshots |
+| `pymybot/daemon.py` | Lua chunk and named driver/Reflex workers, lifecycle and snapshots |
 | `pymybot/agent.py` | PydanticAI agent, model configuration, tool loop |
 | `pymybot/prompts.py` | Manifest-ordered runtime prompt layers, trusted safety hashes, bounded composition, CAS/backups and private storage |
 | `pymybot/prompt_dnfs.py` | In-memory dnfs prompt layers with no hash verification and clean-exit write-back |

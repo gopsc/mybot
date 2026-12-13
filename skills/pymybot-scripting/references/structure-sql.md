@@ -5,9 +5,10 @@ Source: 本文件是结构 SQL 文法的书面来源（实现 `pymybot/sql.py` �
 
 ## 1. 基本文法
 
-- 只支持这些语句：`CREATE TABLE`、`INSERT INTO`、`SELECT * FROM`、`SHOW TABLES;`、
-  `DELETE FROM`、`DROP TABLE`、`UPDATE ... SET`。**结构文件只能含 CREATE/INSERT**；
-  其余语句属于 `query` / `apply-sql`（见第 9 节）。
+- 结构文件支持 `CREATE TABLE`、`INSERT INTO` 和 `INCLUDE 'behavior.mt';`。查询用 `SELECT * FROM` / `SHOW TABLES;`；热更新另支持 `DELETE FROM`、`DROP TABLE`、`UPDATE ... SET` 等（见第 9 节）。`INCLUDE` 只能在加载结构时使用。
+- 本地 SQL 的 `INCLUDE` 从结构文件所在目录读取带引号的相对 `.mt` 路径；dnfs 结构从已配置并已物化的脚本根读取。禁止绝对路径、`..`、符号链接和目录联接。嵌套 MT `@Include` / `@Merge` 仍相对各自文件展开；同一结构的导入合计最多 32 次、8 MiB。
+- 只注册顶层 `@Reflex(name)`，不导入顶层变量、不运行顶层动作。公共名重复时报错；动作解析优先级为注册表变量、当前脚本 Reflex、结构公共 Reflex。公共定义不作为硬件行显示，修改 MT 库后应重新加载结构。
+- `Daemon(name, target, interval)` 可周期调用普通设备或公共 Reflex，详见 [Daemon 参考](daemon.md)。
 - **每条语句必须以 `;` 结尾**，单条语句也不例外，否则报 `SQL: unexpected end of script`。
 - 注释只有两种：`--` 行注释与 `/* ... */` 块注释。
 - 字符串：单引号 `'...'`，内部单引号写两遍 `''`；双引号 `"..."` 同样接受（转义规则相同）。

@@ -15,7 +15,8 @@ __all__ = ["Statement", "Table", "parse_sql", "load_structure", "apply_statement
 
 _KEYWORDS = frozenset("CREATE TABLE STRING NUMBER INSERT INTO VALUES SELECT FROM "
                       "WHERE AND SHOW TABLES DELETE DROP UPDATE SET".split())
-_KINDS = frozenset("CREATE INSERT SELECT SHOW DELETE DROP UPDATE".split())
+# INCLUDE is contextual: existing columns, variables and tables named include remain legal.
+_KINDS = frozenset("CREATE INSERT SELECT SHOW DELETE DROP UPDATE INCLUDE".split())
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 _MAX_SEPARATORS = 10_000
 # Only Action columns use device.param names (including hyphenated devices).
@@ -181,7 +182,12 @@ class _Parser:
         if token.quoted or kind not in _KINDS:
             raise token.error("Unsupported SQL statement")
         out = Statement(kind)
-        if kind == "SHOW":
+        if kind == "INCLUDE":
+            path = self.take()
+            if not path.quoted:
+                raise path.error("INCLUDE expects a quoted relative .mt path")
+            out.values = [path.text]
+        elif kind == "SHOW":
             self.expect("TABLES")
         elif kind == "CREATE":
             self.expect("TABLE")
@@ -236,6 +242,13 @@ def _validate_statement(statement: Statement) -> None:
     kind = statement.kind
     if kind not in _KINDS:
         raise ScriptError(f"Unsupported SQL statement {kind!r}")
+    if kind == "INCLUDE":
+        if statement.table or len(statement.values) != 1 or any((statement.columns, statement.names,
+                                                                 statement.where, statement.assignments)):
+            raise ScriptError("INCLUDE expects one relative .mt path")
+        from .include import validate_include_path
+        validate_include_path(statement.values[0])
+        return
     if kind == "SHOW":
         if statement.table:
             raise ScriptError("SHOW TABLES takes no table name")
@@ -344,11 +357,47 @@ def parse_sql(text: str) -> list[Statement]:
     return statements
 
 
-def load_structure(text: str) -> dict[str, Matrix]:
-    """Build insertion-ordered tables from CREATE/INSERT statements only."""
-    tables: dict[str, Matrix] = {}
+class Structure(dict[str, Matrix]):
+    """Table mapping with a separate, non-hardware namespace for MT definitions."""
+
+    def __init__(self):
+        super().__init__()
+        self.reflexes: dict[str, Matrix] = {}
+        self.import_paths = set()
+
+
+def load_structure(text: str, *, base_dir=None, topology_only=False, expander=None) -> Structure:
+    """Parse structure declarations. Topology readers do not open MT files."""
+    tables = Structure()
+    imports = []
     for statement in parse_sql(text):
-        apply_statement(tables, statement)
+        if statement.kind == "INCLUDE":
+            imports.append(statement.values[0])
+        else:
+            apply_statement(tables, statement)
+    if topology_only or not imports:
+        return tables
+    from pathlib import Path
+    from .include import _Expander
+    from .matrix import reflex_name
+
+    if expander is not None:
+        expander = expander()
+    elif base_dir is not None:
+        expander = _Expander(Path(base_dir))
+    else:
+        raise ScriptError("SQL INCLUDE requires a structure base_dir or Robot.from_file()")
+    # One shared include budget, even across separate SQL declarations.
+    for relative in imports:
+        path = expander.path(expander.root, relative, 1)
+        for matrix in expander.run(expander.read(path), base=path.parent):
+            name = reflex_name(matrix.name)
+            if name is None:
+                continue  # No top-level actions, scalars or captures are imported.
+            if name in tables.reflexes:
+                raise ScriptError(f"Duplicate public Reflex definition '{name}' in {relative!r}")
+            tables.reflexes[name] = matrix
+    tables.import_paths.update(expander.dependencies)
     return tables
 
 
@@ -362,6 +411,8 @@ def apply_statement(tables: dict[str, Matrix], statement: Statement, *,
     """
     _validate_statement(statement)
     kind, name = statement.kind, statement.table
+    if kind == "INCLUDE":
+        raise ScriptError("INCLUDE is allowed only during structure loading, not hot SQL")
     if kind in {"SELECT", "SHOW"}:
         raise ScriptError(f"{kind} is a query; the caller must handle queries")
     if kind in {"DELETE", "DROP", "UPDATE"} and not allow_mutations:

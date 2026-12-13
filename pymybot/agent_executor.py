@@ -424,7 +424,7 @@ class RobotExecutor:
     def __init__(self, robot_path, *, module_paths=None, camera_src_root=None,
                  scripts_dir, allow_hardware=False, read_vars=(), camera_vars=(),
                  stop_event=None, robot_factory=Robot, skills=None, workspace_dir=None, enable_shell=False,
-                 vars=None, sim=None, sandbox="off", debug_tool_errors=False):
+                 vars=None, sim=None, sandbox="off", debug_tool_errors=False, structure_base=None):
         if enable_shell and workspace_dir is None:
             raise ValueError("Shell tools require a workspace directory")
         if sandbox not in SANDBOX_MODES:
@@ -438,6 +438,7 @@ class RobotExecutor:
         self._protected_paths = ()
         self._workspace_lock = threading.Lock()
         self._robot_path = Path(robot_path).absolute()
+        self._structure_base = Path(structure_base).absolute() if structure_base else self._robot_path.parent
         self._scripts_dir = Path(scripts_dir).absolute()
         self._skills = skills if isinstance(skills, SkillsLibrary) else None
         self._module_paths = module_paths
@@ -590,7 +591,16 @@ class RobotExecutor:
         self._check(deadline)
         # Keep even a partially validated robot available for owner-thread close.
         if self._robot is None:
-            self._robot = self._factory(sql, module_paths=self._module_paths,
+            # Pin operator-declared libraries separately from model-selected actions.
+            # Local structures use the SQL directory; DNFS passes its materialized scripts root.
+            extra = {}
+            if isinstance(self._factory, type) and issubclass(self._factory, Robot):
+                def library_expander():
+                    library = scripts if self._structure_base == scripts.path else _Scripts(self._structure_base)
+                    return _PinnedExpander(library.path, library, lambda: self._check(deadline))
+
+                extra["structure_expander"] = library_expander
+            self._robot = self._factory(sql, module_paths=self._module_paths, **extra,
                                         camera_src_root=self._camera_src_root,
                                         stop_event=self._stop, allow_hardware=self._allow_hardware,
                                         vars=self._vars, sim=self._sim)
@@ -775,6 +785,10 @@ class RobotExecutor:
                     raise SecurityError("Unexpected runtime variable kind")
                 if target.kind == "daemon":
                     value = target.wait_for_sample(timeout=self._remaining(deadline))
+                    # The read-variable allowlist grants numeric samples, not
+                    # arbitrary nested driver receipts (e.g. Camera image bytes).
+                    if getattr(target, "target", None) is not None:
+                        value = {key: item for key, item in value.items() if key != "last"}
                 else:
                     value = target.read()
                 self._check(deadline)

@@ -11,6 +11,12 @@ recursive-include docs/benchmarks *.json
 recursive-include tools *.py *.spec *.ps1 *.ico
 include tools/bench_dsl_edge.c
 recursive-include tests *.py
+recursive-include demos/udp *.py *.sql *.mt
+recursive-include demos/daemon_reflex *.py *.sql *.mt
+include demos/multi_model_world.toml
+include demos/sim_planter/planter.toml
+include demos/sim_spider/spider_sim.sql demos/sim_spider/spider_world.toml
+include demos/sim_spider/modules/Camera.py
 include pymybot/py.typed
 include .github/CONTRIBUTING.md
 include .github/CODE_OF_CONDUCT.md
