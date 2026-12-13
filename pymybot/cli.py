@@ -333,6 +333,8 @@ def parser():
                                  help="dnfs.toml manifest (default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG)")
             command.add_argument("--dnfs-robot", metavar="NAME", help="robot name in dnfs.toml (default: --robot)")
             command.add_argument("--refresh", action="store_true", help="force re-download of the dnfs cache")
+            command.add_argument("--cached-only", action="store_true",
+                                 help="reuse a complete dnfs cache without contacting the server")
             continue
         if name == "sessions":
             command.add_argument("--no-agent", action="store_true",
@@ -377,6 +379,9 @@ def parser():
                              help="robot name in dnfs.toml (default: the --robot value)")
         command.add_argument("--refresh", action="store_true",
                              help="force re-download of the dnfs cache instead of reusing a matching fingerprint")
+        command.add_argument("--cached-only", action="store_true",
+                             help="reuse a complete dnfs cache without contacting the server; "
+                                  "only an incomplete cache falls back to the network")
         if name in {"check", "run", "compile", "agent"}:
             command.add_argument("--input", metavar="MT", help="direct action script (agent entry requires --no-agent);"
                                  " defaults to the config file for run")
@@ -1039,9 +1044,13 @@ def _apply_dnfs_source(args):
     """When --source dnfs is set, materialise the robot and rewrite path args."""
     from .source import DnfsSource, SourceError, load_dnfs_config
     robot_name = getattr(args, "dnfs_robot", None) or args.robot
+    refresh = bool(getattr(args, "refresh", False))
+    cached_only = bool(getattr(args, "cached_only", False))
+    if refresh and cached_only:
+        raise UsageError("--refresh and --cached-only are mutually exclusive")
     try:
         config = load_dnfs_config(getattr(args, "dnfs_config", None))
-        layout = DnfsSource(config, refresh=getattr(args, "refresh", False)).prepare(robot_name)
+        layout = DnfsSource(config, refresh=refresh, cached_only=cached_only).prepare(robot_name)
     except SourceError as exc:
         raise UsageError(str(exc)) from None
     spec = config.robots.get(robot_name)

@@ -189,6 +189,7 @@ See [security.md](security.md#system-prompt-ownership) for the trust limits.
 | `--dnfs-config FILE` | `dnfs.toml` manifest (default `~/.mybot/dnfs.toml`, or `MYBOT_DNFS_CONFIG`). |
 | `--dnfs-robot NAME` | Robot name to load from the manifest (overrides `--robot`). |
 | `--refresh` | Force re-download of the dnfs cache instead of reusing a matching fingerprint. |
+| `--cached-only` | Reuse a complete dnfs cache without contacting the server; only an incomplete cache falls back to the network. Mutually exclusive with `--refresh`. |
 | `--no-gui` | Keep the terminal interface. |
 | `--no-agent` | Bypass the model; with `--robot` and `--input`, run directly. |
 | `--config FILE` | Operator configuration file (default `$MYBOT_HOME/config.toml`); also settable with `MYBOT_CONFIG`. |
@@ -355,6 +356,13 @@ downloaded -- not the whole `modules` group. The result lands under
 an unavailable site falls back to the last cache with a warning. If the
 structure-analysis is unsure (e.g. a `Daemon` table), it safely falls back to
 fetching the whole group.
+
+Confirming a cache is not free: it costs a login (when `[server].username` is
+set), a root lookup and one `get_notes` per directory in the subtree. That is
+why `--cached-only` exists -- it returns a complete cache without any request and
+only falls back to the normal path when the cache is missing or incomplete. The
+GUI uses it for every one-shot command after its launch sync; a `--refresh`
+re-download is an explicit operator action (see [gui.md](gui.md)).
 
 The same selection works from `pymybot mcp` (add `--source dnfs`), from the
 `serve` JSON-RPC methods (`session.activate`, `run`, `agent.ask` accept

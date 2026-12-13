@@ -201,7 +201,10 @@ class App(QMainWindow):
         self._hardware_timer.timeout.connect(self._refresh_hardware)
         self._load_role_list()
         self._load_robot_list()
-        self._refresh_hardware()
+        # One real dnfs sync at startup: after this every one-shot command and
+        # every activation reuses the cache (cachedOnly), so a stale cache only
+        # moves when the operator asks for it with 同步 dnfs.
+        self._refresh_hardware(sync=True)
         self.sync_editor()
         self._start_timer.start(120)
         self.task_box.setPlainText(self.cfg.task.strip())
@@ -410,7 +413,6 @@ class App(QMainWindow):
             ("mcp_config", "MCP 配置（mcpServers JSON）", "edit"),
             ("source", "内容源 (filesystem/dnfs)", None),
             ("dnfs_config", "dnfs.toml", None),
-            ("dnfs_robot", "dnfs 机器人名", None),
             # Prompts are not set here: the robot's own ``prompts`` entry in
             # dnfs.toml already names them, and a second field could only
             # disagree with it.
@@ -437,6 +439,17 @@ class App(QMainWindow):
 
         hardware = QGroupBox("硬件")
         hw_layout = QVBoxLayout(hardware)
+        hw_bar = QHBoxLayout()
+        self.dnfs_sync_button = QToolButton()
+        self.dnfs_sync_button.setText("同步 dnfs")
+        self.dnfs_sync_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.dnfs_sync_button.setToolTip(
+            "启动时已同步一次；之后的一次性命令只读本地缓存。点这里再做一次联网核对。")
+        self.dnfs_sync_button.setMenu(self._dnfs_sync_menu())
+        self.dnfs_sync_button.setEnabled(self._is_dnfs())
+        hw_bar.addWidget(self.dnfs_sync_button)
+        hw_bar.addStretch(1)
+        hw_layout.addLayout(hw_bar)
         self.hardware_tree = QTreeWidget()
         self.hardware_tree.setHeaderLabels(["变量", "驱动", "配置"])
         self.hardware_tree.setRootIsDecorated(False)
@@ -593,7 +606,8 @@ class App(QMainWindow):
         self.editor.set_context(python=resolve_python(workspace, self.cfg.python), cwd=workspace,
                                 robot=self._robot_path(), scripts_root=self._scripts_root(),
                                 robots_root=self._robots_root(), module_paths=self._module_paths(),
-                                camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace))
+                                camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace),
+                                cached_only=self._is_dnfs())
 
     def _editor_script_opened(self, path):
         if self._loading_robot is None and self._editor_run is None:
@@ -829,6 +843,7 @@ class App(QMainWindow):
         self.dnfs_toggle.setChecked(bool(self.cfg.enable_dnfs))
         self.web_grant_toggle.setChecked(bool(self.cfg.allow_web))
         self.mcp_tools_toggle.setChecked(bool(self.cfg.allow_mcp_tools))
+        self.dnfs_sync_button.setEnabled(self._is_dnfs())
         self._sync_role_paths()
 
     def _browse_into(self, entry):
@@ -1024,6 +1039,10 @@ class App(QMainWindow):
                           dnfsConfig=_absolute(self.cfg.dnfs_config, workspace) or None,
                           dnfsRobot=self.cfg.dnfs_robot, vars=self.cfg.vars or None,
                           world=self._local_world(robot))
+            if self._is_dnfs():
+                # The startup sync and 同步 dnfs are the only paths allowed to
+                # touch the remote tree; activation reads the cache.
+                params["cachedOnly"] = True
 
         def done(value, error):
             if self._stopping or client is not self.serve or generation != self._preview_id:
@@ -1617,6 +1636,10 @@ class App(QMainWindow):
             "timeout": self.cfg.timeout, "maxRequests": self.cfg.max_requests,
             "maxToolCalls": self.cfg.max_tool_calls, "modulePaths": self._module_paths(),
         }
+        if self._is_dnfs():
+            # A turn must not walk the remote tree: the launch sync (or 同步 dnfs)
+            # already confirmed the cache that the active robot was built from.
+            params["cachedOnly"] = True
         for key, name in (("model", "model"), ("baseUrl", "base_url"), ("apiKeyEnv", "api_key_env")):
             value = getattr(self.cfg, name)
             if value:
@@ -1807,6 +1830,7 @@ class App(QMainWindow):
             robot=self._robot_path(), module_paths=self._module_paths(),
             camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace),
             scripts_dir=self._scripts_root(), timeout=self.cfg.timeout,
+            cached_only=self._is_dnfs(),
             confirm=lambda title, text: self._message(title, text, confirm=True))
         self._exec_dialog(dialog)
 
@@ -1934,15 +1958,36 @@ class App(QMainWindow):
             self._refresh_hardware()
         self.sync_editor()
 
-    def _refresh_hardware(self):
+    def _dnfs_sync_menu(self):
+        menu = QMenu(self)
+        action = menu.addAction("检查更新（指纹校验）")
+        action.triggered.connect(lambda checked=False: self._sync_dnfs())
+        force = menu.addAction("强制重新下载")
+        force.triggered.connect(lambda checked=False: self._sync_dnfs(force=True))
+        return menu
+
+    def _sync_dnfs(self, force=False):
+        """Contact the dnfs server once and refresh the cache if it changed."""
+        if self._stopping:
+            return
+        if not self._is_dnfs():
+            self._notice("当前内容源不是 dnfs", seconds=6)
+            return
+        self._refresh_hardware(sync=True, refresh=force, reactivate=True)
+
+    def _refresh_hardware(self, sync=False, refresh=False, reactivate=False):
         if self._stopping:
             return
         self._hardware_generation += 1
         generation = self._hardware_generation
         robot = self._robot_path()
         dnfs = self._is_dnfs()
+        # Every one-shot command is its own process, so a dnfs prepare would walk
+        # the remote tree again (~seconds). The launch sync and 同步 dnfs cover
+        # that; everything else runs against the cache.
+        cached_only = dnfs and not (sync or refresh)
         self.hardware_tree.clear()
-        self.hardware_note.setText("读取中…")
+        self.hardware_note.setText("正在同步 dnfs…" if dnfs and not cached_only else "读取中…")
         if not robot or (not dnfs and not Path(robot).is_file()):
             self.hardware_note.setText("未设置 dnfs 机器人" if dnfs else "未选择结构文件")
             return
@@ -1953,7 +1998,7 @@ class App(QMainWindow):
                             module_paths=() if dnfs else self._module_paths(),
                             camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace),
                             source=self.cfg.source, dnfs_config=_absolute(self.cfg.dnfs_config, workspace),
-                            dnfs_robot=self.cfg.dnfs_robot)
+                            dnfs_robot=self.cfg.dnfs_robot, refresh=refresh, cached_only=cached_only)
         except ValueError as exc:
             self.hardware_note.setText(str(exc))
             return
@@ -1991,7 +2036,12 @@ class App(QMainWindow):
             for item in items:
                 QTreeWidgetItem(self.hardware_tree, [str(item.get("name", "")), str(item.get("type", "")),
                                                     _brief(item.get("metadata"), 80)])
-            self.hardware_note.setText(f"{len(items)} 个变量（结构预览，非实时状态）")
+            self.hardware_note.setText(f"{len(items)} 个变量（结构预览，非实时状态）"
+                                       + ("" if not cached_only else " · 本地缓存，点「同步 dnfs」可更新"))
+            if reactivate and self._gui_load and self.serve is not None:
+                # The operator asked for a sync: rebuild the running robot from
+                # the cache it just confirmed, so code and devices agree.
+                self._load_structure()
 
         self._background(work, done, lifecycle=True)
 
