@@ -1,7 +1,7 @@
 """Portable hardware boundary. No Python objects or binary strings cross into Lua.
 
-HALManager.call accepts only the operations in _OPERATIONS. Byte payloads are
-lists of integers; the host recursively converts Lua tables in both directions.
+HALManager.call accepts only the operations in _OPERATIONS. Lua byte payloads
+are integer tables; the host recursively converts these in both directions.
 Handles are process-local logical IDs, not operating-system file descriptors.
 """
 from __future__ import annotations
@@ -136,6 +136,8 @@ class HALManager:
     UART_MAX_MS = 60000
     TCP_MAX_BYTES = 512
     TCP_MAX_MS = 60000
+    UDP_MAX_BYTES = 65507
+    UDP_MAX_MS = 60000
     HTTP_MAX_BYTES = 4 * 1024 * 1024
     HTTP_MAX_HEADERS = 16
     HTTP_TIMEOUT_MS = 60000
@@ -148,6 +150,7 @@ class HALManager:
         "i2c_open", "i2c_transfer", "spi_open", "spi_setup", "spi_transfer",
         "uart_open", "uart_write", "uart_read", "uart_flush", "virt_attach",
         "tcp_open", "tcp_write", "tcp_read",
+        "udp_open", "udp_endpoint", "udp_sendto", "udp_recvfrom",
         "http_open", "http_request",
         "shell_open", "shell_run",
         "camera_open", "camera_capture", "close_handle", "sleep_ms", "last_error",
@@ -200,11 +203,11 @@ class HALManager:
             return self._sim_rig
 
     def call(self, operation: str, *args, cancel_check=None,
-             owner=None, loopback_addresses=None) -> dict | list[int] | int | str | None:
+             owner=None, loopback_addresses=None, udp_loopback_only=False) -> dict | list[int] | int | str | None:
         """Dispatch, returning scalars/lists/dicts/None (never device objects).
 
         Open/setup/write/close failures return -1; transfer/read failures None;
-        camera/request failures and unsupported operations return {result: ERR, message}.
+        Camera/request, UDP data/endpoint failures and unsupported operations return {result: ERR, message}.
         last_error returns the calling thread's most recent diagnostic string.
         sleep_ms raises cancellation exceptions so cancellation is not swallowed.
         cancel_check is request-scoped (thread-local); owner tags handles opened
@@ -224,6 +227,8 @@ class HALManager:
                     raise RuntimeError("HAL manager is closed")
                 if operation == "http_open":
                     return self._http_open(*args, loopback_addresses=loopback_addresses)
+                if udp_loopback_only and operation in {"udp_open", "udp_sendto", "udp_recvfrom"}:
+                    return getattr(self, "_" + operation)(*args, loopback_only=True)
                 return getattr(self, "_" + operation)(*args)
             except Exception as exc:
                 if context.cancelled:
@@ -232,7 +237,8 @@ class HALManager:
                 self._errors.message = message
                 if operation == "tcp_write":
                     return {"result": "ERR", "message": message, "sent": 0}
-                if operation in {"camera_capture", "http_request", "shell_run", "tcp_read"}:
+                if operation in {"camera_capture", "http_request", "shell_run", "tcp_read",
+                                 "udp_endpoint", "udp_sendto", "udp_recvfrom"}:
                     return {"result": "ERR", "message": message}
                 if operation in {"i2c_transfer", "spi_transfer", "uart_read"}:
                     return None
@@ -359,6 +365,9 @@ class HALManager:
             r = self._handles.get(handle)
             if r is None or r.closed or (kind is not None and r.kind != kind):
                 raise ValueError("invalid or closed hardware handle")
+            owner = self._current_owner()
+            if r.kind == "udp" and owner is not None and self._owners.get(handle) is not owner:
+                raise PermissionError("UDP handle belongs to another runtime")
             return r
 
     @staticmethod
@@ -649,9 +658,11 @@ class HALManager:
         address = ipaddress.ip_address(host)
         return address, cls._integer(port, 1, 65535)
 
-    def _tcp_wait(self, device, reading, deadline):
+    def _socket_wait(self, device, reading, deadline, *, resource=None):
         while True:
             self._tick_cancel()
+            if resource is not None:
+                self._live(resource)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
@@ -660,6 +671,8 @@ class HALManager:
                 [device], min(remaining, .05),
             )
             self._tick_cancel()
+            if resource is not None:
+                self._live(resource)
             if time.monotonic() >= deadline:
                 return False
             if readable or writable or exceptional:
@@ -686,7 +699,7 @@ class HALManager:
             if code not in connected:
                 if code not in pending:
                     raise OSError(code, "TCP connection failed")
-                if not self._tcp_wait(device, False, deadline):
+                if not self._socket_wait(device, False, deadline):
                     raise TimeoutError("TCP connection timed out")
                 code = device.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
                 if code:
@@ -714,7 +727,7 @@ class HALManager:
                     raise ConnectionError("TCP connection is closed")
                 self._tick_cancel()
                 while sent < len(payload):
-                    if not self._tcp_wait(resource.device, False, deadline):
+                    if not self._socket_wait(resource.device, False, deadline):
                         raise TimeoutError("TCP send timed out")
                     try:
                         count = resource.device.send(memoryview(payload)[sent:])
@@ -749,7 +762,7 @@ class HALManager:
                 if resource.device is None:
                     raise ConnectionError("TCP connection is closed")
                 while True:
-                    if not self._tcp_wait(resource.device, True, deadline):
+                    if not self._socket_wait(resource.device, True, deadline):
                         completed = True
                         return {"result": "OK", "status": "timeout", "data": []}
                     try:
@@ -764,6 +777,106 @@ class HALManager:
             finally:
                 if not completed:
                     self._tcp_disconnect(resource)
+
+    @classmethod
+    def _udp_address(cls, host, port, *, local=False, loopback_only=False):
+        if not isinstance(host, str) or "%" in host:
+            raise ValueError("UDP host must be an IPv4 or IPv6 literal without a scope")
+        address = ipaddress.ip_address(host)
+        if getattr(address, "ipv4_mapped", None) is not None:
+            raise ValueError("Use an IPv4 literal instead of an IPv4-mapped IPv6 address")
+        if loopback_only and not address.is_loopback:
+            raise PermissionError("UDP access beyond loopback requires explicit --allow-hardware confirmation")
+        return address, cls._integer(port, 0 if local else 1, 65535)
+
+    def _udp_open(self, host="127.0.0.1", port=0, *, loopback_only=False):
+        address, port = self._udp_address(host, port, local=True, loopback_only=loopback_only)
+        self._tick_cancel()
+        family = socket.AF_INET if address.version == 4 else socket.AF_INET6
+        device = socket.socket(family, socket.SOCK_DGRAM)
+        registered = False
+        try:
+            if family == socket.AF_INET6:
+                device.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                device.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            device.setblocking(False)
+            device.bind((str(address), port))
+            endpoint = device.getsockname()[:2]
+            self._tick_cancel()
+            with self._lock:
+                handle = self._register(_Resource("udp", None, "socket", device, endpoint=endpoint))
+            registered = True
+            return handle
+        finally:
+            if not registered:
+                device.close()
+
+    def _udp_resource(self, handle, *, loopback_only=False):
+        resource = self._get(handle, "udp")
+        if loopback_only and not ipaddress.ip_address(resource.state["endpoint"][0]).is_loopback:
+            raise PermissionError("UDP access beyond loopback requires explicit --allow-hardware confirmation")
+        return resource
+
+    def _udp_endpoint(self, handle):
+        resource = self._udp_resource(handle)
+        host, port = resource.state["endpoint"]
+        return {"result": "OK", "host": host, "port": port}
+
+    def _udp_sendto(self, handle, host, port, data, timeout_ms=1000, *, loopback_only=False):
+        address, port = self._udp_address(host, port, loopback_only=loopback_only)
+        # Native callers can pass immutable bytes; Lua still uses integer tables.
+        payload = data if type(data) is bytes else self._bytes(data, self.UDP_MAX_BYTES)
+        if len(payload) > self.UDP_MAX_BYTES:
+            raise ValueError("UDP payload exceeds send limit")
+        timeout = self._integer(timeout_ms, 1, self.UDP_MAX_MS)
+        resource = self._udp_resource(handle, loopback_only=loopback_only)
+        deadline = time.monotonic() + timeout / 1000
+        with resource.lock:
+            self._live(resource)
+            device = resource.device
+            if device.family != (socket.AF_INET if address.version == 4 else socket.AF_INET6):
+                raise ValueError("UDP local and remote address families must match")
+        while self._socket_wait(device, False, deadline, resource=resource):
+            with resource.lock:
+                self._live(resource)
+                self._tick_cancel()
+                try:
+                    sent = device.sendto(payload, (str(address), port))
+                except (BlockingIOError, InterruptedError):
+                    continue
+            if sent != len(payload):
+                raise OSError("UDP send did not accept the whole data packet")
+            return {"result": "OK", "status": "sent", "sent": sent}
+        return {"result": "OK", "status": "timeout", "sent": 0}
+
+    def _udp_recvfrom(self, handle, max_bytes=1200, timeout_ms=1000, *, loopback_only=False):
+        maximum = self._integer(max_bytes, 0, self.UDP_MAX_BYTES)
+        timeout = self._integer(timeout_ms, 1, self.UDP_MAX_MS)
+        resource = self._udp_resource(handle, loopback_only=loopback_only)
+        deadline = time.monotonic() + timeout / 1000
+        with resource.lock:
+            self._live(resource)
+            device = resource.device
+        while self._socket_wait(device, True, deadline, resource=resource):
+            with resource.lock:
+                self._live(resource)
+                self._tick_cancel()
+                try:
+                    # Read the full packet: Winsock and POSIX handle small buffers differently.
+                    data, peer = device.recvfrom(65535)
+                except (BlockingIOError, InterruptedError):
+                    continue
+            self._tick_cancel()
+            host, port = peer[:2]
+            if loopback_only and not ipaddress.ip_address(host).is_loopback:
+                continue
+            if len(data) > maximum:
+                return {"result": "ERR", "status": "too_large", "message": "UDP datagram exceeds receive limit",
+                        "host": host, "port": port, "received": len(data)}
+            return {"result": "OK", "status": "data", "data": list(data),
+                    "host": host, "port": port, "received": len(data)}
+        return {"result": "OK", "status": "timeout", "data": [], "received": 0}
 
     @staticmethod
     def _http_base(base):

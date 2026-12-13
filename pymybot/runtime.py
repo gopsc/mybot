@@ -191,13 +191,17 @@ class DriverRuntime:
             if loopback_addresses is not None:
                 result = self.hal.call(operation, *values, cancel_check=self._check, owner=self._owner,
                                        loopback_addresses=loopback_addresses)
+            elif operation in {"udp_open", "udp_sendto", "udp_recvfrom"}:
+                result = self.hal.call(operation, *values, cancel_check=self._check, owner=self._owner,
+                                       udp_loopback_only=not self.allow_hardware)
             else:
                 result = self.hal.call(operation, *values, cancel_check=self._check, owner=self._owner)
             self._check()
             return result
         except BaseException:
-            handle = result if operation == "tcp_open" else values[0] if values else None
-            if (operation == "tcp_open" and type(handle) is int and handle >= 0
+            opened = operation in {"tcp_open", "udp_open"}
+            handle = result if opened else values[0] if values else None
+            if (opened and type(handle) is int and handle >= 0
                     or operation in {"tcp_read", "tcp_write"} and values):
                 # Bypass the cancelled runtime check: consumed stream bytes cannot be replayed.
                 self.hal.call("close_handle", handle)

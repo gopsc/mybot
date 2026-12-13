@@ -282,9 +282,21 @@ class _BindingVersions:
 
 
 class Registry(_BindingVersions):
+    # Drivers and their metadata keep this registry by reference. Each thread
+    # sees the same base devices, never another MT invocation's local bindings.
+    @property
+    def _overrides(self):
+        if not hasattr(self._sessions, "overrides"):
+            self._sessions.overrides = {}
+        return self._sessions.overrides
+
+    @_overrides.setter
+    def _overrides(self, values):
+        self._sessions.overrides = values
+
     def __init__(self):
         self._base = {}
-        self._overrides = {}
+        self._sessions = threading.local()
         self._clock = [0]
         self.flow_refs = set()
 
@@ -554,7 +566,35 @@ class DriverVariable(Variable):
         self.triggers = triggers
         self.runtime_factory = runtime_factory
         self.runtime = None
-        self.budget = None
+        self._budgets = threading.local()
+        self._call_lock = threading.RLock()
+
+    @property
+    def budget(self):
+        return getattr(self._budgets, "current", None)
+
+    @budget.setter
+    def budget(self, budget):
+        self._budgets.current = budget
+
+    def _invoke(self, operation, data, budget):
+        # Resolve references and controller/trigger chains outside this lock:
+        # a driver must never hold one device lock while waiting for another.
+        contended = not self._call_lock.acquire(blocking=False)
+        if contended:
+            while not self._call_lock.acquire(timeout=0.025):
+                if budget is not None:
+                    budget.check()
+        try:
+            if contended and budget is not None:
+                budget.check()
+            if self.runtime is None:
+                raise DriverError(f"'{self.name}' not built or already destroyed")
+            if operation == "read" and not self.runtime.has_function("read"):
+                operation = "call"
+            return self.runtime.call(operation, data, budget=budget)
+        finally:
+            self._call_lock.release()
 
     def build(self):
         self.runtime = self.runtime_factory()
@@ -576,7 +616,7 @@ class DriverVariable(Variable):
             data = metadata | params
             for target in self.triggers:
                 data[target.name] = ensure_ok(target.play({}), f"trigger {target.name}")
-            result = ensure_ok(self.runtime.call("call", data, budget=self.budget), f"call {self.name}")
+            result = ensure_ok(self._invoke("call", data, self.budget), f"call {self.name}")
             if self.controllers:
                 payload = metadata | result
                 for target in self.controllers:
@@ -590,7 +630,7 @@ class DriverVariable(Variable):
             raise DriverError(f"'{self.name}' not built or already destroyed")
         budget = budget if budget is not None else self.budget
         data = self.metadata.collect(budget=budget)
-        return self.runtime.call("read" if self.runtime.has_function("read") else "call", data, budget=budget)
+        return self._invoke("read", data, budget)
 
     def has_safe(self):
         return self.runtime is not None and self.runtime.has_function("safe")

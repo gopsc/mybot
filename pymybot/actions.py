@@ -61,10 +61,11 @@ class _CallSink:
 
 
 class ActionRunner:
-    def __init__(self, registry, budget):
+    def __init__(self, registry, budget, *, echo=True, reflexes=None):
         self.registry = registry
         self.budget = budget
-        self._reflex_actions: dict[str, Matrix] = {}
+        self.echo = echo
+        self._reflex_actions: dict[str, Matrix] = dict(reflexes or {})
         self._execution_depth = 0
 
     def _prepare_scalars(self, matrices: list[Matrix], *, local=False):
@@ -351,7 +352,7 @@ class ActionRunner:
                     self._apply_capture(result, var, keys, path)
                 if action is None:
                     sink.add(result)
-                if device in echoes:
+                if self.echo and device in echoes:
                     print(dumps(result), flush=True)
                 self.budget.check()
             yield
@@ -532,6 +533,16 @@ class ActionRunner:
         wrapped = ScriptError(f"{exc}; reflex '{name}': {detail}")
         wrapped.reflex_context = True
         return wrapped
+
+    def invoke_reflex(self, name, public):
+        """Invoke a structure entry with no arguments, never a library's top-level actions."""
+        self._reflex_actions = dict(public)
+        steps = self._call_reflex_steps(self._reflex_actions[name], {}, _OutputCollector())
+        while True:
+            try:
+                next(steps)
+            except StopIteration as stop:
+                return stop.value
 
     def run(self, matrices: list[Matrix]) -> list[dict]:
         """Execute registered matrices; caller owns the enclosing run session."""

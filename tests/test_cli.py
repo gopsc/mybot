@@ -216,6 +216,18 @@ def invoke(capsys, *args):
     return code, json.loads(captured.out), captured.err
 
 
+def test_public_reflex_cli_static_and_compile(tmp_path, monkeypatch, capsys):
+    demo = ROOT / "demos" / "daemon_reflex"
+    monkeypatch.setattr(Robot, "active", forbid)
+    args = ["--source", "filesystem", "--robot", demo / "robot.sql", "--input", demo / "call.mt"]
+    code, result, _ = invoke(capsys, "check", *args, "--module-path", demo / "modules")
+    assert code == 0 and result["valid"] and not result["activated"]
+    output = tmp_path / "tick.cir.json"
+    code, result, err = invoke(capsys, "compile", *args, "--emit", "cir", "--output", output)
+    assert code == 0, (result, err)
+    assert "Tick" in output.read_text(encoding="utf-8")
+
+
 def forbid(*args, **kwargs):
     pytest.fail("Static/virtual CLI reached hardware or executed Lua")
 

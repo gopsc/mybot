@@ -65,6 +65,29 @@ About dialog mark.
 - **Status bar** — serve/MCP availability, busy state with an indeterminate
   progress indicator, active grants and notices.
 
+## UDP camera preview
+
+The middle workspace has **3D 场景** and **图传** tabs. On **图传**, select
+**开始接收** to bind to `127.0.0.1:9000` by default. Then start a camera sender;
+for a local simulation smoke test:
+
+```sh
+python -m pymybot.udp_camera send --device sim://camera
+```
+
+The picture is scaled to fit without cropping. The view shows the sender,
+resolution, frames received in the last second, and time since the latest
+complete frame. After two seconds without a new frame, the last frame is marked
+as stale; reception and display resume automatically when frames return.
+Switching back to 3D does not stop reception. **停止接收** or exiting the app
+releases the port. No CLI receiver or intermediate image file is needed.
+
+For a device on a trusted LAN, use **接收设置** while stopped: select the
+computer's local listening IP and port, enter the device's IP (and optionally
+its source port), and explicitly enable LAN reception. UDP video is not
+encrypted or authenticated. The listener never starts on its own, and these
+settings apply only to the current app session.
+
 ## Management console
 
 The GUI exposes the backend surface described in [cli.md](cli.md) and

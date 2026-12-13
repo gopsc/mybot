@@ -57,6 +57,12 @@ HAL; native bus handles remain usable by Lua device drivers. Python I2C/SPI/UART
 open virtual declarations as in-memory HAL handles with physical access disabled;
 Lua device drivers retain their existing `virtbus` models and per-runtime isolation.
 Existing Daemon chunks remain Lua-only and reject Python-selected drivers.
+A structure can also schedule a Python/Lua device variable or imported Reflex
+with `Daemon(name, target, interval)`. Treat SQL `INCLUDE` dependencies as part
+of the trusted structure: loading definitions does not run top-level actions,
+but activating the robot starts scheduled calls, including during `sample`.
+Hardware confirmation still applies. Agent/MCP `read_variables` omits target
+Daemons' nested `last` receipts; it does not grant image access.
 
 ## System prompt ownership
 

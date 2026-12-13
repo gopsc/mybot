@@ -312,6 +312,43 @@ TCP 可直接由 MT 控制：结构只配置 `name`、`host`、`port`，动作�
 
 完整规则见 [驱动参考](../skills/pymybot-scripting/references/driver-lua.md)。
 
+### 结构 SQL 导入公共 Reflex 和后台调度
+
+结构里写 `INCLUDE '_behavior.mt';`，只导入该文件里的命名 `@Reflex`，不执行顶层动作。普通 MT 可以按名调用，普通 Daemon 也可以定期无参调用。下面是 `demos/daemon_reflex/robot.sql` 的核心写法：
+
+```sql
+INCLUDE '_behavior.mt';
+CREATE TABLE Counter (name String);
+INSERT INTO Counter (name) VALUES ('counter');
+CREATE TABLE Daemon (name String, target String, interval Number);
+INSERT INTO Daemon (name, target, interval) VALUES ('heartbeat', 'Tick', 100);
+```
+
+在仓库根目录运行以下命令，观察 `heartbeat` 连续三次发布的 `count` 和 `v0`。示例只使用内存计数器，不需要硬件或网络。
+
+```sh
+python -m pymybot sample --source filesystem --module-path demos/daemon_reflex/modules --robot demos/daemon_reflex/robot.sql --name heartbeat --count 3
+```
+
+将 `target` 改为 `counter` 即可直接调度驱动。`interval` 为每轮完成后的等待毫秒数；任务在机器人激活后运行，停用时停止。原有 Lua `chunk` 用法不变。[参数与快照说明](../skills/pymybot-scripting/references/daemon.md)。
+
+### UDP 回环与摄像头图传
+
+`demos/udp/modules/Udp.py` 是通用数据报驱动：结构 SQL 声明本地绑定和可选默认发送对端，MT 显式 `open` / `close`，用 `send_hex` / `recv_hex` 收发；一次接收最多一个数据报，`read` 只查状态。回环示例会收到 `00 FF 80`：
+
+```sh
+python -m pymybot run --source filesystem --module-path demos/udp/modules --robot demos/udp/loopback.sql --input demos/udp/loopback.mt
+```
+
+摄像头图传不经过 MT。常用入口是 GUI 中间的「图传」页：点击「开始接收」后，从终端运行下方发送命令即可看到画面，详见 [GUI 图传](gui.md#udp-camera-preview)。命令行接收器仅用于联调；用两个终端（先接收后发送）可把模拟摄像头的首个完整 JPEG 保存到当前目录：
+
+```sh
+python -m pymybot.udp_camera receive --output received.jpg --frames 1
+python -m pymybot.udp_camera send --device sim://camera --frames 1
+```
+
+去掉 `--frames` 可持续收发，接收端反复覆盖指定输出；发送默认 `640×480`、目标 `10 fps`、JPEG 质量 `75`。真机用 `--device 0`（Linux 可用 `/dev/video0`，需 `camera` 可选依赖）和 `--allow-hardware`；仿真可另传 `--world` 和可选 `--structure`。两台机器联调时，两端都需显式 `--allow-hardware`、通过 `--bind-host` 绑定各自的局域网 IP，并通过 `--peer-host` 指定对方 IP。接收端可选 `--peer-port` 进一步限制来源（发送端需固定 `--bind-port`）。协议不加密、不认证，只用于可信网络；缺片超时丢弃，不重传。
+
 ## 安全边界
 
 默认关掉，需要时再打开。这不是为了显得谨慎，而是因为硬件动作很难撤回。

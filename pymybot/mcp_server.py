@@ -338,7 +338,7 @@ async def _run(out, stop, *, timeout, allow_execution, **config):
 
 def run_server(stop, *, robot_path, scripts_dir, module_paths=None, camera_src_root=None,
                vars=None, allow_execution=False, allow_hardware=False, read_vars=(), camera_vars=(),
-               timeout=180, skills_dir=None):
+               timeout=180, skills_dir=None, structure_base=None):
     """Serve MCP on stdout; exits with a stderr diagnostic instead of JSON."""
     if allow_hardware and not allow_execution:
         raise ValueError("--allow-hardware requires --allow-execution")
@@ -352,7 +352,7 @@ def run_server(stop, *, robot_path, scripts_dir, module_paths=None, camera_src_r
     try:
         with _protocol_output() as out:
             asyncio.run(_run(out, stop, timeout=timeout, allow_execution=allow_execution,
-                             robot_path=robot_path, scripts_dir=scripts_dir,
+                             robot_path=robot_path, scripts_dir=scripts_dir, structure_base=structure_base,
                              module_paths=module_paths, camera_src_root=camera_src_root,
                              vars=vars, allow_hardware=allow_hardware, read_vars=read_vars,
                              camera_vars=camera_vars, skills=skills))

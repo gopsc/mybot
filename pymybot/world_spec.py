@@ -997,7 +997,7 @@ def parse_structure_topology(text):
     """
     from .sql import load_structure
 
-    tables = load_structure(text)
+    tables = load_structure(text, topology_only=True)
 
     def rows(name):
         table = tables.get(name)

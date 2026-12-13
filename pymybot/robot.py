@@ -6,13 +6,14 @@ import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .actions import ActionRunner
-from .errors import DriverError, ScriptError
+from .errors import BudgetExceeded, DriverError, ScriptError
 from .expr import Expression, expr_body
 from .hardware import Alias, Budget, DriverVariable, FLOW, Metadata, NativeStopEvent, Number, Registry, parse_digits, safe_ident
-from .include import expand_includes
+from .include import expand_includes, with_public_reflexes
 from .matrix import Matrix, parse_matrices
 from .paths import asset_path
 from .sql import apply_statement, load_structure, parse_sql
@@ -60,8 +61,8 @@ def module_roots(paths=None):
 
 class Robot:
     def __init__(self, sql_text, *, module_paths=None, camera_src_root=None, stop_event=None, allow_hardware=False,
-                 vars=None, sim=None, world_spec=None):
-        self.tables = load_structure(check_script(sql_text))
+                 vars=None, sim=None, world_spec=None, base_dir=None, structure_expander=None):
+        self.tables = load_structure(check_script(sql_text), base_dir=base_dir, expander=structure_expander)
         self.bindings = check_bindings(vars)
         self.module_paths = module_roots(module_paths)
         self.registry = Registry()
@@ -88,6 +89,10 @@ class Robot:
         self.abort_reason = ""
         self._abort_receipt = None
         self._lock = threading.RLock()
+        self._targets = threading.Condition()
+        self._target_ticks = 0
+        self._targets_paused = True
+        self._pending_teardown = None
         self._metas = {}
 
     def _make_hal(self):
@@ -104,6 +109,7 @@ class Robot:
             data = stream.read(MAX_SCRIPT_BYTES + 1)
         if len(data) > MAX_SCRIPT_BYTES:
             raise ScriptError("Structure script exceeds 8 MiB")
+        kwargs.setdefault("base_dir", path.absolute().parent)
         robot = cls(data.decode("utf-8"), **kwargs)
         robot.structure_path = str(path)
         return robot
@@ -176,6 +182,15 @@ class Robot:
             if table.name == "Daemon":
                 from .daemon import validate_config
                 config = validate_config({k: v for k, v in values.items() if v != "-"})
+                if "chunk" not in config:
+                    target = config["target"]
+                    if target in rows:
+                        if rows[target][0].name in {"Alias", "Vars", "Daemon"}:
+                            raise ScriptError(f"Daemon target '{target}' must be a driver or public Reflex")
+                    elif target not in tables.reflexes:
+                        raise ScriptError(f"Unknown Daemon target '{target}': expected driver or public Reflex")
+                    earlier.add(name)
+                    continue
                 self._module(config["chunk"])
                 drivers = [config["driver"]] if "driver" in config else []
                 drivers.extend(device.split("@", 1)[0] for device in config.get("devices", "").split("|") if device)
@@ -252,6 +267,9 @@ class Robot:
                     raise ScriptError(f"Single-consumer conflict: '{consumer}' and '{claims[key]}'")
                 claims[key] = consumer
             earlier.add(name)
+        if getattr(tables, "reflexes", None):
+            from .compiler.sema import check_matrices
+            check_matrices(list(tables.reflexes.values()), tables, library=True)
         return rows
 
     def _new_runtime(self, **kwargs):
@@ -276,7 +294,8 @@ class Robot:
                              round_to=parse_digits(values.get("round"), name=name, column="round"))
             elif table.name == "Daemon":
                 from .daemon import DaemonVariable
-                var = DaemonVariable(name, {k: v for k, v in values.items() if v != "-"}, self.registry, self._new_runtime, self.stop_event)
+                var = DaemonVariable(name, {k: v for k, v in values.items() if v != "-"},
+                                     self.registry, self._new_runtime, self.stop_event, dispatch=self._target_tick)
             else:
                 meta = Metadata(table, row, self.registry)
                 controllers, triggers = [], []
@@ -296,6 +315,46 @@ class Robot:
                 self._metas[name].seed()
         return created
 
+    def _resume_targets(self):
+        with self._targets:
+            self._targets_paused = False
+            self._targets.notify_all()
+
+    def _target_tick(self, daemon):
+        # Robot.run holds the lifecycle lock for the entire foreground script.
+        # Don't queue behind it: a script can itself be waiting on a sample.
+        with self._targets:
+            while self._targets_paused and not daemon.stopping:
+                self._targets.wait(0.025)
+            if daemon.stopping:
+                raise BudgetExceeded("Daemon stopped")
+            self._target_ticks += 1
+        try:
+            budget = Budget(self.stop_event, 30, daemon.cancel)
+            drivers = [v for v in self.registry.values() if isinstance(v, DriverVariable)]
+            for driver in drivers:
+                driver.budget = budget
+            try:
+                with self.registry.session():
+                    budget.check()
+                    target = self.registry.get(daemon.target)
+                    if isinstance(target, DriverVariable):
+                        result = target.play({})
+                    elif target is None and daemon.target in self.tables.reflexes:
+                        runner = ActionRunner(self.registry, budget, echo=False)
+                        result = runner.invoke_reflex(daemon.target, self.tables.reflexes)
+                    else:
+                        raise ScriptError(f"Invalid Daemon target '{daemon.target}'")
+                    budget.check()
+                    return result
+            finally:
+                for driver in drivers:
+                    driver.budget = None
+        finally:
+            with self._targets:
+                self._target_ticks -= 1
+                self._targets.notify_all()
+
     def active(self):
         with self._lock:
             if self.aborted or self.state == "Aborted":
@@ -304,7 +363,8 @@ class Robot:
                 raise ScriptError(f"Cannot activate robot in state {self.state}")
             rows = self._validate(self.tables)
             if self.state == "Inactive":
-                if any(var.kind == "daemon" and not var._done.is_set() for var in self.registry.values()):
+                if ((self._pending_teardown is not None and self._pending_teardown.is_alive())
+                        or any(var.kind == "daemon" and not var._done.is_set() for var in self.registry.values())):
                     raise DriverError("Cannot reactivate while a daemon worker is still exiting")
                 self.hal = self._make_hal()
             self.registry = Registry()
@@ -315,6 +375,7 @@ class Robot:
                 for var in self.registry.values():
                     Budget(self.stop_event).check()
                     var.build()
+                self._resume_targets()
             except BaseException:
                 if self.stop_event.is_set():
                     self.abort("activation-stopped")
@@ -333,13 +394,35 @@ class Robot:
         daemons = [var for var in reversed(variables) if var.kind == "daemon"]
         grace = self.deactivate_grace_ms if grace_ms is None else grace_ms
         deadline = time.monotonic() + grace / 1000
-        for var in daemons:
-            var.request_stop(deadline)
-        safe_failures = []
-        if safe_reason is not None:
-            safe_failures = self._safe_all(variables, safe_reason)
+        with self._targets:
+            self._targets_paused = True
+            for var in daemons:
+                var.request_stop(deadline)
+            self._targets.notify_all()
         failures = []
-        for var in daemons + [var for var in reversed(variables) if var.kind != "daemon"]:
+        targets = [var for var in daemons if getattr(var, "target", None) is not None]
+        for var in targets:
+            try:
+                var.destroy()
+            except Exception as exc:
+                failures.append(str(exc))
+        if any(not var._done.is_set() for var in targets):
+            # A non-cooperative native call cannot be killed. Never close its
+            # driver concurrently, even when the caller's grace period expired.
+            def finish():
+                for worker in targets:
+                    worker._done.wait()
+                self._release_devices(variables, safe_reason, [])
+
+            self._pending_teardown = threading.Thread(target=finish, name="daemon-cleanup", daemon=True)
+            self._pending_teardown.start()
+            return (["safe() deferred until target worker exits"] if safe_reason else []), failures
+        return self._release_devices(variables, safe_reason, failures)
+
+    def _release_devices(self, variables, safe_reason, failures):
+        safe_failures = self._safe_all(variables, safe_reason) if safe_reason is not None else []
+        chunks = [v for v in reversed(variables) if v.kind == "daemon" and getattr(v, "target", None) is None]
+        for var in chunks + [var for var in reversed(variables) if var.kind != "daemon"]:
             try:
                 var.destroy()
             except Exception as exc:
@@ -453,6 +536,8 @@ class Robot:
                     raise ScriptError("LLVM execution requires pymybot[compiler] and executable memory")
             matrices = (executable.matrices if executable is not None else
                         expand_includes(parse_matrices(script_text), Path(base_dir), vars))
+            if executable is None:
+                matrices = with_public_reflexes(matrices, self.tables.reflexes)
             with self.registry.session():
                 runner = ActionRunner(self.registry, budget)
                 runner.declare_scalars(matrices)
@@ -510,6 +595,9 @@ class Robot:
             value = table.inherited(row, j)
             if FLOW.fullmatch(col) and value != "-":
                 refs.add(value)
+            elif (table.name == "Daemon" and col == "target" and value != "-"
+                  and ("chunk" not in table.header or table.inherited(row, table.header.index("chunk")) in {"-", ""})):
+                refs.add(value)
             elif table.name == "Daemon" and col == "sources" and value != "-":
                 refs.update(s.strip() for s in re.split(r"[,|]", value))
             elif value.startswith("$"):
@@ -563,10 +651,26 @@ class Robot:
     def _refresh_flow_refs(self):
         self.registry.flow_refs = {target.name for var in self.registry.values() if isinstance(var, DriverVariable) for target in var.controllers + var.triggers}
 
+    @contextmanager
+    def _pause_targets(self, cancel):
+        # No target may observe staged rows or an in-progress rollback. A
+        # newly inserted worker also waits here until the transaction commits.
+        if self.state != "Active":
+            raise ScriptError("Hot SQL requires an active robot")
+        budget = Budget(self.stop_event, 2, cancel)
+        try:
+            with self._targets:
+                self._targets_paused = True
+                while self._target_ticks:
+                    budget.check()
+                    self._targets.wait(0.025)
+            yield
+        finally:
+            if self.state == "Active":
+                self._resume_targets()
+
     def apply_sql(self, sql, *, cancel=None):
-        with self._lock:
-            if self.state != "Active":
-                raise ScriptError("Hot SQL requires an active robot")
+        with self._lock, self._pause_targets(cancel):
             budget = Budget(self.stop_event, cancel=cancel)
             budget.check()
             statements = parse_sql(check_script(sql))
@@ -603,6 +707,10 @@ class Robot:
             removed = (old_rows.keys() - new_rows.keys()) | updates
             added = (new_rows.keys() - old_rows.keys()) | (updates & new_rows.keys())
             for name, (table, row) in new_rows.items():
+                if name not in added and table.name == "Daemon":
+                    target = self.registry.require(name).target
+                    if target in self.tables.reflexes and target not in old_rows and target in added:
+                        raise ScriptError(f"Cannot shadow active Daemon target '{target}' with a new device")
                 overlap = self._references(table, row) & removed
                 if overlap:
                     raise ScriptError(f"Cannot delete/update {sorted(overlap)}: still referenced by '{name}'")
@@ -628,7 +736,7 @@ class Robot:
                         var.budget = action_budget
                     try:
                         with self.registry.session():
-                            ActionRunner(self.registry, action_budget).dispatch(action)
+                            ActionRunner(self.registry, action_budget, reflexes=candidate.reflexes).dispatch(action)
                     finally:
                         for var in driver_vars:
                             var.budget = None

@@ -396,7 +396,8 @@ class Server:
         bindings = params.bindings("vars")
         scripts_dir = params.text("scriptsDir")
         world_path = params.text("world")
-        if (params.text("source") or "filesystem") == "dnfs":
+        from_dnfs = (params.text("source") or "filesystem") == "dnfs"
+        if from_dnfs:
             robot_path, module_paths, scripts_dir, _prompts, dnfs_world, _root = _resolve_dnfs(
                 params, robot_path, module_paths)
             world_path = world_path or dnfs_world
@@ -415,7 +416,8 @@ class Server:
             text = read_file(path)
             sim = _world_rig(world_path, text)
             robot = Robot(text, module_paths=module_paths, camera_src_root=camera,
-                          allow_hardware=allow_hardware, vars=bindings, sim=sim)
+                          allow_hardware=allow_hardware, vars=bindings, sim=sim,
+                          base_dir=scripts_dir if from_dnfs else path.parent)
             robot.structure_path = str(path)
             holder["robot"] = robot
             if cancel.is_set():
@@ -932,6 +934,7 @@ class Server:
             sim = await asyncio.to_thread(_world_rig, key.get("world"), structure)
             executor = RobotExecutor(key["robot"], module_paths=key["modulePaths"] or None,
                                      camera_src_root=key["cameraSrcDir"], scripts_dir=key["scriptsDir"],
+                                     structure_base=key["scriptsDir"] if "dnfsRoot" in key else None,
                                      allow_hardware=key["allowHardware"], read_vars=key["readVars"],
                                      camera_vars=key["cameraVars"], vars=key["vars"], skills=skills,
                                      sim=sim,
