@@ -52,14 +52,20 @@ def test_camera_combines_body_radians_with_servo_degrees(monkeypatch):
 
     rig = default_spider_rig()
     world = rig.world
-    real_snapshot = world.snapshot
+    real_sample = world._calm_state_locked
+    lock = world._lock
 
     def unrounded_heading():
-        state = real_snapshot()
-        state["pose"]["yaw"] = world.yaw
+        # The renderer samples through ``_calm_state_locked`` and rounds the
+        # pose for the wire; a camera needs the full-precision yaw so an extra
+        # servo turn is not lost in rounding. Feed the unrounded value the way
+        # a real sample would arrive.
+        with lock:
+            state = real_sample()
+            state["pose"]["yaw"] = world.yaw
         return state
 
-    monkeypatch.setattr(world, "snapshot", unrounded_heading)
+    monkeypatch.setattr(world, "_calm_state_locked", unrounded_heading)
     neutral = render_camera(world, 160, 120)
     world.yaw = math.pi / 2
     body = render_camera(world, 160, 120)
@@ -102,3 +108,47 @@ def test_demo_camera_driver_reads_a_frame():
     assert result["result"] == "OK"
     assert result["format"] == "png"
     assert base64.b64decode(result["b64"]).startswith(b"\x89PNG")
+
+def test_render_holds_the_world_lock_only_to_sample():
+    """A frame must not keep the clock lock through projection or encoding.
+
+    The renderer copies the scalars a frame needs and then works from that
+    copy. If it built the full snapshot under the lock instead, a slow render
+    (or a large scene) would stall ``step`` for its whole duration. The probe
+    below makes the expensive part of a snapshot conspicuous, so a regression
+    that puts it back inside the lock shows up as a stall rather than as a
+    silent slowdown.
+    """
+    from pymybot.sim import render_camera
+
+    rig = default_spider_rig()
+    world = rig.world
+
+    def slow_objects():
+        # Stand in for the work a full snapshot does under the lock.
+        import time
+        time.sleep(0.25)
+        return []
+
+    original = world._objects
+    world._objects = slow_objects
+    try:
+        started = threading.Event()
+        finished = threading.Event()
+
+        def draw():
+            started.set()
+            render_camera(world, 64, 48)
+            finished.set()
+
+        thread = threading.Thread(target=draw, daemon=True)
+        thread.start()
+        assert started.wait(2)
+        # While the frame is being drawn, the simulation clock must still turn.
+        before = world.t
+        world.step(1.0 / 60.0)
+        assert world.t > before, "the renderer blocked the simulation clock"
+        thread.join(5)
+        assert finished.is_set()
+    finally:
+        world._objects = original

@@ -6,6 +6,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The simulator camera copies only the pose and joint scalars a frame needs
+  while it holds the world lock, instead of building the full snapshot there.
+  Projection, GL setup and PNG encoding already ran outside the lock; the
+  object and scene descriptions no longer run inside it, so a slow frame no
+  longer stalls the simulation clock. The rendered result is unchanged.
+
 ## [0.10.1] – 2026-12-13
 
 ### Changed
