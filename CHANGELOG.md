@@ -6,17 +6,41 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The simulator camera copies only the pose and joint scalars a frame needs
+  while it holds the world lock, instead of building the full snapshot there.
+  Projection, GL setup and PNG encoding already ran outside the lock; the
+  object and scene descriptions no longer run inside it, so a slow frame no
+  longer stalls the simulation clock. The rendered result is unchanged.
+
 ## [0.10.1] – 2026-12-13
 
 ### Changed
 
 - Use white floor tiles with dark seams in the simulator and its camera views.
+- A scene entry may choose the physics solver for the whole scene (`[physics]` at
+  the top level, `backend` only), so switching between `kinematic` and `mujoco`
+  no longer means editing every shared model file. Explicit scene fields override
+  the primary model; mass, joints and wiring still belong to the models.
+
+### Added
+
+- Reusable rigid-body models: a model can declare `[physics.rigid_body]` with
+  `motion = "static" | "dynamic"`, a shape (`box` / `cylinder` / `sphere`),
+  size, centre, mass and friction. Passive instances share the scene's solver and
+  may move under contact. Models that declare no rigid body remain visual only.
 
 ### Fixed
 
 - Show the first simulator frame without requiring a model switch, including on
-  Windows when the selected world uses MuJoCo.
+  Windows when the selected world uses MuJoCo. The server preloads NumPy before
+  blocking on stdin, so the preview no longer arrives before the canvas opens.
 - Refresh the simulator when passive objects move even if the robot stays still.
+- Keep the orbit camera in place when a new snapshot carries an unchanged scene
+  revision, instead of snapping back to the default view.
+- Initialize the optional MuJoCo claw tendon and equality sections explicitly, so
+  a claw-free model never references unbuildable sections.
 
 ## [0.10.0] – 2026-12-13
 
@@ -29,6 +53,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Paired physical fingers use existing servo channels. Claw snapshots identify
   shared contacts. A regression exercises lifting, moving and releasing a block
   initially placed between the fingers; it does not perform autonomous targeting.
+
+### Note
+
+- Masses, servo gains, torque limits and contact parameters are demonstration
+  assumptions. They are not calibrated against a physical robot.
 
 ## [0.9.1] – 2026-12-13
 

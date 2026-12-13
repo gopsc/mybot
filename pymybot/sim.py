@@ -642,32 +642,53 @@ class SimWorld:
             ]
         return scene
 
+    def _calm_state_locked(self):
+        """Copy the scalar state a renderer needs, and nothing more.
+
+        A caller must already hold ``self._lock``. Keeping this separate from
+        :meth:`snapshot` is what lets the camera take a consistent sample
+        without holding the lock through projection and PNG encoding: the
+        simulation clock keeps ticking at ``dt`` while a frame is drawn, so a
+        slow render cannot stall the world.
+        """
+        return {
+            "t": round(self.t, 4),
+            "pose": {"x": round(self.x, 4), "y": round(self.y, 4),
+                     "z": round(self.z, 4), "yaw": round(self.yaw, 4),
+                     "roll": round(self.roll, 4), "pitch": round(self.pitch, 4)},
+            "joints": [round(value, 3) for value in self.joints],
+        }
+
     def snapshot(self):
         with self._lock:
-            gimbal = {}
-            for joint in self.shape.joints:
-                if joint.role in ("gimbal_yaw", "gimbal_pitch"):
-                    gimbal[joint.role] = self._joint_value(joint)
-            return {
-                "schema_version": 2,
-                "t": round(self.t, 4),
-                "pose": {"x": round(self.x, 4), "y": round(self.y, 4),
-                         "z": round(self.z, 4), "yaw": round(self.yaw, 4),
-                         "roll": round(self.roll, 4), "pitch": round(self.pitch, 4)},
-                "velocity": {"x": round(self.vx, 4), "y": round(self.vy, 4),
-                             "z": round(self.vz, 4)},
-                "contact": bool(self.contact),
-                "joints": [round(value, 3) for value in self.joints],
-                "gimbal": {"yaw": gimbal.get("gimbal_yaw", 0.0),
-                           "pitch": gimbal.get("gimbal_pitch", 0.0)},
-                "objects": self._objects(),
-                "scene": self.scene(),
-                **({"claws": self._engine.claw_state()} if self._engine is not None and self._engine.claws else {}),
-                **({"robot_geometry": self._engine.robot_geometry()}
-                   if self._engine is not None and self.shape.legs else {}),
-                **({"instance_poses": self._engine.instance_poses()}
-                   if self._engine is not None and self.instances else {}),
-            }
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self):
+        """Build the full snapshot. The caller holds ``self._lock``."""
+        gimbal = {}
+        for joint in self.shape.joints:
+            if joint.role in ("gimbal_yaw", "gimbal_pitch"):
+                gimbal[joint.role] = self._joint_value(joint)
+        return {
+            "schema_version": 2,
+            "t": round(self.t, 4),
+            "pose": {"x": round(self.x, 4), "y": round(self.y, 4),
+                     "z": round(self.z, 4), "yaw": round(self.yaw, 4),
+                     "roll": round(self.roll, 4), "pitch": round(self.pitch, 4)},
+            "velocity": {"x": round(self.vx, 4), "y": round(self.vy, 4),
+                         "z": round(self.vz, 4)},
+            "contact": bool(self.contact),
+            "joints": [round(value, 3) for value in self.joints],
+            "gimbal": {"yaw": gimbal.get("gimbal_yaw", 0.0),
+                       "pitch": gimbal.get("gimbal_pitch", 0.0)},
+            "objects": self._objects(),
+            "scene": self.scene(),
+            **({"claws": self._engine.claw_state()} if self._engine is not None and self._engine.claws else {}),
+            **({"robot_geometry": self._engine.robot_geometry()}
+               if self._engine is not None and self.shape.legs else {}),
+            **({"instance_poses": self._engine.instance_poses()}
+               if self._engine is not None and self.instances else {}),
+        }
 
 
 class PoseSensor:
@@ -1153,10 +1174,13 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
     if not (1 <= w <= 8192 and 1 <= h <= 8192 and w * h <= 16 * 1024 * 1024):
         raise ValueError("camera dimensions exceed renderer limits")
     settings = camera or CameraSpec()
-    # Snapshot joint readback and the solver configuration in the same tick.
-    # Never hold the clock lock during GL setup, rendering or PNG encoding.
+    # Sample joint readback and the solver configuration in the same tick, and
+    # never hold the clock lock through GL setup, rendering or PNG encoding.
+    # Only the scalars a frame needs are copied: building the full snapshot here
+    # would run the object and scene descriptions under the lock, which is CPU
+    # time the simulation clock would have to wait for.
     with world._lock:
-        state = world.snapshot()
+        state = world._calm_state_locked()
         engine = world._engine
         if engine is not None:
             from copy import copy

@@ -131,6 +131,62 @@ def test_a_body_without_legs_rests_on_the_ground():
     assert abs(world.roll) < 1e-6 and abs(world.pitch) < 1e-6
 
 
+def test_a_legless_world_settles_on_the_ground_and_stays_there():
+    """A legless body has no support above the floor, so nothing holds it up.
+
+    ``stand_height`` describes how high a *legged* body carries its chassis.
+    A body with nothing to stand on has no such support, so the only height it
+    can rest at is ``ground_height``. Reported once as a defect, then disproved
+    by running it: the body does not bob between ``ground_height`` and
+    ``stand_height``. It falls if started above the floor and then stays put.
+    This test keeps the guard in ``_support_height`` from being lost to a
+    refactor, and pins the fact that it holds the body down rather than lifting
+    it to a leg height that does not exist.
+    """
+    shape = BodyShape(joints=(), legs=(), physics=PhysicsSpec())
+    assert shape.physics.stand_height > shape.physics.ground_height
+    world = SimWorld(shape=shape, y=shape.physics.stand_height)
+    velocities, contacts, heights = [], [], []
+    for _ in range(120):
+        world.step(1.0 / 60.0)
+        heights.append(world.y)
+        velocities.append(world.vy)
+        contacts.append(world.contact)
+    # Dropped from the leg height, it lands and stays landed.
+    assert world.y == pytest.approx(shape.physics.ground_height, abs=1e-3)
+    assert min(heights) >= shape.physics.ground_height - 1e-9
+    assert all(contact for contact, height in zip(contacts, heights)
+               if height <= shape.physics.ground_height + 1e-6), "contact lost on the floor"
+    # The tail of the run is at rest: no bounce, no climb back to a leg height.
+    tail = heights[-30:]
+    assert max(tail) - min(tail) < 1e-6, "the body kept bouncing"
+    assert all(vy == 0.0 for vy in velocities[-30:])
+
+
+def test_a_legless_world_starting_on_the_floor_never_leaves_it():
+    """The shipped planter spec starts at 0.0 and must not be lifted at all."""
+    shape = BodyShape(joints=(), legs=(), physics=PhysicsSpec())
+    world = SimWorld(shape=shape, y=0.0)
+    for _ in range(120):
+        world.step(1.0 / 60.0)
+        assert world.y < (shape.physics.stand_height + shape.physics.ground_height) / 2
+    assert world.y == pytest.approx(shape.physics.ground_height, abs=1e-3)
+
+
+def test_a_planter_world_stands_on_the_floor():
+    """The shipped legless demo settles, rather than drifting up its leg height."""
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import load_world_spec
+
+    spec = load_world_spec("demos/sim_planter/planter.toml")
+    assert not spec.shape.legs
+    world = build_rig_from_spec(spec).world
+    for _ in range(120):
+        world.step(1.0 / 60.0)
+    assert world.y == pytest.approx(spec.shape.physics.ground_height, abs=0.005)
+    assert world.contact
+
+
 def test_an_explicit_grouping_still_wins():
     """A world that states which legs balance which outranks the plane fit."""
     targets = list(SPIDER_SHAPE.neutrals)
