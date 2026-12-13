@@ -122,6 +122,29 @@ def setup(tmp_path):
                            made=made, options=options)
 
 
+def test_operator_parallel_schedule_runs_real_script_without_model_overrides(tmp_path):
+    robot = tmp_path / "robot.sql"
+    robot.write_text("CREATE TABLE Timer(name String); INSERT INTO Timer(name) VALUES('t');")
+    script = ("@Reflex(r)\nt.delay; $(n);\n@\n@Parallel\n@Action\nr.n; 80;\n@\n"
+              + "@Action\nr.n; 0;\n@\n" * 16 + "@\n")
+    (tmp_path / "timer.mt").write_text(script)
+
+    async def scenario():
+        executor = RobotExecutor(robot, scripts_dir=tmp_path, module_paths=[FIXTURE_ASSETS / "modules"],
+                                 parallel_depth="path", parallel_yield="action", parallel_wait="timer")
+        try:
+            await executor.start()
+            denied = await executor.call("run_action_script", {"script": "timer.mt", "parallel_wait": "blocking"})
+            assert not denied["ok"] and not denied["executed"]
+            result = await executor.call("run_action_script", {"script": "timer.mt"})
+            assert result["ok"], result
+            assert [r["slept"] for r in result["data"]["outputs"]] == [0] * 16 + [80]
+        finally:
+            await executor.close()
+
+    asyncio.run(scenario())
+
+
 def rejected(result):
     assert result["ok"] is False
     assert result["executed"] is False

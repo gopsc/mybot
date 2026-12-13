@@ -183,6 +183,10 @@ class DriverRuntime:
                 milliseconds = float(values[0])
                 if math.isfinite(milliseconds) and milliseconds > 0:
                     remaining = min(milliseconds, 4294967)
+                    timer = getattr(self.budget, "deferred_timer", None)
+                    if timer is not None and timer.runtime is self:
+                        timer.milliseconds += remaining
+                        return 0
                     while remaining > 0:
                         self._check()
                         duration = min(remaining, 50)

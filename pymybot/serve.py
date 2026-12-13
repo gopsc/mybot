@@ -78,6 +78,12 @@ class Params:
         except SecurityError as exc:
             raise RpcError(INVALID_PARAMS, f"'{key}': {exc}") from None
 
+    def choice(self, key, default, *choices):
+        value = self.text(key, default, cap=32)
+        if value not in (default, *choices):
+            raise RpcError(INVALID_PARAMS, f"'{key}' must be one of {', '.join((default, *choices))}")
+        return value
+
     def text_or_strings(self, key, default=None, cap=MAX_BODY):
         """A value that may arrive as one string or as a list of them.
 
@@ -850,6 +856,9 @@ class Server:
             "baseUrl": params.text("baseUrl", cap=2048), "apiKeyEnv": params.text("apiKeyEnv", cap=256),
             "readVars": params.strings("readVars", ident=True), "cameraVars": params.strings("cameraVars", ident=True),
             "allowActions": params.flag("allowActions"), "allowHardware": params.flag("allowHardware"),
+            "parallelDepth": params.choice("parallelDepth", "shared", "path"),
+            "parallelYield": params.choice("parallelYield", "row", "action"),
+            "parallelWait": params.choice("parallelWait", "blocking", "timer"),
             "vars": params.bindings("vars"),
             "timeout": params.seconds("timeout", 180), "maxRequests": params.integer("maxRequests", 1, 100, 8),
             "maxToolCalls": params.integer("maxToolCalls", 1, 1000, 16),
@@ -1036,6 +1045,9 @@ class Server:
                                      allow_hardware=key["allowHardware"], read_vars=key["readVars"],
                                      camera_vars=key["cameraVars"], vars=key["vars"], skills=skills,
                                      sim=sim, shared_owner=self.gui_executor,
+                                     parallel_depth=key.get("parallelDepth", "shared"),
+                                     parallel_yield=key.get("parallelYield", "row"),
+                                     parallel_wait=key.get("parallelWait", "blocking"),
                                      workspace_dir=workspace, enable_shell=key["enableShell"],
                                      sandbox=config.sandbox_mode, debug_tool_errors=config.debug_tool_errors)
 

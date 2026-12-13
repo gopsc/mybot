@@ -799,7 +799,25 @@ def _row_path(fn, edges, starts, observed, req, code, begin, end, label):
             b, index, last, child = state
             instructions = fn.blocks[b]
             if index == len(instructions):
-                todo.extend((dst, 0, last, child) for dst in _child_choice(fn, b, child) if dst in edges[b])
+                # A dispatch returning WAIT (2) owns a continuation at the
+                # same dispatch PC, just like a suspended child. Admit only
+                # the equality edge of the actual, last observed dispatch.
+                wait_edge = None
+                if b in fn.branch:
+                    cond, yes, no = fn.branch[b]
+                    cmp = fn.defs.get(cond)
+                    if cmp is not None and cmp.opcode == "icmp":
+                        value, status = _ops(cmp)
+                        owner = fn.defs.get(value)
+                        if (_const(status) == 2 and observed.get(owner) == last and owner in fn.calls
+                                and fn.calls[owner].name in {"dispatch_device", "row_dispatch"}):
+                            if "icmp eq " in str(cmp):
+                                wait_edge = yes
+                            elif "icmp ne " in str(cmp):
+                                wait_edge = no
+                for dst in _child_choice(fn, b, child):
+                    if dst in edges[b]:
+                        todo.append((dst, 0, last, child or dst == wait_edge))
                 continue
             inst = instructions[index]
             call = fn.calls.get(inst)
@@ -1086,8 +1104,8 @@ def _cursor_rank(f, fid, pc, count, cuts):
 
 def _resume_targets(f, program, fid, cuts):
     code = program.functions[fid].code
-    expected = {0}
-    suspend_sites = {}
+    suspend_sites = program.functions[fid].idle_backedges() if fid else {}
+    expected = {0, *suspend_sites.values()}
     for pc, ins in enumerate(code):
         if ins.op in {"DISPATCH_DEVICE", "PAR_STEP", "ROW_YIELD"}:
             dest = pc + 1 if ins.op == "ROW_YIELD" else pc

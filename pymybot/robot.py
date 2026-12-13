@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .actions import ActionRunner
+from .actions import ActionRunner, check_parallel_depth, check_parallel_wait, check_parallel_yield
 from .errors import BudgetExceeded, DriverError, ScriptError
 from .expr import Expression, expr_body
 from .hardware import Alias, Budget, DriverVariable, FLOW, Metadata, NativeStopEvent, Number, Registry, parse_digits, safe_ident
@@ -518,20 +518,30 @@ class Robot:
         else:
             self.tables[table] = Matrix(table, [["name"], [name]])
 
-    def run(self, script_text, *, base_dir=".", vars=None, timeout=180, cancel=None, backend="auto"):
+    def run(self, script_text, *, base_dir=".", vars=None, timeout=180, cancel=None, backend="auto",
+            parallel_depth="shared", parallel_yield="row", parallel_wait="blocking"):
+        """Run MT. Opt in to parallel_wait='timer' only for pure Lua Timer drivers.
+
+        Their HAL sleeps defer receipt delivery, not arbitrary Lua code. Use
+        parallel_yield='action' to skip redundant pure Reflex return turns.
+        """
         with self._lock:
             if self.state != "Active":
                 raise ScriptError("Robot is not active")
             check_script(script_text)
             if backend not in {"auto", "interpreter", "llvm"}:
                 raise ScriptError(f"Unknown execution backend {backend!r}")
+            check_parallel_depth(parallel_depth)
+            check_parallel_yield(parallel_yield)
+            check_parallel_wait(parallel_wait)
             executable = None
             budget = Budget(self.stop_event, timeout, cancel)
             budget.check()
             if backend != "interpreter":
                 from .compiler.backend import llvm_available, prepare
                 if llvm_available():
-                    executable = prepare(script_text, self.tables, base_dir, vars)
+                    executable = prepare(script_text, self.tables, base_dir, vars,
+                                         parallel_depth=parallel_depth, parallel_yield=parallel_yield, parallel_wait=parallel_wait)
                 elif backend == "llvm":
                     raise ScriptError("LLVM execution requires pymybot[compiler] and executable memory")
             matrices = (executable.matrices if executable is not None else
@@ -539,7 +549,7 @@ class Robot:
             if executable is None:
                 matrices = with_public_reflexes(matrices, self.tables.reflexes)
             with self.registry.session():
-                runner = ActionRunner(self.registry, budget)
+                runner = ActionRunner(self.registry, budget, parallel_depth=parallel_depth, parallel_yield=parallel_yield, parallel_wait=parallel_wait)
                 runner.declare_scalars(matrices)
                 for name, value in (vars or {}).items():
                     existing = self.registry.get(name)

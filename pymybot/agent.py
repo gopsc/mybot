@@ -1669,6 +1669,9 @@ async def run_cli_agent(args, stop):
                                  structure_base=getattr(args, "structure_base", None),
                                  read_vars=args.read_var, camera_vars=args.camera_var, stop_event=stop,
                                  vars=getattr(args, "bindings", None),
+                                 parallel_depth=getattr(args, "parallel_depth", None) or "shared",
+                                 parallel_yield=getattr(args, "parallel_yield", None) or "row",
+                                 parallel_wait=getattr(args, "parallel_wait", None) or "blocking",
                                  skills=skills, workspace_dir=args.workspace_dir, enable_shell=args.enable_shell,
                                  sandbox=config.sandbox_mode, debug_tool_errors=config.debug_tool_errors)
         if args.enable_shell:

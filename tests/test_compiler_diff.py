@@ -17,7 +17,7 @@ from pymybot.matrix import parse_matrices
 pytest.importorskip("llvmlite.binding")
 
 
-def observe(source, root, native, stop_after=None, fail_check=None, *, opt=2):
+def observe(source, root, native, stop_after=None, fail_check=None, *, opt=2, parallel_yield="row"):
     registry = Registry()
     trace = []
     budget = Budget()
@@ -46,9 +46,9 @@ def observe(source, root, native, stop_after=None, fail_check=None, *, opt=2):
 
     for name in ("a", "b"):
         registry.add(Driver(name))
-    artifact = prepare(source, {}, root, opt=opt) if native else None
+    artifact = prepare(source, {}, root, opt=opt, parallel_yield=parallel_yield) if native else None
     matrices = artifact.matrices if native else expand_includes(parse_matrices(source), root)
-    runner = ActionRunner(registry, budget)
+    runner = ActionRunner(registry, budget, parallel_yield=parallel_yield)
     stdout = StringIO()
     outputs, error = None, None
     with redirect_stdout(stdout):
@@ -60,6 +60,185 @@ def observe(source, root, native, stop_after=None, fail_check=None, *, opt=2):
     bindings = {key: (var.kind, var.read()) for key, var in registry.items()
                 if var.kind in {"alias", "vars", "struct"}}
     return trace, outputs, bindings, error, stdout.getvalue()
+
+
+@pytest.mark.parametrize("opt", [0, 2])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_parallel_idle_iteration_allows_sibling_commit(tmp_path, opt, reverse):
+    wait = "@while(x==0)\n@if(x>0)\na.p; 1;\n@\n@\n"
+    write = "@Action\nb.p b.c; 7 $x=v;\n@\n"
+    source = ("@Vars\nname value; x 0;\n@\n@Parallel\n"
+              + (write + wait if reverse else wait + write) + "@\n@Action\na.p; $(x);\n@\n")
+    expected, actual = [observe(source, tmp_path, mode, fail_check=120, opt=opt) for mode in (False, True)]
+    assert expected == actual
+    assert expected[3] is None
+    assert expected[0] == [("b", {"p": 7}), ("a", {"p": 7})]
+    assert len(expected[1]) == 2
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_parallel_error_excludes_suspended_reflex(tmp_path, inside):
+    from pymybot import hardware
+
+    source = ("@Reflex(good)\na.p; 1; 2;\n@\n@Reflex(bad)\na.p; $(missing);\n@\n"
+              "@Parallel\n@Action\ngood.n; 1;\n@\n@Action\n"
+              + ("bad.n; 1;" if inside else "a.p; $(missing);") + "\n@\n@\n")
+    artifact = prepare(source, {}, tmp_path)
+    registry = Registry()
+    calls = []
+
+    class Probe:
+        name, kind = "a", "test"
+
+        def play(self, params):
+            calls.append(params["p"])
+            return {"result": "OK"}
+
+    registry.add(Probe())
+    initial = getattr(hardware._local, "reflex", 0)
+    messages = []
+    for native in (False, True):
+        runner = ActionRunner(registry, Budget())
+        with pytest.raises(ScriptError, match="missing") as exc:
+            if native:
+                artifact.run(runner)
+            else:
+                runner.run(artifact.matrices)
+        messages.append(str(exc.value))
+        assert getattr(hardware._local, "reflex", 0) == initial
+        assert registry.get("n") is None
+    assert calls == [1, 1]
+    assert messages[0] == messages[1]
+    assert "reflex 'good'" not in messages[1]
+    assert ("reflex 'bad'" in messages[1]) == inside
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_parallel_releases_finished_fork_before_long_sibling_returns(tmp_path, native):
+    import gc
+    import weakref
+
+    registry = Registry()
+    fork = registry.fork
+    views = []
+    released = []
+
+    def track_fork():
+        view = fork()
+        views.append(weakref.ref(view))
+        return view
+
+    class Probe:
+        name, kind = "dev", "test"
+
+        def play(self, params):
+            if params["p"] == 5:
+                gc.collect()
+                released.append([view() is None for view in views])
+            return {"v": params["p"]}
+
+    registry.fork = track_fork
+    registry.add(Probe())
+    source = ("@Reflex(step)\ndev.p; $(n);\n@\n@Parallel\n@Action\nstep.n step.c; 1 $x=v;\n@\n"
+              "@Action\ndev.p; 2; 3; 4; 5;\n@\n@\n@Action\ndev.p; $(x);\n@\n")
+    runner = ActionRunner(registry, Budget())
+    results = prepare(source, {}, tmp_path).run(runner) if native else runner.run(parse_matrices(source))
+    assert [item["v"] for item in results] == [1, 2, 3, 4, 5, 1]
+    assert released == [[True, False]]
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_parallel_path_depth_nested_limits_and_unwind(tmp_path, native, monkeypatch):
+    from pymybot import actions, hardware
+    from pymybot.compiler import runtime_abi
+
+    for module in (actions, runtime_abi):
+        monkeypatch.setattr(module, "MAX_LIVE_BRANCHES", 4)
+        monkeypatch.setattr(module, "MAX_LIVE_BLOCKS", 6)
+    runner = ActionRunner(Registry(), Budget(), parallel_depth="path")
+    initial = getattr(hardware._local, "reflex", 0)
+    calls = []
+
+    class Probe:
+        name, kind = "a", "test"
+
+        def play(self, params):
+            calls.append(params["p"])
+            return {"v": params["p"]}
+
+    runner.registry.add(Probe())
+    branch = "@Action\nr.n; 1;\n@\n"
+    definition = "@Reflex(r)\na.p; $(n);\n@\n"
+
+    def execute(body):
+        source = definition + "@Parallel\n" + body + "@\n"
+        if native:
+            return prepare(source, {}, tmp_path, parallel_depth="path").run(runner)
+        return runner.run(parse_matrices(source))
+
+    with pytest.raises(ScriptError, match="parallel branch limit"):
+        execute("@Parallel\n" + branch * 3 + "@\n" + branch)
+    assert not calls
+    with pytest.raises(ScriptError, match="live block limit"):
+        execute(branch * 3)
+    assert calls == [1, 1]
+    assert getattr(hardware._local, "reflex", 0) == initial
+    assert runner.live_branches == runner.live_blocks == 0
+    assert len(execute(branch * 2)) == 2
+
+
+def test_parallel_depth_cache_and_runner_must_match(tmp_path):
+    source = "@Parallel\n@Action\na.p; 1;\n@\n@\n"
+    legacy = prepare(source, {}, tmp_path)
+    isolated = prepare(source, {}, tmp_path, parallel_depth="path")
+    assert isolated is not legacy
+    assert prepare(source, {}, tmp_path, parallel_depth="shared") is legacy
+    with pytest.raises(ScriptError, match="parallel_depth"):
+        isolated.run(ActionRunner(Registry(), Budget()))
+
+
+@pytest.mark.parametrize("header,rows,expected", [
+    ("r.n", "1; 2;", [1, 3, 2, 4, 5, 6]),
+    ("r.n b.p", "1 10; 2 20;", [1, 3, 10, 4, 2, 5, 20, 6]),
+    ("b.p r.n", "10 1; 20 2;", [10, 1, 3, 4, 20, 2, 5, 6]),
+    ("r.n", "0; 2;", [3, 2, 4, 5, 6]),
+    ("r.n empty.n", "1 0; 2 0;", [1, 3, 2, 4, 5, 6]),
+])
+@pytest.mark.parametrize("custom", [False, True])
+def test_parallel_action_yield_traces(tmp_path, header, rows, expected, custom):
+    source = ("@Reflex(r)\n@if(n>0)\na.p; $(n);\n@\n@\n"
+              "@Reflex(empty)\n@if(n>0)\na.p; 9;\n@\n@\n"
+              f"@Parallel\n@Action\n{header}; {rows}\n@\n@Action\nb.p; 3; 4; 5; 6;\n@\n@\n")
+    results = [observe(source, tmp_path, mode, parallel_yield="action", fail_check=300 if custom else None)
+               for mode in (False, True)]
+    assert results[0] == results[1] and results[0][3] is None
+    assert [params["p"] for _, params in results[0][0]] == expected
+
+
+@pytest.mark.parametrize("opt", [0, 2])
+def test_parallel_action_yield_capture_echo_and_cancel(tmp_path, opt):
+    source = ("@Vars\nname value; x 0;\n@\n@Reflex(step)\na.p; $(n); $(n+1);\n@\n"
+              "@Parallel\n@while(x<4)\nstep.n step.c step.out; $(x+1) $x=v ?;\n@\n"
+              "@Action\nb.p; 10; 11; 12; 13; 14;\n@\n@\n@Action\na.p; $(x);\n@\n")
+    for allowed in range(320):
+        left, right = [observe(source, tmp_path, mode, fail_check=allowed, opt=opt, parallel_yield="action")
+                       for mode in (False, True)]
+        assert left == right, allowed
+        if left[3] is None:
+            break
+        assert left[3] is BudgetExceeded
+    else:
+        pytest.fail("Reflex loop did not finish")
+    assert [params["p"] for _, params in left[0]] == [1, 10, 2, 11, 3, 12, 4, 13, 14, 4]
+    assert len(left[1]) == 10 and len(left[4].splitlines()) == 2
+
+
+def test_parallel_conditional_loop_preserves_row_order(tmp_path):
+    source = ("@Vars\nname value; x 0;\n@\n@Parallel\n@while(x<2)\n@if(x<2)\n"
+              "a.p a.c; $(x+1) $x=v;\n@\n@\n@Action\nb.p; 3; 4;\n@\n@\n")
+    expected, actual = [observe(source, tmp_path, mode, fail_check=160) for mode in (False, True)]
+    assert expected == actual and actual[3] is None
+    assert [params["p"] for _, params in actual[0]] == [1, 3, 2, 4]
 
 
 @pytest.mark.parametrize("seed", range(16))

@@ -33,7 +33,7 @@ from ..config import ConfigError as UserConfigError, default_path as user_config
 from .config import GuiConfig, default_workspace, merge_args
 from .dialogs import (AboutDialog, CommandDialog, DoctorDialog, McpConfigDialog,
                       PromptPanel, ResourcePanel, SessionsDialog)
-from .editor import ScriptEditorPanel
+from .editor import ParallelOptions, ScriptEditorPanel
 from .scene3d import RobotScene3D
 from ..sim import spider_joint_args
 from .protocol import CANCELLED, CliCall, RpcError, ServeClient, cli_args, resolve_python
@@ -456,6 +456,8 @@ class App(QMainWindow):
         for toggle in (self.hardware_toggle, self.actions_toggle):
             toggle.toggled.connect(self.on_permission_toggle)
             form.addRow(toggle)
+        self.agent_parallel = ParallelOptions()
+        form.addRow(self.agent_parallel)
         self.read_vars_entry = QLineEdit(",".join(self.cfg.read_vars))
         self.camera_vars_entry = QLineEdit(",".join(self.cfg.camera_vars))
         form.addRow("读取变量", self.read_vars_entry)
@@ -1494,7 +1496,10 @@ class App(QMainWindow):
     def _agent_params(self, task):
         workspace = self.cfg.workspace or default_workspace()
         use_workspace = self.file_tools_toggle.isChecked() or self.shell_tools_toggle.isChecked()
+        schedule = self.agent_parallel.options()
         params = {
+            "parallelDepth": schedule["parallel_depth"], "parallelYield": schedule["parallel_yield"],
+            "parallelWait": schedule["parallel_wait"],
             "task": task, "role": self.cfg.role or None,
             "robot": self._robot_path(), "scriptsDir": self._scripts_root(),
             "source": self.cfg.source, "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),

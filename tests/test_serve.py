@@ -18,6 +18,7 @@ from pymybot import serve
 from pymybot.errors import BudgetExceeded
 
 ROOT = Path(__file__).resolve().parents[1]
+FIXTURE_MODULES = ROOT / "tests" / "fixtures" / "assets" / "modules"
 VIRTUAL_SQL = """
 CREATE TABLE Timer(name String);
 INSERT INTO Timer(name) VALUES('t0');
@@ -45,6 +46,7 @@ def workspace(tmp_path):
     (tmp_path / "action.mt").write_text(ACTION, encoding="utf-8")
     (tmp_path / "dev2.mt").write_text("@Action\ndev2.echo;\n5;\n@\n", encoding="utf-8")
     (tmp_path / "long.mt").write_text("@Action\nt0.delay;\n20000;\n@\n", encoding="utf-8")
+    (tmp_path / "warmup.mt").write_text("@Action\nt0.delay; 200;\n@\n", encoding="utf-8")
     shutil.copy(ROOT / "tests" / "fixtures" / "virt" / "bh1750_virt.sql", tmp_path / "bh1750.sql")
     return tmp_path
 
@@ -296,7 +298,10 @@ end
 
 def test_sample_streams_and_cancel_keeps_daemons_alive(workspace, client_factory):
     client = client_factory(workspace)
-    client.call("session.activate", {"robot": str(workspace / "bh1750.sql")})
+    client.call("session.activate", {"robot": str(workspace / "bh1750.sql"),
+                                     "modulePaths": [str(FIXTURE_MODULES)]})
+    # The BH1750 driver needs a warm-up before publishing its first sample.
+    client.call("run", {"input": "warmup.mt"})
     client.notes.clear()
     result = client.call("sample", {"name": "cl0", "count": 3, "intervalMs": 20})
     samples = [n["params"] for n in client.notes if n.get("method") == "sample"]
@@ -1121,7 +1126,7 @@ def test_agent_tool_approval_round_trip(workspace, monkeypatch):
 
     monkeypatch.setattr(agent_module, "create_model", lambda config: (make_model(), FakeClient()))
     params = {"task": "执行动作", "robot": str(workspace / "robot.sql"), "scriptsDir": str(workspace),
-              "model": "openai:fake"}
+              "model": "openai:fake", "modulePaths": [str(FIXTURE_MODULES)]}
 
     async def scenario():
         out = Out()
@@ -1213,7 +1218,8 @@ def test_agent_ask_forwards_context_summary_settings(workspace, monkeypatch):
 
         params = {"task": "hi", "robot": str(workspace / "robot.sql"), "scriptsDir": str(workspace),
                   "maxContextTokens": 32768, "summarizeContext": True,
-                  "summaryTargetTokens": 2048, "summaryKeepRecentTurns": 3}
+                  "summaryTargetTokens": 2048, "summaryKeepRecentTurns": 3,
+                  "parallelDepth": "path", "parallelYield": "action", "parallelWait": "timer"}
         put({"id": 1, "method": "agent.ask", "params": params})
         assert (await reply(1))["result"]["output"] == "ok"
 
@@ -1221,10 +1227,13 @@ def test_agent_ask_forwards_context_summary_settings(workspace, monkeypatch):
         put({"id": 2, "method": "agent.ask", "params": {**params, "summaryTargetTokens": 99}})
         assert (await reply(2))["error"]["code"] == serve.INVALID_PARAMS
 
+        put({"id": 3, "method": "agent.ask", "params": {**params, "parallelWait": "invalid"}})
+        assert (await reply(3))["error"]["code"] == serve.INVALID_PARAMS
         lines.put_nowait(None)
         await task
 
     asyncio.run(scenario())
+    assert (captured["parallelDepth"], captured["parallelYield"], captured["parallelWait"]) == ("path", "action", "timer")
     assert captured["summarizeContext"] is True
     assert captured["summaryTargetTokens"] == 2048
     assert captured["summaryKeepRecentTurns"] == 3
@@ -1268,6 +1277,7 @@ def test_open_agent_wires_workspace_shell_and_file_write_grants(monkeypatch, tmp
         "robot": str(robot_path), "modulePaths": [], "cameraSrcDir": "", "scriptsDir": "scripts",
         "skillsDir": "", "model": "", "baseUrl": "", "apiKeyEnv": "", "readVars": [],
         "cameraVars": [], "allowActions": False, "allowHardware": False, "vars": {},
+        "parallelDepth": "path", "parallelYield": "action", "parallelWait": "timer",
         "timeout": 10, "maxRequests": 1, "maxToolCalls": 1, "historyTurns": 6,
         "maxHistoryBytes": 65536, "maxContextTokens": 32768, "contextReserveTokens": 1024,
         "summarizeContext": True, "summaryTargetTokens": 2048, "summaryKeepRecentTurns": 3,
@@ -1278,6 +1288,9 @@ def test_open_agent_wires_workspace_shell_and_file_write_grants(monkeypatch, tmp
     asyncio.run(server.open_agent(key))
     assert calls["executor"]["workspace_dir"] == tmp_path.absolute()
     assert calls["executor"]["enable_shell"] is True
+    assert {k: calls["executor"][k] for k in ("parallel_depth", "parallel_yield", "parallel_wait")} == {
+        "parallel_depth": "path", "parallel_yield": "action", "parallel_wait": "timer"}
+    assert server._device_key(key) == server._device_key({**key, "parallelWait": "blocking"})
     assert calls["config"].allow_shell is True and calls["config"].allow_file_writes is True
     assert calls["config"].history_bytes == 65536
     assert calls["config"].max_context_tokens == 32768

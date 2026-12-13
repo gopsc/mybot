@@ -65,7 +65,14 @@ pymybot compile --robot robot.sql --input action.mt --emit cir --verify-z3 -o ac
 pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z3 --stats -o action.ll
 pymybot compile --robot robot.sql --input action.mt --emit obj --target aarch64-unknown-linux-gnu -o action.o
 pymybot run --robot robot.sql --input action.mt --backend llvm
+pymybot run --robot robot.sql --input action.mt --parallel-depth=path --parallel-yield=action --parallel-wait=timer
 ```
+
+`run`, `agent`, and direct `--no-agent --input` accept three independent options. The GUI script editor, command panel and conversation permissions panel expose the same checkboxes under 并行调度. For agent calls these are operator settings, not tool arguments the model can change. Changing them starts a new backend dialogue session on the next request without replacing the active GUI robot. All are off by default; none grants action approval or hardware access, or changes standalone compilation.
+
+- `--parallel-depth=shared|path`: default `shared`; `path` counts nesting per path (64 live branches, 256 live blocks per run).
+- `--parallel-yield=row|action`: default `row`; `action` skips the extra return turn for pure Reflex rows that already yielded. Branch commits may happen earlier.
+- `--parallel-wait=blocking|timer`: default `blocking`; `timer` overlaps waits for pure Lua Timer drivers without flow chains or dynamic metadata. It delays receipts, not Lua execution. Do not enable for custom timers with post-sleep side effects.
 
 - **Formats:** `--emit cir` (MT-CIR JSON), `--emit ll` (LLVM IR), `--emit bc` (verified bitcode),
   `--emit obj` (relocatable object), and `--emit so` (ELF shared library; requires target GCC or
