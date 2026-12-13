@@ -97,6 +97,20 @@ and with home paths shortened to `~`.
 - Remember that physical access requires `--allow-hardware` (CLI) or the GUI
   “允许硬件” toggle.
 
+## The simulator says MuJoCo is unavailable
+
+A world that sets `[physics].backend = "mujoco"` needs the optional dependency:
+
+```sh
+pip install -e ".[mujoco]"
+```
+
+Without it the world fails to load with an explicit error rather than quietly
+running the light kinematic model — a silent switch would make two runs of the
+same scene measure different physics. Set `backend = "kinematic"`, or drop the
+line, to go back to the default solver. On the MuJoCo backend, first-person
+captures also need an offscreen OpenGL context; the light backend does not.
+
 ## Why did a virtual run write to a device?
 
 `proto='virt'` chooses a virtual model only when the driver declares one. A

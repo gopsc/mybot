@@ -6,7 +6,7 @@
 | --- | --- |
 | [使用指南 (Chinese)](Introduce.md) | install, run a first action, and use the GUI, agent and MCP entries |
 | [Architecture](architecture.md) | understand the layers, runtime flow and package map |
-| [Simulation world spec](sim-world-spec.md) | design the declarative world spec that makes every simulated item extensible |
+| [Simulation world spec](sim-world-spec.md) | read the implemented schema: what a world declares and how each stage was built (§8) |
 | [Topology derivation analysis](sim-world-topology-analysis.md) | see what a structure SQL can derive and what a world spec must still say |
 | [P3 simulation design](p3-simulation-design.md) | read the simulation design notes that led to the declarative world |
 | [World spec example](sim-world-spec.example.toml) | copy a complete declarative world declaration |
