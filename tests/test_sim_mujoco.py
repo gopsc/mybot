@@ -187,6 +187,24 @@ def test_claw_is_model_only_and_optional():
     assert len(w.snapshot()["robot_geometry"]["links"]) == 8
 
 
+def test_std_hips_sweep_outward_on_both_ends():
+    pytest.importorskip("mujoco")
+    world = spider().world
+    world.step(0.4)
+    # std.mt commands 45 degrees on all hips. These are the post-driver
+    # readings, not logical commands: s3 and s7 are reversed by the SQL.
+    for name, angle in (("s1", 45), ("s3", 135), ("s5", 45), ("s7", 135)):
+        world.set_joint(world.shape.joint_index(name), angle)
+    world.step(1.0)
+    for i, leg in enumerate(world.shape.legs):
+        x, z = world._foot(i)
+        # Each foot must extend beyond its own corner, not just mirror left/right.
+        assert x * leg.hip_x > 0 and abs(x) > abs(leg.hip_x) + 0.04
+        assert z * leg.hip_z > 0 and abs(z) > abs(leg.hip_z) + 0.05
+    assert world.y == pytest.approx(0.12, abs=0.006)
+    assert abs(world.pitch) + abs(world.roll) < 0.01
+
+
 def test_mirrored_hips():
     pytest.importorskip("mujoco")
     world = spider(y=2).world

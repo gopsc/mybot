@@ -111,7 +111,11 @@ def _model(world):
         beta = math.radians(leg.yaw)
         x, z = math.cos(beta), -math.sin(beta)
         hip = ET.SubElement(body, "body", pos=_vec(leg.hip_x, 0, leg.hip_z))
-        hinge(hip, leg.joints[0], "1 0 0")
+        # Match the scene's physical servo delta around the vertical shaft.
+        # The solver receives logical angles (driver reversal already undone),
+        # so reversed mounts need the opposite axis, not a second target flip.
+        hip_joint = world.shape.joint_by_id(leg.joints[0])
+        hinge(hip, leg.joints[0], "0 -1 0" if hip_joint.mirror else "0 1 0")
         end = _vec(p.hip_arm * x, -drop, p.hip_arm * z)
         ET.SubElement(hip, "geom", name=f"hip{number}", type="capsule", size=str(p.hip_radius), fromto="0 0 0 " + end,
                       mass=str(p.hip_mass), **collision)
