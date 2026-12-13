@@ -1161,7 +1161,7 @@ def test_hardware_tree_ignores_outdated_results(ui, monkeypatch):
     assert app.hardware_tree.topLevelItemCount() == 1
     item = app.hardware_tree.topLevelItem(0)
     assert [item.text(i) for i in range(3)] == ["v0", "Timer", '{"x": 1}']
-    assert app.hardware_note.text() == "1 个变量（未激活）"
+    assert app.hardware_note.text() == "1 个变量（结构预览，非实时状态）"
 
 
 def test_missing_display_fails_before_qapplication(ui, monkeypatch):

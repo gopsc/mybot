@@ -57,6 +57,7 @@ class _Resource:
         self.lock = threading.RLock()
         self.refs = 0
         self.frame_ref = None
+        self.camera_warmup_pending = False
         self.closed = False
 
 
@@ -1110,10 +1111,15 @@ class HALManager:
             return device
         return cls._integer(device, 0, 255)
 
-    def _camera_open(self, device=0, width=None, height=None):
-        sim = isinstance(device, str) and (
+    @staticmethod
+    def is_sim_camera_device(device):
+        return isinstance(device, str) and (
             device.startswith("sim://") or re.fullmatch(r"sim-\w[\w_./-]*", device) is not None)
-        if sim:
+
+    def _camera_open(self, device=0, width=None, height=None, eager=False):
+        if type(eager) is not bool:
+            raise ValueError("camera eager flag must be boolean")
+        if self.is_sim_camera_device(device):
             with self._lock:
                 if self._closed:
                     raise RuntimeError("HAL manager is closed")
@@ -1126,10 +1132,32 @@ class HALManager:
                                                  device=device, width=width, height=height))
         width, height = self._size(640 if width is None else width, 480 if height is None else height)
         device = self._camera_device(device)
-        with self._lock:
-            # Do not import av or probe devices during robot activation.
-            return self._register(_Resource("camera", None, "av", None,
-                                           device=device, width=width, height=height))
+        resource = _Resource("camera", None, "av", None, device=device, width=width, height=height)
+        try:
+            # Ordinary cameras still defer importing PyAV and opening hardware.
+            if eager:
+                self._tick_cancel()
+                resource.device = self._open_camera_input(device, width, height)
+                resource.camera_warmup_pending = True
+                self._tick_cancel()
+            with self._lock:
+                return self._register(resource)
+        except BaseException:
+            if resource.device is not None:
+                resource.device.close()
+            raise
+
+    def _open_camera_input(self, device, width, height):
+        av = importlib.import_module("av")
+        file, fmt = self._camera_input(av, device)
+        # FFmpeg devices reject sizes the camera does not offer.
+        options = {"video_size": f"{width}x{height}"}
+        if fmt == "avfoundation":
+            options["framerate"] = "30"  # avoid its unsupported 29.97 fps default
+        try:
+            return av.open(file, format=fmt, options=options, timeout=self.CAMERA_TIMEOUT)
+        except av.FFmpegError as exc:
+            raise IOError(f"camera unavailable: {device} ({exc})") from exc
 
     @classmethod
     def _image_header(cls, data):
@@ -1375,27 +1403,17 @@ class HALManager:
             width, height = self._size(options.get("width", r.state["width"]), options.get("height", r.state["height"]))
             device = self._camera_device(options.get("path", options.get("device", r.state["device"])))
             desired = dict(device=device, width=width, height=height)
-            av = importlib.import_module("av")
             try:
                 if r.device is not None and r.state != desired:
                     r.device.close()
                     r.device = None
-                warmup = 0.0
                 if r.device is None:
-                    file, fmt = self._camera_input(av, device)
-                    # Unlike OpenCV, FFmpeg devices reject sizes the camera does not offer.
-                    device_options = {"video_size": f"{width}x{height}"}
-                    if fmt == "avfoundation":
-                        # avfoundation defaults to 29.97 fps, which most webcams reject.
-                        device_options["framerate"] = "30"
-                    try:
-                        r.device = av.open(file, format=fmt, options=device_options,
-                                           timeout=self.CAMERA_TIMEOUT)
-                    except av.FFmpegError as exc:
-                        raise IOError(f"camera unavailable: {device} ({exc})") from exc
+                    r.device = self._open_camera_input(device, width, height)
                     r.state = desired
-                    warmup = self.CAMERA_WARMUP
+                    r.camera_warmup_pending = True
+                warmup = self.CAMERA_WARMUP if r.camera_warmup_pending else 0.0
                 frame = self._latest_frame(r.device, warmup)
+                r.camera_warmup_pending = False
                 size = self._size(frame.width, frame.height)
                 quality = self._integer(options.get("quality", 90), 1, 100)
                 encoded = io.BytesIO()

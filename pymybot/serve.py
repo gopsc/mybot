@@ -208,6 +208,9 @@ class Server:
         self.agent = None
         self.agent_key = None
         self.agent_lock = asyncio.Lock()
+        self.gui_executor = None
+        self.gui_key = None
+        self.gui_generation = 0
         self.closing = False
 
     # -- transport -------------------------------------------------------
@@ -343,6 +346,8 @@ class Server:
     def require_owner(self, owner):
         if self.closing:
             raise RpcError(BUSY, "Server is shutting down")
+        if self.gui_executor is not None and owner != "agent":
+            raise RpcError(WRONG_STATE, "GUI owns the robot; unload it first")
         if self.owner is not None and self.owner != owner:
             if self.owner == "agent":
                 raise RpcError(WRONG_STATE, "An agent conversation owns the robot; call agent.reset first")
@@ -374,13 +379,86 @@ class Server:
             raise RpcError(WRONG_STATE, "No active session; call session.activate first")
         return self.robot
 
+    @staticmethod
+    def _device_key(key):
+        return tuple(key.get(k) for k in ("robot", "modulePaths", "cameraSrcDir", "scriptsDir",
+                                           "world", "allowHardware", "vars", "dnfsRoot"))
+
+    async def _close_gui(self):
+        executor = self.gui_executor
+        if executor is None:
+            return
+        try:
+            await executor.close()
+        finally:
+            self.gui_executor = self.gui_key = self.active_rig = None
+            self.notify("session", self.status())
+
+    async def m_gui_load(self, ident, params, cancel):
+        """Replace GUI devices on their owner thread, independently of Agent availability."""
+        from .agent_executor import RobotExecutor
+        generation = params.integer("generation", 1, 2**53, required=True)
+        self.require_owner("agent")
+        if generation <= self.gui_generation:
+            raise RpcError(CANCELLED, "Superseded structure selection")
+        self.gui_generation = generation
+        async with self.agent_lock:
+            self.require_owner("agent")
+            if generation != self.gui_generation or cancel.is_set():
+                raise RpcError(CANCELLED, "Superseded structure selection")
+            self.owner = "agent"
+            executor = None
+            try:
+                await self.close_agent()
+                await self._close_gui()
+                path = params.text("robot")
+                if not path:
+                    return self.status()
+                key = dict(robot=path, modulePaths=params.strings("modulePaths"),
+                           cameraSrcDir=params.text("cameraSrcDir"), scriptsDir=params.text("scriptsDir"),
+                           allowHardware=params.flag("allowHardware"), vars=params.bindings("vars"),
+                           world=params.text("world"))
+                dnfs = params.text("source") == "dnfs"
+                if dnfs:
+                    path, mods, scripts, _, world, root = await asyncio.to_thread(
+                        _resolve_dnfs, params, path, key["modulePaths"])
+                    key.update(robot=path, modulePaths=mods, scriptsDir=scripts,
+                               world=key["world"] or world, dnfsRoot=root)
+                text = await asyncio.to_thread(read_file, path)
+                sim = await asyncio.to_thread(_world_rig, key["world"], text)
+                if generation != self.gui_generation or cancel.is_set() or self.closing:
+                    raise RpcError(CANCELLED, "Superseded structure selection")
+                executor = RobotExecutor(path, module_paths=key["modulePaths"] or None,
+                                         camera_src_root=key["cameraSrcDir"], sim=sim,
+                                         scripts_dir=key["scriptsDir"] or Path(path).parent,
+                                         structure_base=key["scriptsDir"] if dnfs else None,
+                                         allow_hardware=key["allowHardware"], vars=key["vars"])
+                self.requests[ident]["hooks"].append(executor.cancel)
+                hardware = await executor.activate_structure()
+                if generation != self.gui_generation or cancel.is_set() or self.closing:
+                    raise RpcError(CANCELLED, "Superseded structure selection")
+                self.gui_executor, executor = executor, None
+                self.gui_key, self.active_rig = self._device_key(key), sim
+                self.notify("session", self.status())
+                return {**self.status(), **hardware}
+            finally:
+                try:
+                    if executor is not None:
+                        await executor.close()
+                finally:
+                    self.owner = None
+
     def status(self):
+        if self.gui_executor is not None:
+            return {"state": "Active" if self.gui_executor.status()["active"] else "Inactive",
+                    "gui": True, "generation": self.gui_generation, "robot": str(self.gui_executor.robot_path),
+                    "agent": self.agent is not None, "busy": None}
         return {"state": "Active" if self.robot is not None else "Inactive",
                 **(self.session or {}), "busy": self.robot_op[1] if self.robot_op else None,
                 "agent": self.agent is not None}
 
     async def m_initialize(self, ident, params, cancel):
-        return {"protocol": PROTOCOL, "version": __version__,
+        return {"protocol": PROTOCOL, "version": __version__, "guiLoad": True,
                 "agent": self.enable_agent and agent_available(),
                 "mcp": importlib.util.find_spec("mcp") is not None,
                 "status": self.status()}
@@ -457,6 +535,16 @@ class Server:
         """Best-effort stop for whichever side currently owns the hardware."""
         if self.agent is not None:
             return await self._abort_agent()
+        if self.gui_executor is not None:
+            executor = self.gui_executor
+            executor.cancel()
+            async with self.agent_lock:
+                if executor is self.gui_executor:
+                    try:
+                        result = await executor.abort()
+                        return result.get("data", result)
+                    finally:
+                        await self._close_gui()
         if self.robot is not None:
             return await self._abort_session()
         return {"state": "Inactive", "aborted": False, "agent": False,
@@ -497,6 +585,8 @@ class Server:
             return {"state": "Inactive", "aborted": False, "agent": False,
                     "safe_failures": [], "destroy_failures": []}
         session = agent["session"]
+        if self.gui_executor is not None:
+            self.gui_executor.cancel()
         session.executor.cancel()
         result = await session.executor.abort()
         data = result.get("data") if isinstance(result, dict) else None
@@ -801,6 +891,11 @@ class Server:
             # A prompt path is relative to the robot root, so the agent needs it.
             key["dnfsRoot"] = root
         self.require_owner("agent")
+        if params.flag("requireGuiRobot") and self.gui_executor is None:
+            raise RpcError(WRONG_STATE, "GUI robot is inactive; reload the structure first")
+        if self.gui_executor is not None and (self.gui_key != self._device_key(key)
+                                              or self.gui_executor.stop_event.is_set()):
+            raise RpcError(WRONG_STATE, "Robot settings changed or stopped; reload the structure first")
         if self.agent_lock.locked():
             raise RpcError(BUSY, "Another agent turn is running")
         async with self.agent_lock:
@@ -930,14 +1025,17 @@ class Server:
                                              role=role.name if role is not None else "")
             skills_dir = role.skills_dir if role is not None else (key["skillsDir"] or default_skills_root())
             skills = SkillsLibrary(skills_dir, required=role is not None or key["skillsDir"] is not None)
-            structure = await asyncio.to_thread(read_file, key["robot"]) if key.get("robot") else None
-            sim = await asyncio.to_thread(_world_rig, key.get("world"), structure)
+            if self.gui_executor is not None:
+                sim = self.active_rig
+            else:
+                structure = await asyncio.to_thread(read_file, key["robot"]) if key.get("robot") else None
+                sim = await asyncio.to_thread(_world_rig, key.get("world"), structure)
             executor = RobotExecutor(key["robot"], module_paths=key["modulePaths"] or None,
                                      camera_src_root=key["cameraSrcDir"], scripts_dir=key["scriptsDir"],
                                      structure_base=key["scriptsDir"] if "dnfsRoot" in key else None,
                                      allow_hardware=key["allowHardware"], read_vars=key["readVars"],
                                      camera_vars=key["cameraVars"], vars=key["vars"], skills=skills,
-                                     sim=sim,
+                                     sim=sim, shared_owner=self.gui_executor,
                                      workspace_dir=workspace, enable_shell=key["enableShell"],
                                      sandbox=config.sandbox_mode, debug_tool_errors=config.debug_tool_errors)
 
@@ -977,7 +1075,10 @@ class Server:
                         print(f"pymybot serve: agent cleanup: {type(exc).__name__}", file=sys.stderr)
             finally:
                 self.agent = self.agent_key = None
-                self.active_rig = None
+                if self.gui_executor is None:
+                    self.active_rig = None
+                elif self.gui_executor.stop_event.is_set():
+                    await self._close_gui()
                 self.notify("session", self.status())
         cancelled = False
         while self.agent is agent:
@@ -1034,6 +1135,7 @@ class Server:
                 async with self.agent_lock:
                     try:
                         await self.close_agent()
+                        await self._close_gui()
                     finally:
                         if self.owner == "agent":
                             self.owner = None

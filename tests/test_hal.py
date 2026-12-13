@@ -519,6 +519,53 @@ def test_dshow_video_devices_accept_none_kind_with_video_guid(manager, av_fake):
         "@device_pnp_cam0_{65E8773D-8F56-11D0-A3B9-00A0C9223196}"]
 
 
+@pytest.mark.parametrize("device", ["sim://spider", "0"])
+def test_stream_daemon_build_opens_camera_before_first_tick(device, av_fake, monkeypatch):
+    from pymybot.daemon import DaemonVariable
+    from pymybot.robot import Robot
+
+    demo = ROOT / "demos" / "udp"
+    sql = (demo / "stream.sql").read_text(encoding="utf-8").replace("sim://spider", device)
+    robot = Robot(sql, base_dir=demo, allow_hardware=device == "0",
+                  module_paths=[demo / "modules", ROOT / "demos" / "sim_spider" / "modules"])
+    original = DaemonVariable.build
+    built = []
+
+    def check_open(daemon):
+        resources = list(robot.hal._handles.values())
+        assert len(resources) == 1 and resources[0].kind == "camera"
+        assert resources[0].frame_ref is None
+        if device == "0":
+            assert resources[0].device is av_fake.containers[0]
+            assert av_fake.containers[0].packets == 0
+        else:
+            assert resources[0].backend == "sim" and not av_fake.containers
+        built.append(daemon.name)
+        original(daemon)
+
+    monkeypatch.setattr(DaemonVariable, "build", check_open)
+    with robot:
+        assert built == ["video_task"]
+    assert not robot.hal._handles
+    if device == "0":
+        assert len(av_fake.containers) == 1 and av_fake.containers[0].closed == 1
+
+
+@pytest.mark.parametrize(("allowed", "message"), [(False, "allow-hardware"), (True, "camera unavailable")])
+def test_stream_camera_open_failure_aborts_activation(allowed, message, av_fake):
+    from pymybot.errors import DriverError
+    from pymybot.robot import Robot
+
+    demo = ROOT / "demos" / "udp"
+    sql = (demo / "stream.sql").read_text(encoding="utf-8").replace("sim://spider", "0")
+    av_fake.open_fail = allowed
+    robot = Robot(sql, base_dir=demo, allow_hardware=allowed,
+                  module_paths=[demo / "modules", ROOT / "demos" / "sim_spider" / "modules"])
+    with pytest.raises(DriverError, match=message):
+        robot.active()
+    assert robot.state == "Inactive" and not av_fake.containers and not robot.hal._handles
+
+
 def test_camera_lazy_capture_fields_reconfigure_close(manager, av_fake):
     h = manager.call("camera_open", 0, 640, 480)
     assert h >= 0 and not av_fake.containers

@@ -23,10 +23,14 @@ class Driver:
         return options, None
 
     def _open(self, options):
-        handle = self.context.call(
-            "camera_open", options.get("path", options.get("device", 0)),
-            int(options.get("width", 640)), int(options.get("height", 480)),
-        )
+        args = (options.get("path", options.get("device", 0)),
+                int(options.get("width", 640)), int(options.get("height", 480)))
+        open_on_build = options.get("open_on_build", 0)
+        if open_on_build not in (0, 1, "0", "1"):
+            return {"result": "ERR", "message": "open_on_build must be 0 or 1"}
+        if open_on_build in (1, "1"):
+            args += (True,)
+        handle = self.context.call("camera_open", *args)
         if isinstance(handle, bool) or not isinstance(handle, int) or handle < 0:
             message = self.context.call("last_error")
             return {"result": "ERR", "message": message or "Failed to open camera"}

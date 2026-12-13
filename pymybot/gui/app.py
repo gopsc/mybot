@@ -152,6 +152,10 @@ class App(QMainWindow):
         self._retiring = False
         self.generation = 0
         self._preview_id = 0
+        self._gui_load = False
+        self._loading_robot = None
+        self._robot_active = False
+        self._deferred_reload = False
         self.greeted = False
         self.serve_state = "未启动"
         self.agent_available = False
@@ -446,6 +450,7 @@ class App(QMainWindow):
         form = QFormLayout(guard)
         self.hardware_toggle = QCheckBox("允许硬件（--allow-hardware）")
         self.hardware_toggle.setChecked(bool(self.cfg.allow_hardware))
+        self.hardware_toggle.clicked.connect(self._hardware_access_changed)
         self.actions_toggle = QCheckBox("自动批准动作（不再逐次确认）")
         self.actions_toggle.setChecked(bool(self.cfg.allow_actions))
         for toggle in (self.hardware_toggle, self.actions_toggle):
@@ -785,7 +790,7 @@ class App(QMainWindow):
             return
         self.cfg.workspace = chosen
         self.cfg.robot = ""
-        self.refresh_context()
+        self.refresh_context(reload_robot=False)
         self._restart_server()
 
     def pick_robot(self):
@@ -798,7 +803,7 @@ class App(QMainWindow):
             changed = chosen != self.cfg.robot
             self.cfg.robot = chosen
             self.refresh_context()
-            if changed:
+            if changed and not self._gui_load:
                 self._preview_world()
 
     def _pick_dnfs_robot(self):
@@ -820,7 +825,7 @@ class App(QMainWindow):
             changed = chosen != (self.cfg.dnfs_robot or "").strip()
             self._set_dnfs_robot(chosen)
             self.refresh_context()
-            if changed:
+            if changed and not self._gui_load:
                 # Show the new robot's world at once. Restarting serve would take
                 # seconds and would still only rebuild the profile, because the
                 # world is built from the session's own structure.
@@ -916,7 +921,8 @@ class App(QMainWindow):
                 shown = path
             self.robot_box.addItem(shown, path)
         index = self.robot_box.findData(current)
-        self.robot_box.setCurrentIndex(index if index >= 0 else (0 if unique else -1))
+        # Discovering a file is not consent to run its drivers.
+        self.robot_box.setCurrentIndex(index)
         self.cfg.robot = self.robot_box.currentData() or ""
 
     def _set_dnfs_robot(self, name):
@@ -924,6 +930,67 @@ class App(QMainWindow):
         entry = getattr(self, "context_entries", {}).get("dnfs_robot")
         if entry is not None and entry.text().strip() != self.cfg.dnfs_robot:
             entry.setText(self.cfg.dnfs_robot)
+
+    def _load_structure(self):
+        client = self.serve
+        if not client or self._stopping:
+            return
+        if self.busy:
+            self._deferred_reload = True
+            return
+        self._sync_config()
+        self._preview_id += 1
+        generation = self._preview_id
+        if self._loading_robot is not None:
+            client.cancel(self._loading_robot)
+        self._robot_active = False
+        self.udp_preview.release_local_stream()
+        self._hardware_generation += 1
+        self._hardware_timer.stop()
+        self.hardware_tree.clear()
+        self.hardware_note.setText("正在激活结构…")
+        workspace = self.cfg.workspace or default_workspace()
+        robot = self._robot_path()
+        hardware = bool(robot and self.hardware_toggle.isChecked())
+        denied = hardware and not self._confirm_hardware()
+        if self._stopping or client is not self.serve or generation != self._preview_id:
+            return
+        params = {"generation": generation}
+        if robot and not denied:
+            params.update(robot=robot, source=self.cfg.source, scriptsDir=self._scripts_root(),
+                          modulePaths=self._module_paths(), allowHardware=hardware,
+                          cameraSrcDir=_absolute(self.cfg.camera_src_dir, workspace) or None,
+                          dnfsConfig=_absolute(self.cfg.dnfs_config, workspace) or None,
+                          dnfsRobot=self.cfg.dnfs_robot, vars=self.cfg.vars or None)
+
+        def done(value, error):
+            if self._stopping or client is not self.serve or generation != self._preview_id:
+                return
+            self._loading_robot = None
+            self.scene3d.allow_show(True)
+            self._robot_active = not error and (value or {}).get("state") == "Active"
+            if not self._robot_active:
+                reason = str(error) if error else ("未授权实体硬件" if denied else "未选择结构")
+                self.hardware_note.setText("未激活：" + reason)
+                self._log(f"[gui] 未激活：{reason}\n")
+                self.pending_task = ""
+                return
+            items = value.get("hardware", [])
+            for item in items:
+                QTreeWidgetItem(self.hardware_tree, [item["name"], item["type"], _brief(item["metadata"], 80)])
+            self.hardware_note.setText(f"{len(items)} 个变量（已激活）")
+            self._log(f"[gui] 结构已激活：{robot}\n")
+            self.udp_preview.receive_local_stream(items)
+            if self.pending_task:
+                task, self.pending_task = self.pending_task, ""
+                self._submit_task(task)
+
+        try:
+            self._loading_robot, future = client.start_request("gui.load", params)
+        except RpcError as exc:
+            done(None, exc)
+            return
+        self._background(lambda: future.result(), done)
 
     def _preview_world(self):
         """Show the selected robot in the 3D view right away.
@@ -933,6 +1000,9 @@ class App(QMainWindow):
         reported in the log: the robot itself will say what is wrong when it is
         actually loaded.
         """
+        if self._gui_load:
+            self._load_structure()
+            return
         client = self.serve
         self._log(f"[gui] 预览请求：serve={'有' if client else '无'} "
                   f"stopping={self._stopping} source={self.cfg.source} "
@@ -998,7 +1068,7 @@ class App(QMainWindow):
         for name in shown:
             self.robot_box.addItem(f"{name} (dnfs)", name)
         index = self.robot_box.findData(current)
-        self.robot_box.setCurrentIndex(index if index >= 0 else (0 if shown else -1))
+        self.robot_box.setCurrentIndex(index)
         self._set_dnfs_robot(self.robot_box.currentData() or "")
         self.robot_box.blockSignals(False)
         if error:
@@ -1011,7 +1081,8 @@ class App(QMainWindow):
         else:
             self.cfg.robot = self.robot_box.currentData() or ""
         self.sync_editor()
-        self._hardware_timer.start(140)
+        if not self._gui_load:
+            self._hardware_timer.start(140)
         if (self.cfg.dnfs_robot if self._is_dnfs() else self.cfg.robot) != previous:
             # Picking from the toolbar is the usual way a robot is changed, so
             # this is where the viewer has to follow. Without it the world only
@@ -1146,6 +1217,9 @@ class App(QMainWindow):
             self._on_serve_exit(generation, "启动时退出")
             return
         self.serve = client
+        self._gui_load = bool(info.get("guiLoad"))
+        self._loading_robot = None
+        self._robot_active = False
         self.agent_available = bool(info.get("agent"))
         self._subscribe_sim(client)
         # Show the selected robot straight away. Without this the view shows the
@@ -1231,6 +1305,10 @@ class App(QMainWindow):
         if generation != self.generation or self._stopping:
             return
         if method == "session":
+            if self._gui_load and self._loading_robot is None and params.get("state") == "Inactive":
+                self._robot_active = False
+                self.udp_preview.release_local_stream()
+                self.hardware_note.setText("未激活 · 按 F5 重新加载")
             self.agent_available = bool(params.get("agent")) or self.agent_available
             self._refresh_status()
         elif method == "agent.event":
@@ -1310,6 +1388,12 @@ class App(QMainWindow):
         self._submit_task(task)
 
     def _submit_task(self, task):
+        if self._gui_load and self._loading_robot is not None:
+            self.pending_task = task
+            return
+        if self._gui_load and not self._robot_active:
+            self._notice("结构尚未激活，请检查配置并按 F5 重新加载")
+            return
         if not self.agent_available:
             self._notice("智能体不可用：缺少 PydanticAI 依赖")
             return
@@ -1360,7 +1444,7 @@ class App(QMainWindow):
         client, generation = self.serve, self.generation
         if self._stopping or client is None or not self.agent_available or self.busy:
             return False
-        if self.hardware_toggle.isChecked() and not self._confirm_hardware():
+        if not self._gui_load and self.hardware_toggle.isChecked() and not self._confirm_hardware():
             return False
         self._sync_config()
         if self.shell_tools_toggle.isChecked() and not self.file_tools_toggle.isChecked():
@@ -1389,6 +1473,8 @@ class App(QMainWindow):
                           "检查，必要时明确确认「恢复全部默认」修复后再发送。")
             return False
         params = self._agent_params(task)
+        if self._gui_load:
+            params["requireGuiRobot"] = True
         try:
             ident, future = client.start_request("agent.ask", params)
         except RpcError as exc:
@@ -1455,6 +1541,9 @@ class App(QMainWindow):
         self.turn_id = None
         self._dismiss_approvals()
         self._set_busy(False)
+        if self._deferred_reload:
+            self._deferred_reload = False
+            self._load_structure()
         if error is not None:
             self.last_failed = True
             if isinstance(error, RpcError) and error.code == CANCELLED:
@@ -1508,6 +1597,9 @@ class App(QMainWindow):
             client.cancel(self.turn_id)
         self._dismiss_approvals()
         self.pending_task = ""
+        self._deferred_reload = False
+        if self._loading_robot is not None:
+            client.cancel(self._loading_robot)
         self._notice("已发送急停请求…")
         generation = self.generation
         try:
@@ -1532,7 +1624,8 @@ class App(QMainWindow):
             failures = len(result.get("safe_failures") or [])
             suffix = f"（{failures} 个 safe() 失败）" if failures else ""
             self._notice("急停完成，硬件会话已释放" + suffix, seconds=12)
-        self.refresh_context()
+        self._robot_active = False
+        self.refresh_context(reload_robot=False)
 
     def new_conversation(self):
         if self._stopping:
@@ -1555,7 +1648,8 @@ class App(QMainWindow):
     def _on_reset(self, generation, error):
         if generation != self.generation or self._stopping:
             return
-        self._chat_line(f"重置失败：{error}" if error else "[新对话，硬件已释放]", "error" if error else "system")
+        note = "[新对话，机器人保持运行]" if self._robot_active else "[新对话，硬件已释放]"
+        self._chat_line(f"重置失败：{error}" if error else note, "error" if error else "system")
 
     def retry_task(self):
         if self.busy:
@@ -1674,6 +1768,13 @@ class App(QMainWindow):
             self._in_permission = False
         self._refresh_status()
 
+    def _hardware_access_changed(self, checked):
+        if self._gui_load:
+            if not checked and self.busy:
+                self.abort_all()
+            else:
+                self._load_structure()
+
     def _confirm_hardware(self):
         return self._message(
             "确认硬件权限",
@@ -1732,12 +1833,15 @@ class App(QMainWindow):
         self._chat_line(f"{tool} {'已批准' if approved else '已拒绝'}", "tool")
         return approved
 
-    def refresh_context(self):
+    def refresh_context(self, _checked=False, *, reload_robot=True):
         self._sync_config()
         self._hardware_timer.stop()
         self._load_role_list()
         self._load_robot_list()
-        self._refresh_hardware()
+        if self._gui_load and reload_robot:
+            self._load_structure()
+        else:
+            self._refresh_hardware()
         self.sync_editor()
 
     def _refresh_hardware(self):
@@ -1797,7 +1901,7 @@ class App(QMainWindow):
             for item in items:
                 QTreeWidgetItem(self.hardware_tree, [str(item.get("name", "")), str(item.get("type", "")),
                                                     _brief(item.get("metadata"), 80)])
-            self.hardware_note.setText(f"{len(items)} 个变量（未激活）")
+            self.hardware_note.setText(f"{len(items)} 个变量（结构预览，非实时状态）")
 
         self._background(work, done, lifecycle=True)
 
@@ -1818,6 +1922,10 @@ class App(QMainWindow):
         if self._exec_dialog(dialog) != QDialog.DialogCode.Accepted or self._stopping:
             return
         before = (self.cfg.workspace, self.cfg.python, self.cfg.session_log)
+        def device_settings():
+            return (self._robot_path(), self.cfg.source, self.cfg.dnfs_config, self._module_paths(),
+                    self._scripts_root(), self.cfg.camera_src_dir, self.cfg.vars)
+        previous_devices = device_settings()
         for name, value in dialog.values.items():
             setattr(self.cfg, name, value)
         self.cfg.task = ""
@@ -1825,10 +1933,14 @@ class App(QMainWindow):
         saved = self._save()
         self._refresh_model_label()
         self._load_robot_list()
-        self._refresh_hardware()
         self.sync_editor()
         if before != (self.cfg.workspace, self.cfg.python, self.cfg.session_log):
             self._restart_server()
+        elif self._gui_load:
+            if previous_devices != device_settings():
+                self._load_structure()
+        else:
+            self._refresh_hardware()
         self._notice("设置已保存" if saved else "设置已应用，但配置文件写入失败（见日志）")
 
     def _save(self):

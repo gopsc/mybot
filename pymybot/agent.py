@@ -1665,7 +1665,7 @@ async def run_cli_agent(args, stop):
             raise AgentConfigurationError(
                 f"Cannot load skills configuration: {exc}; no model request was sent") from None
         executor = RobotExecutor(args.robot, module_paths=args.module_path, camera_src_root=args.camera_src_dir,
-                                 scripts_dir=args.scripts_dir, allow_hardware=args.allow_hardware,
+                                 scripts_dir=args.scripts_dir, allow_hardware=args.allow_hardware, start_streams=True,
                                  structure_base=getattr(args, "structure_base", None),
                                  read_vars=args.read_var, camera_vars=args.camera_var, stop_event=stop,
                                  vars=getattr(args, "bindings", None),
