@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent
 sys.path.insert(0, str(ROOT / "tools"))
-from bundle_assets import asset_datas, hidden_imports, metadata_datas
+from bundle_assets import asset_datas, hidden_imports, metadata_datas, mujoco_binaries
 
 datas = list(asset_datas(ROOT)) + metadata_datas()
 hiddenimports = hidden_imports()
@@ -21,7 +21,7 @@ hiddenimports = hidden_imports()
 a = Analysis(
     [str(ROOT / "tools" / "entry_cli.py")],
     pathex=[str(ROOT)],
-    binaries=[],
+    binaries=mujoco_binaries(),
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
