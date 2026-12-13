@@ -116,7 +116,7 @@ def test_preview_reports_bind_error_then_can_restart(qt):
 
 def test_main_window_plays_simulated_stream_recovers_and_releases(qt, monkeypatch, tmp_path):
     monkeypatch.setenv("MYBOT_HOME", str(tmp_path))
-    monkeypatch.setattr(App, "_refresh_hardware", lambda self: None)
+    monkeypatch.setattr(App, "_refresh_hardware", lambda self, *args, **kwargs: None)
     # Advance only the presentation clock; the transport uses the real socket clock.
     class PreviewClock:
         offset = 0.0

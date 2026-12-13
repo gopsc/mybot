@@ -397,7 +397,7 @@ def app_factory(monkeypatch, qapp, tmp_path):
     def build(config_path=None, config=None):
         config = config or GuiConfig(workspace=str(ROOT), robot=str(ROOT / "robots" / "relay-test.sql"))
         with monkeypatch.context() as patch:
-            patch.setattr(gui_app.App, "_refresh_hardware", lambda self: None)
+            patch.setattr(gui_app.App, "_refresh_hardware", lambda self, *args, **kwargs: None)
             instance = gui_app.App(config, config_path or tmp_path / "settings.json")
         instance._start_timer.stop()
         instance.show()
@@ -1187,7 +1187,7 @@ def test_run_gui_uses_existing_qapplication_and_returns_closed(ui, monkeypatch, 
     gui, _ = ui
     monkeypatch.setenv("MYBOT_GUI_SPLASH", "0")
     monkeypatch.setattr(gui, "config_home", lambda: tmp_path)
-    monkeypatch.setattr(gui.App, "_refresh_hardware", lambda self: None)
+    monkeypatch.setattr(gui.App, "_refresh_hardware", lambda self, *args, **kwargs: None)
 
     def close_window():
         for window in qapp.topLevelWidgets():
