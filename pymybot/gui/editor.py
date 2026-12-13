@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from ..security import SecurityError, checked_text, read_file
 from .highlight import CodeHighlighter
-from .protocol import CliCall, cli_args
+from .protocol import CliCall, RpcError, cli_args
 
 MAX_EDITOR_BYTES = 1024 * 1024
 MAX_SCRIPT_FILES = 1000
@@ -167,10 +167,8 @@ class ParallelOptions(QWidget):
 class ScriptEditorPanel(QWidget):
     """Edit action scripts, structure SQL and run them through the same CLI child.
 
-    The panel never re-implements robot logic: argv comes from ``cli_args`` and
-    execution is a short-lived ``python -m pymybot`` process. The GUI's long-lived
-    ``serve`` child stays owned by the agent, so editing and running scripts does
-    not depend on, or interfere with, an agent conversation.
+    Static checks use a short-lived CLI process. The main window supplies a
+    run callback for its live simulator; a standalone panel can still use CLI.
     """
 
     completed = Signal(object)
@@ -178,7 +176,7 @@ class ScriptEditorPanel(QWidget):
 
     def __init__(self, parent=None, *, python=None, cwd=".", robot="", scripts_root="",
                  robots_root="", module_paths=(), camera_src_dir="", timeout=180.0,
-                 runner=None, confirm=None, reader=None, writer=None):
+                 runner=None, confirm=None, reader=None, writer=None, simulator_run=None):
         super().__init__(parent)
         self.python = python or sys.executable
         self.cwd = str(cwd or ".")
@@ -193,6 +191,8 @@ class ScriptEditorPanel(QWidget):
         self._loading = False
         self._running = False
         self._call: CliCall | None = None
+        self._cancel_simulator = None
+        self.simulator_run = simulator_run
         self.runner = runner or self._run_cli
         self.confirm = confirm or self._confirm
         self.reader = reader or (lambda path: read_file(path, cap=MAX_EDITOR_BYTES))
@@ -236,6 +236,8 @@ class ScriptEditorPanel(QWidget):
         self.hardware = QCheckBox("允许硬件")
         self.hardware.setToolTip("运行会激活机器人并可能写硬件；只对可信结构执行")
         controls.addWidget(self.hardware)
+        if self.simulator_run is not None:
+            self.hardware.hide()
         self.timeout = QDoubleSpinBox()
         self.timeout.setRange(0.1, 3600)
         self.timeout.setValue(float(timeout))
@@ -604,6 +606,9 @@ class ScriptEditorPanel(QWidget):
             return
         if not self.current_path and not self.save_as():
             return
+        if command == "run" and self.simulator_run is not None:
+            self._start_simulator()
+            return
         try:
             argv = self.build_argv(command)
         except ValueError as exc:
@@ -620,8 +625,28 @@ class ScriptEditorPanel(QWidget):
         self.status.setText("检查中…" if command == "check" else "运行中…")
         QThreadPool.globalInstance().start(_EditorTask(self, argv))
 
+    def _start_simulator(self):
+        script = self._run_script()
+        if Path(script).suffix.lower() != ".mt":
+            self._done({"error": "请选择要在模拟器运行的 .mt 动作脚本"})
+            return
+        self._running = True
+        self._set_buttons()
+        self.progress.show()
+        self.output.clear()
+        self.status.setText("在当前模拟器运行中…")
+        try:
+            self._cancel_simulator = self.simulator_run(
+                script, self.current_path if self._is_structure() else None,
+                self.timeout.value(), self.parallel.options(), self._done)
+        except RpcError as exc:
+            self._done({"error": str(exc)})
+
     def stop(self):
-        if self._call is not None:
+        if self._cancel_simulator is not None:
+            self._cancel_simulator()
+            self.status.setText("正在停止模拟器动作…")
+        elif self._call is not None:
             try:
                 self._call.kill()
             except OSError:
@@ -638,6 +663,7 @@ class ScriptEditorPanel(QWidget):
         self.parallel.setEnabled(not self._running)
 
     def _done(self, result):
+        self._cancel_simulator = None
         self._running = False
         self._set_buttons()
         self.progress.hide()

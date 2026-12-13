@@ -30,7 +30,7 @@ from .include import MAX_INCLUDE_BYTES, _Expander, expand_includes
 from .compiler.canonical import freeze_matrices
 from .matrix import parse_matrices
 from .robot import MAX_BINDING_BYTES, Robot
-from .security import MAX_BODY, SecurityError, checked_text, dumps
+from .security import MAX_BODY, SecurityError, checked_text, dumps, read_file
 from .sql import parse_sql
 
 MAX_LIST = 1000
@@ -663,6 +663,23 @@ class RobotExecutor:
             return hardware
 
         return await self._wait(asyncio.wrap_future(self._pool.submit(activate)), propagate=True)
+
+    async def run_gui_script(self, path, *, structure=None, timeout, cancel, **schedule):
+        """Run a local operator-selected MT file on the active virtual robot's owner thread."""
+        def run():
+            self._owner()
+            if self._allow_hardware:
+                raise SecurityError("Disable physical hardware and reload before running in the simulator")
+            if not self._active or self._closing or self._faulted or self._stop.is_set():
+                raise SecurityError("GUI robot is inactive; reload the structure first")
+            if structure is not None and structure != self._robot_path:
+                raise SecurityError("The edited SQL is not the active structure; select it in the toolbar first")
+            if read_file(self._robot_path) != self._structure_sql:
+                raise SecurityError("The active structure was changed on disk; reload it before running")
+            return self._robot.run(read_file(path), base_dir=str(path.parent), vars=self._vars,
+                                   timeout=timeout, cancel=cancel, **schedule)
+
+        return await asyncio.wrap_future(self._pool.submit(run))
 
     def _stream_requested(self):
         # A camera and an unrelated daemon must not trigger full activation.

@@ -461,7 +461,8 @@ without `jsonrpc`.
 | `abort` | — | best-effort stop for the active session or Agent executor; returns `state`, `aborted`, `safe_failures`, `destroy_failures` |
 | `session.abort` | — | abort a direct robot session; always ends the session |
 | `agent.abort` | — | stop the Agent executor; closes an idle conversation |
-| `run` | `input`, optional `vars`, `timeout` | `outputs` |
+| `run` | `input`, optional `vars`, `timeout` | `outputs` for a direct robot session |
+| `gui.run` | absolute `.mt` `input`, `generation` from the active `gui.load`; optional absolute `structure`, `timeout`, `parallelDepth`, `parallelYield`, `parallelWait` | `outputs` from the active virtual GUI robot; concurrent operations and physical hardware are rejected |
 | `apply-sql` | `sql` | session mutation |
 | `sample` | `name`, optional `count`, `intervalMs`, `timeout` | `sample` notifications |
 | `sim.subscribe` | optional `intervalMs` (16–1000, default 66) | starts or keeps a throttled `sim.state` notification stream; returns `ok`, `intervalMs` |
