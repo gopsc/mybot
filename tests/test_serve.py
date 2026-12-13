@@ -155,13 +155,16 @@ def test_session_public_reflex_and_target_daemon(tmp_path, client_factory):
     info = client.call("session.activate", {"robot": str(demo / "robot.sql"),
                                             "modulePaths": [str(demo / "modules")]})
     assert {row["name"] for row in info["hardware"]} == {"counter", "heartbeat"}
-    assert client.call("sample", {"name": "heartbeat", "count": 2})["count"] == 2
+    sampled = client.call("sample", {"name": "heartbeat", "count": 2})
+    assert sampled["count"] == 2
     frames = [n["params"]["value"] for n in client.notes if n.get("method") == "sample"]
     assert frames[1]["last"]["v0"] > frames[0]["last"]["v0"]
     value = client.call("run", {"input": str(demo / "call.mt")})["outputs"][0]["v0"]
     assert value >= frames[1]["v0"] + 5
-    assert client.call("session.deactivate")["state"] == "Inactive"
-    assert client.close() == 0
+    inactive = client.call("session.deactivate")
+    assert inactive["state"] == "Inactive"
+    exit_code = client.close()
+    assert exit_code == 0
 
 
 def test_session_persists_hot_sql_until_deactivate(workspace, client_factory):

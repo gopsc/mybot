@@ -167,7 +167,8 @@ def test_main_window_plays_simulated_stream_recovers_and_releases(qt, monkeypatc
         assert window.center_tabs.currentWidget() is window.scene3d
         assert states == ["starting", "waiting", "live", "stale", "live"]
 
-        assert window.close()
+        closed = window.close()
+        assert closed
         assert preview._worker is None and not preview._timer.isActive()
         _assert_released(port)
     finally:

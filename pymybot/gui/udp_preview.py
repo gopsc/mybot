@@ -170,6 +170,7 @@ class _ReceiverWorker(Thread):
                     self._latest = _Frame(image, receiver.latest_peer, received)
                     self._arrivals.append(received)
         except _Stopped:
+            # An explicit stop is a normal exit, not a receiver error.
             pass
         except Exception as exc:
             with self._lock:

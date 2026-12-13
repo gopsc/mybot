@@ -109,6 +109,8 @@ class Driver:
                 if result.get("result") == "OK":
                     result["recv_hex"] = bytes(result.pop("data")).hex(" ").upper()
                 return result
+            case _:
+                return _error("Unsupported UDP operation")
 
     def destroy(self, data):
         if self._close() != 0:
