@@ -1096,10 +1096,10 @@ scripts   = ["spider"]
 
 
 def dnfs_command(args):
-    from .source import SourceError, default_config_path, load_dnfs_config
+    from .source import SourceError, default_config_path, discover_config_path, load_dnfs_config
     action = args.dnfs_action
     if action == "list":
-        path = Path(args.dnfs_config).expanduser() if getattr(args, "dnfs_config", None) else default_config_path()
+        path = Path(args.dnfs_config).expanduser() if getattr(args, "dnfs_config", None) else discover_config_path()
         try:
             config = load_dnfs_config(path)
         except SourceError as exc:

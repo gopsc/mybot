@@ -31,6 +31,7 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
+import sys
 import time
 import tomllib
 import warnings
@@ -53,10 +54,57 @@ def default_cache_root() -> Path:
     return Path(home).expanduser() / "cache" / "dnfs"
 
 
+def _home_config_path() -> Path:
+    home = os.environ.get("MYBOT_HOME") or str(Path.home() / ".mybot")
+    return (Path(home).expanduser() / "dnfs.toml")
+
+
 def default_config_path() -> Path:
-    return Path(os.environ.get("MYBOT_DNFS_CONFIG")
-                or (Path(os.environ.get("MYBOT_HOME") or str(Path.home() / ".mybot")) / "dnfs.toml")
-                ).expanduser()
+    """Where ``dnfs init`` writes a new manifest.
+
+    Deliberately always the operator home (or the explicit env override). It
+    must not point at an existing file discovered beside the executable, or
+    ``dnfs init`` could overwrite a bundled manifest in place.
+    """
+    explicit = os.environ.get("MYBOT_DNFS_CONFIG")
+    return Path(explicit).expanduser() if explicit and explicit.strip() else _home_config_path()
+
+
+def discover_config_path() -> Path:
+    """Find an existing operator-owned ``dnfs.toml`` when none was specified.
+
+    Search order: the explicit ``MYBOT_DNFS_CONFIG`` env var, then beside the
+    executable / script (portable builds and source checkouts), then the
+    operator home (``$MYBOT_HOME/dnfs.toml`` or ``~/.mybot/dnfs.toml``). The
+    first existing file wins; when none exists the home path is returned so
+    error messages still point somewhere sensible.
+
+    "Beside the executable/script" uses the same frozen-vs-wheel-vs-checkout
+    rules as the rest of the package (see ``pymybot.paths``): PyInstaller reads
+    from ``sys._MEIPASS``/the executable directory, Nuitka from the executable
+    directory, and a source checkout from its root.
+    """
+    explicit = os.environ.get("MYBOT_DNFS_CONFIG")
+    if explicit and explicit.strip():
+        return Path(explicit).expanduser()
+
+    from .paths import frozen, source_root
+
+    roots = []
+    if frozen():
+        roots.append(Path(sys.executable).resolve().parent)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            meipass_root = Path(meipass).resolve()
+            if meipass_root not in roots:
+                roots.append(meipass_root)
+    else:
+        roots.append(source_root())
+    for root in roots:
+        candidate = root / "dnfs.toml"
+        if candidate.is_file():
+            return candidate
+    return _home_config_path()
 
 
 _ILLEGAL = set('<>:"\\|?*')
@@ -172,7 +220,11 @@ class DnfsConfig:
 
 def load_dnfs_config(path=None) -> DnfsConfig:
     """Load and validate the operator-owned ``dnfs.toml`` manifest."""
-    target = Path(path).expanduser() if path is not None else default_config_path()
+    # Empty strings arrive from the GUI when the operator leaves the manifest
+    # path unset; treat them exactly like None so auto-discovery can run.
+    target = (Path(path).expanduser()
+              if path is not None and str(path).strip()
+              else discover_config_path())
     if not target.is_file():
         raise SourceError(f"dnfs config not found: {target}")
     try:

@@ -98,6 +98,26 @@ def _absolute(path, root):
     return str(candidate if candidate.is_absolute() else Path(root or ".").absolute() / candidate)
 
 
+def _dnfs_config(cfg, workspace=None):
+    """The dnfs.toml path to display/use, or '' to let the backend discover it.
+
+    An explicitly configured path (from CLI/config file) still wins and is
+    made absolute. When unset, return '' so child processes fall back to
+    ``discover_config_path()``; GUI code that reads the manifest itself calls
+    :func:`_dnfs_config_for_read` instead.
+    """
+    return _absolute(getattr(cfg, "dnfs_config", ""), workspace or default_workspace())
+
+
+def _dnfs_config_for_read(cfg, workspace=None):
+    """Resolve a concrete dnfs.toml path for the GUI's own manifest reads."""
+    explicit = _dnfs_config(cfg, workspace)
+    if explicit:
+        return explicit
+    from ..source import discover_config_path
+    return str(discover_config_path())
+
+
 def _parse_bindings(text):
     bindings = {}
     for line in str(text).splitlines():
@@ -412,8 +432,9 @@ class App(QMainWindow):
             ("module_paths", "模块路径", None), ("camera_src_dir", "图片源目录", "dir"),
             ("mcp_config", "MCP 配置（mcpServers JSON）", "edit"),
             ("source", "内容源 (filesystem/dnfs)", None),
-            ("dnfs_config", "dnfs.toml", None),
-            # Prompts are not set here: the robot's own ``prompts`` entry in
+            # dnfs.toml is auto-discovered (beside the executable/script, then
+            # ~/.mybot), so there is no field for it here. Prompts are not set
+            # here either: the robot's own ``prompts`` entry in
             # dnfs.toml already names them, and a second field could only
             # disagree with it.
         )
@@ -882,7 +903,7 @@ class App(QMainWindow):
 
     def _pick_dnfs_robot(self):
         workspace = self.cfg.workspace or default_workspace()
-        config_path = _absolute(self.cfg.dnfs_config, workspace)
+        config_path = _dnfs_config_for_read(self.cfg, workspace)
         try:
             from ..source import load_dnfs_config
             names = sorted(load_dnfs_config(config_path).robots)
@@ -1135,7 +1156,7 @@ class App(QMainWindow):
     def _load_dnfs_robot_list(self):
         workspace = self.cfg.workspace or default_workspace()
         self._set_workspace_label(str(Path(workspace).absolute()))
-        config_path = _absolute(self.cfg.dnfs_config, workspace)
+        config_path = _dnfs_config_for_read(self.cfg, workspace)
         names, error = [], None
         if config_path:
             try:
@@ -1522,11 +1543,11 @@ class App(QMainWindow):
         ``prompts`` entry in dnfs.toml, which may name several to compose."""
         nodes = []
         workspace = self.cfg.workspace or default_workspace()
-        config_path = _absolute(self.cfg.dnfs_config, workspace)
+        config_path = _dnfs_config_for_read(self.cfg, workspace)
         if self._is_dnfs():
             try:
                 from ..source import load_dnfs_config
-                config = load_dnfs_config(config_path) if config_path else None
+                config = load_dnfs_config(config_path)
                 robot = (self.cfg.dnfs_robot or self.cfg.robot or "").strip()
                 spec = config.robots.get(robot) if config is not None else None
                 if spec is not None and spec.prompts:
@@ -2367,9 +2388,9 @@ class SettingsDialog(QDialog):
             operator_path=lambda: _absolute(self.entries["prompt_file"].text(),
                                             self.entries["workspace"].text() or self._workspace),
             dnfs_node=self._prompt_node,
-            # The dnfs manifest is not a field of this dialog: it is the one
-            # named in the settings the dialog was opened with.
-            dnfs_config=lambda: cfg.dnfs_config,
+            # The dnfs manifest is auto-discovered (or the one named in the
+            # settings this dialog was opened with); it is not a field here.
+            dnfs_config=lambda: _dnfs_config_for_read(cfg, self._workspace),
             dnfs_robot=lambda: cfg.dnfs_robot,
             timeout=cfg.timeout)
         prompts_page = add_page(self.prompts, "提示词")
@@ -2393,13 +2414,13 @@ class SettingsDialog(QDialog):
         dnfs.toml is the only place prompts are named. Offering a field here as
         well meant two sources for one fact, and the field silently won.
         """
-        config_path = (self._cfg.dnfs_config or "").strip()
         robot = (self._cfg.dnfs_robot or "").strip()
-        if not config_path or not robot:
+        if not robot:
             return ""
         try:
             from ..source import load_dnfs_config
-            spec = load_dnfs_config(_absolute(config_path, self._workspace)).robots.get(robot)
+            config_path = _dnfs_config_for_read(self._cfg, self._workspace)
+            spec = load_dnfs_config(config_path).robots.get(robot)
             if spec is None or not spec.prompts:
                 return ""
             nodes = _prompt_nodes(spec.prompts)

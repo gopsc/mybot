@@ -638,3 +638,65 @@ def test_install_adopts_a_winning_identical_snapshot(tmp_path):
     DnfsSource._install(other, cache, "new")
     assert (cache / ".fingerprint").read_text(encoding="utf-8") == "new"
     assert (cache / "robots" / "x.sql").read_text(encoding="utf-8") == "newer"
+
+
+MANIFEST = '[robots.demo]\nroot = 1\nstructure = "demo.sql"\n'
+
+
+def test_discover_config_prefers_explicit_env(monkeypatch, tmp_path):
+    from pymybot.source import discover_config_path
+
+    explicit = tmp_path / "custom.toml"
+    explicit.write_text(MANIFEST, encoding="utf-8")
+    monkeypatch.setenv("MYBOT_DNFS_CONFIG", str(explicit))
+    assert discover_config_path() == explicit
+
+
+def test_discover_config_finds_manifest_beside_script(monkeypatch, tmp_path):
+    from pymybot.source import discover_config_path, load_dnfs_config
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    beside = checkout / "dnfs.toml"
+    beside.write_text(MANIFEST, encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "dnfs.toml").write_text('[robots.home]\nroot = 2\nstructure = "x.sql"\n', encoding="utf-8")
+    monkeypatch.delenv("MYBOT_DNFS_CONFIG", raising=False)
+    monkeypatch.setenv("MYBOT_HOME", str(home))
+    monkeypatch.setattr("pymybot.paths.source_root", lambda: checkout)
+
+    assert discover_config_path() == beside
+    # An empty path (as sent by the GUI with no field) reaches the same file.
+    assert "demo" in load_dnfs_config("").robots
+
+
+def test_discover_config_falls_back_to_home(monkeypatch, tmp_path):
+    from pymybot.source import discover_config_path, load_dnfs_config
+
+    home = tmp_path / "home"
+    home.mkdir()
+    in_home = home / "dnfs.toml"
+    in_home.write_text(MANIFEST, encoding="utf-8")
+    monkeypatch.delenv("MYBOT_DNFS_CONFIG", raising=False)
+    monkeypatch.setenv("MYBOT_HOME", str(home))
+    monkeypatch.setattr("pymybot.paths.source_root", lambda: tmp_path / "no-manifest-here")
+
+    assert discover_config_path() == in_home
+    assert "demo" in load_dnfs_config(None).robots
+
+
+def test_default_config_path_stays_at_home_for_init(monkeypatch, tmp_path):
+    """``dnfs init`` must not overwrite a manifest discovered beside the exe."""
+    from pymybot.source import default_config_path
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "dnfs.toml").write_text(MANIFEST, encoding="utf-8")
+    home = tmp_path / "home"
+    monkeypatch.delenv("MYBOT_DNFS_CONFIG", raising=False)
+    monkeypatch.setenv("MYBOT_HOME", str(home))
+    monkeypatch.setattr("pymybot.paths.source_root", lambda: checkout)
+
+    assert default_config_path() == home / "dnfs.toml"
+
