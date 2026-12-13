@@ -1,8 +1,6 @@
-"""Qt-free checks for the GUI context-summarization preferences.
+"""Checks for GUI settings layout and context-summarization preferences."""
+import pytest
 
-``pymybot.gui.config`` imports only the standard library, so these run without
-PySide6 and verify that the new switches persist and are bounds-sanitized.
-"""
 from pymybot.gui.config import GuiConfig
 
 
@@ -30,3 +28,35 @@ def test_gui_config_summary_sanitized_bounds():
     assert sanitized.context_summarize is False
     assert sanitized.summary_target_tokens == 1024
     assert sanitized.summary_keep_recent_turns == 2
+
+
+def test_compact_settings_scrolls_without_moving_footer(monkeypatch, tmp_path):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PySide6.QtWidgets")
+    from pymybot.gui.app import SettingsDialog
+
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    dialog = SettingsDialog(None, GuiConfig(), str(tmp_path))
+    loaded = []
+    monkeypatch.setattr(dialog.prompts, "ensure_loaded", lambda: loaded.append(True))
+    try:
+        dialog.show()
+        assert dialog.height() <= 540
+        assert all(isinstance(dialog.tabs.widget(i), widgets.QScrollArea) for i in range(dialog.tabs.count()))
+        dialog.tabs.setCurrentIndex(1)
+        dialog.resize(dialog.width(), 380)
+        app.processEvents()
+        page = dialog.tabs.currentWidget()
+        bar = page.verticalScrollBar()
+        assert bar.isVisible() and bar.maximum() > 0
+        footer = dialog.buttons.geometry()
+        bar.setValue(bar.maximum())
+        app.processEvents()
+        assert page.widget().y() < 0
+        assert dialog.buttons.isVisible() and dialog.buttons.geometry() == footer
+        assert dialog.rect().contains(footer)
+        assert loaded == []
+        dialog.tabs.setCurrentIndex(dialog.tabs.count() - 1)
+        assert loaded == [True]
+    finally:
+        dialog.close()

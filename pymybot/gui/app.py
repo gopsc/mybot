@@ -2140,7 +2140,8 @@ class SettingsDialog(QDialog):
         _apply_theme(self)
         self.setWindowTitle("设置")
         self.setModal(True)
-        self.resize(760, 760)
+        available = self.screen().availableGeometry()
+        self.resize(min(760, available.width() - 32), min(540, available.height() - 48))
         self.values = None
         self.entries = {}
         self._cfg = cfg
@@ -2148,6 +2149,14 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         self.tabs = tabs = QTabWidget()
         layout.addWidget(tabs, 1)
+
+        def add_page(page, title):
+            scroll = QScrollArea()
+            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(page)
+            tabs.addTab(scroll, title)
+            return scroll
 
         general = QWidget()
         general_form = QFormLayout(general)
@@ -2159,7 +2168,7 @@ class SettingsDialog(QDialog):
         self._field(general_form, cfg, "module_paths", "模块路径（每行一个）", kind="lines")
         self._field(general_form, cfg, "read_vars", "读取变量（逗号分隔）")
         self._field(general_form, cfg, "camera_vars", "相机变量（逗号分隔）")
-        tabs.addTab(general, "通用")
+        add_page(general, "通用")
 
         model = QWidget()
         model_form = QFormLayout(model)
@@ -2225,7 +2234,7 @@ class SettingsDialog(QDialog):
         self.session_log.setChecked(bool(cfg.session_log))
         model_form.addRow(self.session_log)
         model_form.addRow(_label("密钥只读取环境变量，窗口不保存也不显示它。", secondary=True))
-        tabs.addTab(model, "模型与预算")
+        add_page(model, "模型与预算")
 
         permissions = QWidget()
         permission_form = QFormLayout(permissions)
@@ -2249,7 +2258,7 @@ class SettingsDialog(QDialog):
         permission_form.addRow(_label(
             "Shell 使用设置中的沙箱后端（bubblewrap 或工作区牢笼）；MCP 仍是宿主用户权限进程。\n"
             "自动批准只在本次启动有效；文件写入、Shell 和 MCP 自动批准在首次发送时仍会弹窗确认。", secondary=True))
-        tabs.addTab(permissions, "权限")
+        add_page(permissions, "权限")
 
         advanced = QWidget()
         advanced_form = QFormLayout(advanced)
@@ -2260,7 +2269,7 @@ class SettingsDialog(QDialog):
         self._field(advanced_form, cfg, "search_endpoint", "SearXNG 搜索端点（留空仅抓取）")
         self._field(advanced_form, cfg, "vars", "变量覆盖（NAME=VALUE，每行一个，仅本次运行）", kind="lines")
         advanced_form.addRow(_label(f"配置文件：{config_path or '（默认位置）'}", secondary=True))
-        tabs.addTab(advanced, "高级 / MCP")
+        add_page(advanced, "高级 / MCP")
 
         self.prompts = PromptPanel(
             self, auto_stats=cfg.auto_stats,
@@ -2273,9 +2282,9 @@ class SettingsDialog(QDialog):
             dnfs_config=lambda: cfg.dnfs_config,
             dnfs_robot=lambda: cfg.dnfs_robot,
             timeout=cfg.timeout)
-        tabs.addTab(self.prompts, "提示词")
+        prompts_page = add_page(self.prompts, "提示词")
         tabs.currentChanged.connect(
-            lambda _index: self.prompts.ensure_loaded() if tabs.currentWidget() is self.prompts else None)
+            lambda _index: self.prompts.ensure_loaded() if tabs.currentWidget() is prompts_page else None)
 
         layout.addWidget(_label("运行时权限以左侧栏为准；这里保存偏好与预算。", secondary=True))
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
