@@ -15,9 +15,9 @@ import math
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QMetaObject, Qt, QUrl
+from PySide6.QtCore import QMetaObject, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QStackedLayout, QVBoxLayout, QWidget
 
 from .jointmap import LEG_COUNT, scene_legs
 
@@ -147,8 +147,28 @@ class RobotScene3D(QWidget):
         palette = self.palette()
         palette.setColor(self.backgroundRole(), QColor("#edf0f3"))
         self.setPalette(palette)
-        layout = QVBoxLayout(self)
+        stack = QStackedLayout(self)
+        stack.setStackingMode(QStackedLayout.StackingMode.StackAll)
+        surface = QWidget()
+        layout = QVBoxLayout(surface)
         layout.setContentsMargins(0, 0, 0, 0)
+        stack.addWidget(surface)
+        overlay = QWidget()
+        overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        overlay_layout = QVBoxLayout(overlay)
+        self.activity = QLabel()
+        self.activity.setTextFormat(Qt.TextFormat.PlainText)
+        self.activity.setWordWrap(True)
+        self.activity.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.activity.setStyleSheet("padding: 8px 14px; border-radius: 6px; "
+                                    "background: #1e293b; color: #f8fafc;")
+        overlay_layout.addWidget(self.activity)
+        overlay_layout.addStretch(1)
+        stack.addWidget(overlay)
+        stack.setCurrentWidget(overlay)
+        self.activity.hide()
+        self._activity_timer = QTimer(self, singleShot=True)
+        self._activity_timer.timeout.connect(self.activity.hide)
         self.canvas = None
         self.reason = None
         self._described = False
@@ -183,6 +203,14 @@ class RobotScene3D(QWidget):
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setWordWrap(True)
         layout.addWidget(label, 1)
+
+    def show_activity(self, message, *, duration_ms=0):
+        """Show a non-interactive banner; zero duration keeps it until replaced."""
+        self._activity_timer.stop()
+        self.activity.setText(message)
+        self.activity.setVisible(bool(message))
+        if message and duration_ms:
+            self._activity_timer.start(duration_ms)
 
     # -- state feed API ----------------------------------------------------
     def _set(self, name, value):

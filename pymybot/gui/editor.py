@@ -173,6 +173,7 @@ class ScriptEditorPanel(QWidget):
 
     completed = Signal(object)
     dirty_changed = Signal(bool)
+    script_opened = Signal(str)
 
     def __init__(self, parent=None, *, python=None, cwd=".", robot="", scripts_root="",
                  robots_root="", module_paths=(), camera_src_dir="", timeout=180.0,
@@ -430,6 +431,8 @@ class ScriptEditorPanel(QWidget):
             self.files.addItem(path, path)
             index = self.files.count() - 1
         self.files.setCurrentIndex(index)
+        if Path(path).suffix.lower() == ".mt":
+            self.script_opened.emit(path)
         return True
 
     def new_file(self):

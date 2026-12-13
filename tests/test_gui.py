@@ -1661,6 +1661,7 @@ def test_editor_run_targets_live_scene_and_stop_cancels_request(app_factory, qap
     script = tmp_path / "turn.mt"
     script.write_text("@Action\ns1.A;\n60;\n@\n", encoding="utf-8")
     assert app.editor.open_path(str(script))
+    assert app.scene3d.activity.text() == "脚本已加载：turn.mt"
     app.editor.run()
     assert "后端未就绪" in app.editor.output.toPlainText()
     client = app.serve = FakeClient()
@@ -1670,6 +1671,7 @@ def test_editor_run_targets_live_scene_and_stop_cancels_request(app_factory, qap
     app.editor.parallel.depth.setChecked(True)
     app.editor.run()
     assert app.center_tabs.currentWidget() is app.scene3d
+    assert app.scene3d.activity.text() == "正在加载并运行脚本：turn.mt"
     assert client.requests == [("gui.run", {"input": str(script), "generation": 7,
                                 "timeout": app.editor.timeout.value(), "parallelDepth": "path",
                                 "parallelYield": "row", "parallelWait": "blocking"})]
@@ -1682,6 +1684,20 @@ def test_editor_run_targets_live_scene_and_stop_cancels_request(app_factory, qap
     client.futures[1].set_result({"outputs": [42]})
     assert qt_wait(qapp, lambda: not app.editor.running)
     assert json.loads(app.editor.output.toPlainText()) == {"ok": True, "outputs": [42]}
+    assert app.scene3d.activity.text() == "脚本运行完成：turn.mt"
+
+    app._load_structure()
+    assert app.scene3d.activity.text() == "正在激活结构：robot.sql"
+    assert app.scene3d.activity.isVisible()
+    app._load_structure()
+    client.futures[2].set_exception(RpcError("outdated reply"))
+    client.futures[3].set_result({"state": "Active", "hardware": []})
+    assert qt_wait(qapp, lambda: app._robot_active)
+    assert app.scene3d.activity.text() == "结构已激活：robot.sql"
+    app._load_structure()
+    client.futures[4].set_exception(RpcError("bad structure"))
+    assert qt_wait(qapp, lambda: app._loading_robot is None)
+    assert "bad structure" in app.scene3d.activity.text()
 
 
 def test_editor_follows_robot_and_context_changes(ui, tmp_path):
