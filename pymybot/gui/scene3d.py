@@ -80,6 +80,17 @@ def _scene_parts(parts, *, has_legs=False, skip_floor=True):
 
 _PART_AXES = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
 
+# The camera pivot eases toward the controlled robot instead of jumping to
+# every pose sample. sim.state arrives about every 66 ms, so a quarter of the
+# remaining gap per frame settles in roughly 0.7 s without a visible step.
+# The body itself keeps the exact pose: only the camera lags, never the robot.
+_FOLLOW_ALPHA = 0.25
+# A jump this large is a teleport/world swap, not walking; align at once so the
+# view does not slide across the scene from the previous world.
+_FOLLOW_SNAP_MM = 2000.0
+# Stop shaving sub-millimetre tails; rounding here keeps the pushed value stable.
+_FOLLOW_EPS_MM = 0.5
+
 
 def _articulated_transforms(parts, state):
     """Evaluate rigid parent transforms; visual scales never scale children."""
@@ -220,6 +231,10 @@ class RobotScene3D(QWidget):
         self._described = False
         self._scene_key = None
         self._allow_show = False
+        # Eased camera pivot, in scene millimetres. None means "not aligned
+        # yet": the first pose sample snaps instead of easing from the origin.
+        self._follow_x = None
+        self._follow_z = None
         if _use_3d():
             try:
                 from PySide6.QtQuickWidgets import QQuickWidget
@@ -389,6 +404,9 @@ class RobotScene3D(QWidget):
             ok = self._describe_scene(scene, legs)
             if ok:
                 self._scene_key = key
+            # A new world is a fresh anchor: snap the pivot there instead of
+            # gliding across a scene the user has already left behind.
+            ok = self._snap_follow(state) and ok
         # Dynamic transforms are not scene descriptions: keep the orbit and nodes alive.
         ok = self._set("instancePoses", state.get("instance_poses") or {}) and ok
         parts = scene.get("articulatedParts") or ()
@@ -480,6 +498,37 @@ class RobotScene3D(QWidget):
         if self.canvas is not None and not (self._described and self._allow_show):
             self.canvas.setVisible(False)
 
+    def _ease_follow(self, x, z, *, snap=False):
+        """Glide the camera pivot toward the body, one step per pose sample.
+
+        ``x``/``z`` are world metres; the pivot works in scene millimetres.
+        A large jump means a world swap or teleport, so align immediately
+        rather than sliding the camera across the old scene. The body itself
+        is never eased -- only this camera-side pivot trails the pose.
+        """
+        ok = True
+        for attr, prop, value in (("_follow_x", "cameraFollowX", x),
+                                  ("_follow_z", "cameraFollowZ", z)):
+            if value is None:
+                continue
+            target = float(value) * 1000.0
+            current = getattr(self, attr)
+            if (snap or current is None or abs(target - current) > _FOLLOW_SNAP_MM
+                    or abs(target - current) <= _FOLLOW_EPS_MM):
+                eased = target
+            else:
+                eased = current + _FOLLOW_ALPHA * (target - current)
+            setattr(self, attr, eased)
+            ok = self._set(prop, eased) and ok
+        return ok
+
+    def _snap_follow(self, state):
+        """Align the pivot at once when the described world changes."""
+        pose = (state or {}).get("pose")
+        if not isinstance(pose, dict):
+            return True
+        return self._ease_follow(pose.get("x"), pose.get("z"), snap=True)
+
     def set_pose(self, roll=0.0, pitch=0.0, height=None, x=None, z=None, yaw=None):
         """Tilt/lift/travel/heading of the body from the physics pose (radians, metres)."""
         ok = self._set("bodyRoll", math.degrees(float(roll)))
@@ -494,4 +543,6 @@ class RobotScene3D(QWidget):
             # Qt turns +Y clockwise seen from above; the world's +yaw is the
             # other way round, so the heading is mirrored here.
             ok = self._set("bodyYaw", -math.degrees(float(yaw))) and ok
+        # The camera trails the body; the body itself keeps the exact pose.
+        ok = self._ease_follow(x, z) and ok
         return ok

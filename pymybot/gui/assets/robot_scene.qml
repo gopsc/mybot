@@ -135,6 +135,11 @@ View3D {
     property real bodyYaw: 0
     property real bodyX: 0
     property real bodyZ: 0
+    // Eased camera pivot. The robot body keeps the exact pose above; only the
+    // camera eases toward it, so the body never lags the physics while the
+    // view glides between pose frames. Fed by RobotScene3D.set_pose().
+    property real cameraFollowX: 0
+    property real cameraFollowZ: 0
     property real cameraDistance: 1100
     property real cameraHeight: 150
     // Nothing is shown until a world has been loaded. A viewer that opens before
@@ -157,8 +162,9 @@ View3D {
     // ground slides past instead of the robot leaving the frame.
     Node {
         id: follow
-        x: view.bodyX
-        z: view.bodyZ
+        objectName: "cameraFollow"
+        x: view.cameraFollowX
+        z: view.cameraFollowZ
         Node {
             id: orbit
             y: view.cameraHeight

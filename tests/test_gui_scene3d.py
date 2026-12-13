@@ -389,3 +389,65 @@ def test_set_scene_keeps_defaults_without_view_parts(monkeypatch):
         assert "podY" not in recorder.values
     finally:
         widget.close()
+
+
+def test_camera_pivot_snaps_on_first_pose(monkeypatch):
+    """The first sample anchors the camera; it must not ease from the origin."""
+    widget, recorder = _patched_scene(monkeypatch)
+    try:
+        widget.set_pose(x=1.5, z=-0.5)
+        assert recorder.values["cameraFollowX"] == pytest.approx(1500.0)
+        assert recorder.values["cameraFollowZ"] == pytest.approx(-500.0)
+    finally:
+        widget.close()
+
+
+def test_camera_pivot_eases_while_body_stays_exact(monkeypatch):
+    """The camera glides toward a moving body; the body never lags the pose."""
+    widget, recorder = _patched_scene(monkeypatch)
+    try:
+        widget.set_pose(x=0.0, z=0.0)  # anchor
+        widget.set_pose(x=0.0, z=0.0, yaw=0.3)
+        widget.set_pose(x=1.0, z=1.0)
+        # Body jumps straight to 1 m; camera closes a quarter of the 1000 mm gap.
+        assert recorder.values["bodyX"] == pytest.approx(1000.0)
+        assert recorder.values["bodyZ"] == pytest.approx(1000.0)
+        assert recorder.values["cameraFollowX"] == pytest.approx(250.0)
+        assert recorder.values["cameraFollowZ"] == pytest.approx(250.0)
+        widget.set_pose(x=1.0, z=1.0)
+        assert recorder.values["cameraFollowX"] == pytest.approx(437.5)
+        for _ in range(40):
+            widget.set_pose(x=1.0, z=1.0)
+        assert recorder.values["cameraFollowX"] == pytest.approx(1000.0)
+        assert recorder.values["cameraFollowZ"] == pytest.approx(1000.0)
+        assert widget._follow_x == pytest.approx(1000.0)
+    finally:
+        widget.close()
+
+
+def test_camera_pivot_snap_on_world_switch(monkeypatch):
+    """A new scene_revision re-anchors the pivot at once, even for a short move."""
+    widget, recorder = _patched_scene(monkeypatch)
+    try:
+        widget.set_pose(x=0.0, z=0.0)
+        widget.set_pose(x=0.4, z=0.0)  # eased to 100 mm, still short of target
+        assert recorder.values["cameraFollowX"] == pytest.approx(100.0)
+        frame = _scene_snapshot()
+        frame["pose"]["x"] = 0.6  # only 600 mm away: below the teleport threshold
+        frame["scene_revision"] = 2
+        assert widget.set_scene(frame) is True
+        assert recorder.values["cameraFollowX"] == pytest.approx(600.0)
+        assert widget._follow_x == pytest.approx(600.0)
+    finally:
+        widget.close()
+
+
+def test_camera_pivot_teleport_aligns_at_once(monkeypatch):
+    """A jump beyond the threshold is a teleport, not a walk to animate."""
+    widget, recorder = _patched_scene(monkeypatch)
+    try:
+        widget.set_pose(x=0.0, z=0.0)
+        widget.set_pose(x=5.0, z=0.0)
+        assert recorder.values["cameraFollowX"] == pytest.approx(5000.0)
+    finally:
+        widget.close()
