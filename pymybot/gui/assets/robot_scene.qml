@@ -151,8 +151,9 @@ View3D {
     // Live view direction, mirrored from the orbit node for the GUI's event
     // bindings. OrbitCameraController writes orbit.eulerRotation directly,
     // breaking any binding on it, so these are assigned from its change signal.
-    // cameraYawDeg is Qt clockwise-from-above; the world convention is its
-    // negative (the same mirror set_pose applies to bodyYaw).
+    // The values stay in the orbit frame, the same frame gimbalYaw/gimbalPitch
+    // use, so a binding can hand them to a head PTU unchanged. Body heading is
+    // the other way round; set_pose() mirrors it before it reaches bodyYaw.
     property real cameraYawDeg: 0
     property real cameraPitchDeg: -24
     anchors.fill: parent

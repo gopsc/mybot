@@ -233,7 +233,7 @@ def test_scene3d_can_be_disabled_by_env(monkeypatch):
     assert _use_3d() is False
 
 
-def test_camera_direction_mirrors_qml_orbit(monkeypatch):
+def test_camera_direction_uses_the_gimbal_frame(monkeypatch):
     from pymybot.gui.scene3d import RobotScene3D
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -250,9 +250,10 @@ def test_camera_direction_mirrors_qml_orbit(monkeypatch):
             return Root()
 
     widget.canvas = Canvas()
-    assert widget.camera_direction() == (-35.0, -24.0)
+    # Orbit angles reach a head PTU unchanged: same frame as set_gimbal().
+    assert widget.camera_direction() == (35.0, -24.0)
     values["cameraYawDeg"] = -90.0
-    assert widget.camera_direction() == (90.0, -24.0)
+    assert widget.camera_direction() == (-90.0, -24.0)
     widget.canvas = None
     assert widget.camera_direction() is None
 
