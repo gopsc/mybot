@@ -297,7 +297,7 @@ class App(QMainWindow):
         self.center_tabs.setObjectName("centerTabs")
         self.center_tabs.setMinimumWidth(260)
         self.scene3d = RobotScene3D()
-        self.bindings = BindingController(self, self.scene3d, self._fire_binding)
+        self.bindings = BindingController(self, self.scene3d, self._fire_binding, log=self._log)
         self.udp_preview = UdpPreview()
         self.center_tabs.addTab(self.scene3d, "3D 场景")
         self.center_tabs.addTab(self.udp_preview, "图传")
