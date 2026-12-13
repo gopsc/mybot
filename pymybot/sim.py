@@ -632,12 +632,25 @@ class SimWorld:
                  "cameraDistance": view.camera_distance,
                  "cameraHeight": view.camera_height,
                  "cameraPitch": view.camera_pitch}
+        if view.articulated_parts:
+            joints = {joint.id: joint for joint in self.shape.joints}
+            scene["articulatedParts"] = []
+            for name, part in view.articulated_parts.items():
+                joint = joints.get(part["joint"])
+                scene["articulatedParts"].append({
+                    **part, "id": name, "jointIndex": joint.index if joint else None,
+                    "zero": _driven(joint.neutral, joint) if joint else 0.0,
+                })
         if self.instances:
             scene["instances"] = [
                 {"id": item.id, "position": list(item.position), "yawDeg": item.yaw_deg,
+                 **({"scale": item.scale} if item.scale != 1.0 else {}),
                  "parts": {name: {**part, "position": list(part["position"]),
                                   "scale": list(part["scale"])}
-                           for name, part in item.parts.items()}}
+                           for name, part in item.parts.items()},
+                 **({"restParts": [{**part, "id": name, "jointIndex": None}
+                                   for name, part in item.source_spec.view.articulated_parts.items()]}
+                    if item.source_spec and item.source_spec.view.articulated_parts else {})}
                 for item in self.instances
             ]
         return scene
@@ -1151,6 +1164,11 @@ PALETTE = {
 
 def palette_rgb(name, fallback=(148, 163, 184)):
     """Resolve a palette name to an RGB triple for an image renderer."""
+    if isinstance(name, str) and len(name) == 7 and name.startswith("#"):
+        try:
+            return tuple(int(name[i:i + 2], 16) for i in (1, 3, 5))
+        except ValueError:
+            pass
     return PALETTE.get(name, fallback)
 
 

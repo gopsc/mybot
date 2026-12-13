@@ -14,6 +14,8 @@ View3D {
     property var sceneLegs: []
     property var sceneProps: []
     property var sceneParts: []
+    property var articulatedModels: []
+    property var articulatedTransforms: ({})
     property var sceneInstances: []
     property var instancePoses: ({})
     property var robotGeometry: ({})
@@ -609,9 +611,10 @@ View3D {
         objectName: modelData.id
         source: view.propSource(modelData.primitive)
         position: view.propPosition(modelData.px, modelData.py, modelData.pz)
+        rotation: modelData.quat ? view.worldRotation(modelData.quat) : Qt.quaternion(1, 0, 0, 0)
         scale: view.propScale(modelData.sx, modelData.sy, modelData.sz)
         materials: PrincipledMaterial {
-            baseColor: view.propColor(modelData.color)
+            baseColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
             metalness: 0.1
             roughness: 0.85
         }
@@ -622,6 +625,26 @@ View3D {
         delegate: ScenePart {}
     }
 
+    Repeater3D {
+        model: view.articulatedModels
+        delegate: Model {
+            required property var modelData
+            readonly property var partPose: Object.prototype.hasOwnProperty.call(view.articulatedTransforms, modelData.id)
+                                            ? view.articulatedTransforms[modelData.id] : null
+            objectName: "articulated-" + modelData.id
+            visible: !!partPose
+            source: view.propSource(modelData.primitive)
+            position: partPose ? Qt.vector3d(partPose.position[0], partPose.position[1], partPose.position[2])
+                               : Qt.vector3d(0, 0, 0)
+            rotation: partPose ? view.worldRotation(partPose.quat) : Qt.quaternion(1, 0, 0, 0)
+            scale: Qt.vector3d(modelData.scale[0], modelData.scale[1], modelData.scale[2])
+            materials: PrincipledMaterial {
+                baseColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
+                roughness: 0.72
+            }
+        }
+    }
+
     // Instance roots live in world space, outside the moving robot node.
     Repeater3D {
         model: view.sceneInstances
@@ -629,6 +652,7 @@ View3D {
             id: instanceRoot
             required property var modelData
             objectName: modelData.id
+            scale: Qt.vector3d(modelData.scale, modelData.scale, modelData.scale)
             readonly property var pose: Object.prototype.hasOwnProperty.call(view.instancePoses, modelData.id)
                                          ? view.instancePoses[modelData.id] : null
             position: pose ? view.propPosition(pose.position[0], pose.position[1], pose.position[2])

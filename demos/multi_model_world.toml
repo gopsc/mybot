@@ -9,11 +9,17 @@ gravity = 9.81
 friction = 2.5
 substep_hz = 120
 
+# Wide third-person framing for the tall foreground figure and the low spider.
+[view]
+camera_distance = 4.35
+camera_height = 0.65
+camera_pitch = -12.0
+
 [[instances]]
 id = "spider"
 model = "sim_spider/spider_world.toml"
-position = [0.0, 0.12, 0.0]
-yaw_deg = 0
+position = [-0.45, 0.12, -0.65]
+yaw_deg = 180 # 蜘蛛原来的正面朝 -Z；转向场景前方的伏羲
 
 [[instances]]
 id = "planter-a"
@@ -26,3 +32,10 @@ id = "planter-b"
 model = "sim_planter/planter.toml"
 position = [-0.42, 0.0, 0.18]
 yaw_deg = 90
+
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+position = [0.52, 0.0, 0.82]
+yaw_deg = 0
+scale = 0.25

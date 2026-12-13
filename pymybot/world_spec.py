@@ -290,6 +290,7 @@ class ViewSpec:
     camera_height: float = 0.15
     camera_pitch: float = -24.0
     parts: dict = field(default_factory=dict)
+    articulated_parts: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -299,6 +300,7 @@ class ModelInstance:
     yaw_deg: float
     parts: dict
     source_spec: WorldSpec | None = None  # metadata only; never attached to the parent rig
+    scale: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -325,7 +327,7 @@ class WorldSpec:
 _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
                    "limits", "state", "physics", "joints", "legs", "devices",
                    "bindings", "props", "camera", "view", "instances", "primary")
-_SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt", "physics")
+_SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt", "physics", "view")
 _ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
 _BODY_SCALARS = ("chassis_mass", "hip_mass", "thigh_mass", "hip_radius", "thigh_radius",
                  "servo_kp", "servo_kv", "max_torque")
@@ -360,7 +362,7 @@ _VIEW_SCALARS = ("order", "clear_color", "camera_distance", "camera_height",
 _VIEW_PART_NAMES = ("body", "sensor_pod", "gimbal", "floor", "pot", "pot_rim",
                     "soil", "leaf_a", "leaf_b", "leaf_c", "sensor_bme",
                     "sensor_bh1750")
-_VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES
+_VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES + ("articulated_parts",)
 _VIEW_PART_KEYS = ("primitive", "position", "scale", "color")
 _VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step")
 
@@ -672,13 +674,52 @@ def _parse_camera(raw, joints, where):
                       pitch_limit=pitch_limit, **values)
 
 
-def _parse_view(raw, legs, where):
+def _parse_articulated_parts(raw, joints, where):
+    """Read a bounded, parent-first tree of body-local visual nodes."""
+    table = _require_table(raw, where)
+    if len(table) > 128:
+        raise WorldSpecError(f"{where} allows at most 128 nodes")
+    joint_ids = {joint.id for joint in joints}
+    parts = {}
+    for name, value in table.items():
+        label = f"{where}.{name}"
+        _name(name, label)
+        part = _require_table(value, label)
+        _reject_unknown(part, (*_VIEW_PART_KEYS, "parent", "rotation", "joint", "axis"), label)
+        parent = part.get("parent")
+        if parent is not None and _name(parent, f"{label}.parent") not in parts:
+            raise WorldSpecError(f"{label}.parent must name an earlier node")
+        joint = part.get("joint")
+        if joint is not None and _name(joint, f"{label}.joint") not in joint_ids:
+            raise WorldSpecError(f"{label}.joint references unknown joint {joint!r}")
+        if "axis" in part and joint is None:
+            raise WorldSpecError(f"{label}.axis requires a joint")
+        primitive = part.get("primitive")
+        if primitive is not None:
+            primitive = _enum(primitive, _MODEL_PRIMITIVES, f"{label}.primitive")
+        elif "scale" in part or "color" in part:
+            raise WorldSpecError(f"{label}.scale/color require a primitive")
+        color = part.get("color", "slate")
+        if not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
+            color = _enum(color, COLOR_NAMES, f"{label}.color")
+        parts[name] = {
+            "parent": parent, "joint": joint, "primitive": primitive,
+            "axis": _enum(part.get("axis", "x"), ("x", "y", "z", "-x", "-y", "-z"), f"{label}.axis"),
+            "position": _vector(part.get("position", [0, 0, 0]), f"{label}.position", length=3),
+            "rotation": _vector(part.get("rotation", [0, 0, 0]), f"{label}.rotation", length=3),
+            "scale": _dimensions(part.get("scale", [1, 1, 1]), f"{label}.scale", 3),
+            "color": color,
+        }
+    return parts
+
+
+def _parse_view(raw, legs, joints, where):
     if raw is None:
         return ViewSpec()
     table = _require_table(raw, where)
     _reject_unknown(table, _VIEW_KEYS, where)
     known = {leg.id for leg in legs}
-    order = table.get("order", ())
+    order = table.get("order", [])
     items = _require_list(order, f"{where}.order")
     for position, leg_id in enumerate(items):
         leg_id = _name(leg_id, f"{where}.order[{position}]")
@@ -716,7 +757,9 @@ def _parse_view(raw, legs, where):
         parts[key] = entry
     return ViewSpec(order=tuple(items), clear_color=clear_color,
                     camera_distance=camera_distance, camera_height=camera_height,
-                    camera_pitch=camera_pitch, parts=parts)
+                    camera_pitch=camera_pitch, parts=parts,
+                    articulated_parts=_parse_articulated_parts(
+                        table.get("articulated_parts", {}), joints, f"{where}.articulated_parts"))
 
 
 def _toml_document(text, where):
@@ -759,6 +802,10 @@ def _parse_model(text, where, *, active=False):
             # The regular robot renderer handles articulated geometry (e.g. gimbal_2dof).
             return {}, source_spec
         parts = {name: part for name, part in source_spec.view.parts.items() if name != "floor"}
+        if not parts and any(part["primitive"] for part in source_spec.view.articulated_parts.values()):
+            # Passive articulated models show their rest pose only. Neither their
+            # joint readings nor their device topology are shared with the rig.
+            return {}, source_spec
     else:
         if active:
             raise WorldSpecError(f"{where}: primary instance requires a complete robot spec")
@@ -803,7 +850,7 @@ def _parse_instances(raw, resolver, *, primary=None):
     for index, raw_instance in enumerate(items):
         label = f"{where}[{index}]"
         instance = _require_table(raw_instance, label)
-        _reject_unknown(instance, ("id", "model", "position", "yaw_deg"), label)
+        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale"), label)
         ident = _name(instance.get("id"), f"{label}.id")
         if ident in ids:
             raise WorldSpecError(f"{where} has duplicate id {ident!r}")
@@ -811,13 +858,16 @@ def _parse_instances(raw, resolver, *, primary=None):
         model = _model_path(instance.get("model"), f"{label}.model")
         position = _vector(instance.get("position"), f"{label}.position", length=3)
         yaw = _number(instance.get("yaw_deg", 0), f"{label}.yaw_deg", minimum=-360, maximum=360)
-        placements.append((ident, model, position, yaw))
+        scale = _number(instance.get("scale", 1.0), f"{label}.scale", minimum=0.01, maximum=100)
+        if ident == primary and scale != 1.0:
+            raise WorldSpecError(f"{label}.scale is only supported for non-primary instances")
+        placements.append((ident, model, position, yaw, scale))
     if primary is not None and primary not in ids:
         raise WorldSpecError(f"world spec.primary references unknown instance {primary!r}")
     if placements and resolver is None:
         raise WorldSpecError(f"{where} requires a model resolver")
     models = {}
-    paths = {model for _, model, _, _ in placements}
+    paths = {placement[1] for placement in placements}
     folded_paths = {path.lower() for path in paths}
     if len(folded_paths) != len(paths):
         raise WorldSpecError(f"{where} has conflicting model paths differing only in case")
@@ -827,7 +877,7 @@ def _parse_instances(raw, resolver, *, primary=None):
             raise WorldSpecError(f"{where} has conflicting model paths")
     result = []
     raw_models = {}
-    for ident, model, position, yaw in placements:
+    for ident, model, position, yaw, scale in placements:
         active = ident == primary
         key = (model, active)
         if key not in models:
@@ -835,7 +885,7 @@ def _parse_instances(raw, resolver, *, primary=None):
                 raw_models[model] = resolver(model)
             models[key] = _parse_model(raw_models[model], f"model {model!r}", active=active)
         parts, source_spec = models[key]
-        result.append(ModelInstance(ident, position, yaw, parts, source_spec))
+        result.append(ModelInstance(ident, position, yaw, parts, source_spec, scale))
     return tuple(result)
 
 
@@ -904,7 +954,12 @@ def _build_spec(document, model_resolver):
                 physics.model == "static_support" and not physics.rigid_body)):
             raise WorldSpecError("scene.physics: incompatible kinematic support settings")
         dt = _number(document.get("dt", robot.dt), "scene.dt", minimum=1e-6, maximum=0.1)
+        view = _require_table(document.get("view", {}), "scene.view")
+        framing = ("camera_distance", "camera_height", "camera_pitch")
+        _reject_unknown(view, framing, "scene.view")
+        validated_view = _parse_view(view, (), (), "scene.view")
         return replace(robot, name=name, description=description, state=state, dt=dt,
+                       view=replace(robot.view, **{key: getattr(validated_view, key) for key in view}),
                        shape=replace(robot.shape, physics=physics),
                        instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
@@ -948,7 +1003,7 @@ def _build_spec(document, model_resolver):
     bindings = _parse_bindings(document.get("bindings", []), devices, joints, "world spec.bindings")
     props = _parse_props(document.get("props", []), limits, "world spec.props")
     camera = _parse_camera(document.get("camera"), joints, "world spec.camera")
-    view = _parse_view(document.get("view"), legs, "world spec.view")
+    view = _parse_view(document.get("view"), legs, joints, "world spec.view")
     instances = _parse_instances(document.get("instances", []), model_resolver)
 
     shape = BodyShape(joints=joints, legs=legs, physics=physics)

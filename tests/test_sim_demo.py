@@ -134,12 +134,17 @@ def test_multi_model_demo_keeps_static_instances_fixed_when_robot_moves():
             assert len(preview_scene["legs"]) == 4
             assert preview_scene["parts"]["gimbal"]["primitive"] == "gimbal_2dof"
             preview = preview_scene["instances"]
-            assert [item["id"] for item in preview] == ["planter-a", "planter-b"]
-            assert [item["position"][0] for item in preview] == [0.42, -0.42]
+            assert [item["id"] for item in preview] == ["planter-a", "planter-b", "fuxi"]
+            assert preview[2]["position"] == [0.52, 0, 0.82]
+            assert preview[2]["scale"] == 0.25
+            assert all(part["jointIndex"] is None for part in preview[2]["restParts"])
+            assert [item["position"][0] for item in preview[:2]] == [0.42, -0.42]
             server.requests[2] = {"hooks": []}
             await server.m_session_activate(2, params, cancel)
             rig = server.sim_rig()
-            first, second = rig.world.instances
+            first, second, fuxi = rig.world.instances
+            assert fuxi.id == "fuxi"
+            assert not any(joint.id == "left_shoulder" for joint in rig.world.shape.joints)
             assert first.source_spec is second.source_spec
             devices = first.source_spec.devices
             assert {(device.type, device.address) for device in devices} == {

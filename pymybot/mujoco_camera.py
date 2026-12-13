@@ -15,6 +15,27 @@ def _yaw(angle):
     return np.array([[c, 0., s], [0., 1., 0.], [-s, 0., c]])
 
 
+def _rest_parts(nodes):
+    """Resolve passive visual nodes with Qt's yaw × pitch × roll convention."""
+    poses = {None: (np.zeros(3), np.eye(3))}
+    for name, part in nodes.items():
+        origin, parent = poses[part["parent"]]
+        pitch, yaw, roll = map(math.radians, part["rotation"])
+        cx, sx = math.cos(pitch), math.sin(pitch)
+        cz, sz = math.cos(roll), math.sin(roll)
+        rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+        rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+        origin = origin + parent @ part["position"]
+        rotation = parent @ _yaw(yaw) @ rx @ rz
+        poses[name] = origin, rotation
+        if part["primitive"]:
+            yield part, origin, rotation
+
+
+def _instance_nodes(item):
+    return item.source_spec.view.articulated_parts if item.source_spec else {}
+
+
 def _visuals(mj, scene, data, world, palette):
     """Add display parts only; they never add mass or collision surfaces."""
     types = mj.mjtGeom
@@ -31,14 +52,21 @@ def _visuals(mj, scene, data, world, palette):
             origin, rot = body.xpos, body.xmat.reshape(3, 3)
         else:
             origin, rot = np.asarray(item.position), _yaw(math.radians(item.yaw_deg))
-        for part in item.parts.values():
-            pos = origin + rot @ part["position"]
-            size = np.asarray(part["scale"]) * 0.05  # Qt primitive full extent = 100 mm
-            if part["primitive"] == "cylinder":
-                add(types.mjGEOM_CYLINDER, [size[0], size[1], 0], pos, rot @ _Y_UP, part["color"])
+        def draw_part(part, position, orientation, *, articulated=False):
+            pos = origin + rot @ (np.asarray(position) * item.scale)
+            rotation = rot @ orientation
+            size = np.asarray(part["scale"]) * (0.05 * item.scale)  # Qt primitive full extent = 100 mm
+            if part["primitive"] == "cylinder" and (not articulated or math.isclose(size[0], size[2])):
+                add(types.mjGEOM_CYLINDER, [size[0], size[1], 0], pos, rotation @ _Y_UP, part["color"])
             else:
+                # MuJoCo's cylinder primitive cannot have an elliptical cross section.
                 kind = types.mjGEOM_BOX if part["primitive"] == "cube" else types.mjGEOM_ELLIPSOID
-                add(kind, size, pos, rot, part["color"])
+                add(kind, size, pos, rotation, part["color"])
+
+        for part in item.parts.values():
+            draw_part(part, part["position"], np.eye(3))
+        for part, position, orientation in _rest_parts(_instance_nodes(item)):
+            draw_part(part, position, orientation, articulated=True)
     floor = world.view.parts.get("floor", {}) if world.view else {}
     step = floor.get("grid_step", 0.2)
     lines = floor.get("grid_lines", 21)
@@ -78,7 +106,8 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     model.vis.headlight.ambient[:] = 0.65
     model.vis.headlight.diffuse[:] = 0.45
     model.vis.headlight.specular[:] = 0.08
-    count = model.ngeom + len(world.props) + sum(len(item.parts) for item in world.instances) + 32
+    count = model.ngeom + len(world.props) + 32
+    count += sum(len(item.parts) + len(_instance_nodes(item)) for item in world.instances)
     count += 2 * min(513, parts.get("floor", {}).get("grid_lines", 21))
     option = mj.MjvOption()
     option.geomgroup[3] = 0  # passive colliders are replaced by their visible parts

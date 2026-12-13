@@ -1020,7 +1020,8 @@ class App(QMainWindow):
                           modulePaths=self._module_paths(), allowHardware=hardware,
                           cameraSrcDir=_absolute(self.cfg.camera_src_dir, workspace) or None,
                           dnfsConfig=_absolute(self.cfg.dnfs_config, workspace) or None,
-                          dnfsRobot=self.cfg.dnfs_robot, vars=self.cfg.vars or None)
+                          dnfsRobot=self.cfg.dnfs_robot, vars=self.cfg.vars or None,
+                          world=self._local_world(robot))
 
         def done(value, error):
             if self._stopping or client is not self.serve or generation != self._preview_id:
@@ -1073,6 +1074,7 @@ class App(QMainWindow):
         workspace = self.cfg.workspace or default_workspace()
         params = {
             "robot": self._robot_path(),
+            "world": self._local_world(self._robot_path()),
             "source": self.cfg.source,
             "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
             "dnfsRobot": self.cfg.dnfs_robot,
@@ -1158,6 +1160,13 @@ class App(QMainWindow):
         if self._is_dnfs():
             return (self.cfg.dnfs_robot or self.cfg.robot or "").strip()
         return _absolute(self.cfg.robot, self.cfg.workspace or default_workspace())
+
+    def _local_world(self, robot):
+        """An adjacent same-stem TOML supplies the world for a local SQL."""
+        if self._is_dnfs() or not robot or Path(robot).suffix.lower() != ".sql":
+            return None
+        world = Path(robot).with_suffix(".toml")
+        return str(world) if world.is_file() else None
 
     def _scripts_root(self):
         root = self.cfg.workspace or default_workspace()
@@ -1571,6 +1580,7 @@ class App(QMainWindow):
             "parallelWait": schedule["parallel_wait"],
             "task": task, "role": self.cfg.role or None,
             "robot": self._robot_path(), "scriptsDir": self._scripts_root(),
+            "world": self._local_world(self._robot_path()),
             "source": self.cfg.source, "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
             "dnfsRobot": self.cfg.dnfs_robot, "enableDnfs": self.cfg.enable_dnfs,
             "cameraSrcDir": _absolute(self.cfg.camera_src_dir, workspace),
