@@ -56,6 +56,10 @@ About dialog mark.
   it in the GUI backend, without a model or chat. F5 reloads it. Switching structures
   closes the previous robot first. Physical hardware still requires explicit approval.
   Discovery alone does not select a file. Only load trusted drivers: activation runs code.
+  With the `dnfs` content source the window syncs the cache once at launch and then
+  reads it, so activation, chat turns, the editor's **检查** and the command panel cost
+  no remote walk; the **同步 dnfs** menu in this panel re-checks the fingerprint
+  (下载只在远端变化时发生) or forces a full re-download.
 - **Permissions and budgets** — allow hardware, auto-approve actions, read
   variables, camera variables, timeout/model-request/tool-call/history budgets.
   设置 → 模型与预算 caps the model context window (64000 tokens by default)

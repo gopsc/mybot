@@ -6,6 +6,18 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `--cached-only` (CLI, GUI argv, MCP) reuses a complete dnfs cache without
+  contacting the server, and is mutually exclusive with `--refresh`.
+
+### Changed
+
+- The GUI syncs the dnfs cache once at launch, then reads it: activation, chat
+  turns, the editor's 检查 and the command panel no longer walk the remote tree.
+  A **同步 dnfs** menu in the hardware panel re-checks the fingerprint or forces
+  a full re-download.
+
 ## [0.11.2] – 2026-12-13
 
 ### Added

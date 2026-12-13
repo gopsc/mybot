@@ -920,7 +920,7 @@ class CommandDialog(QDialog):
     )
 
     def __init__(self, parent, *, python, cwd, robot="", module_paths=(), camera_src_dir="",
-                 scripts_dir="", timeout=180, runner=None, confirm=None):
+                 scripts_dir="", timeout=180, runner=None, confirm=None, cached_only=False):
         super().__init__(parent)
         apply_theme(self)
         self.setWindowTitle("命令面板")
@@ -932,6 +932,7 @@ class CommandDialog(QDialog):
         self.camera_src_dir = camera_src_dir
         self.scripts_dir = scripts_dir
         self.robot = robot
+        self.cached_only = bool(cached_only)
         self.runner = runner or self._run_cli
         self.confirm = confirm or self._confirm
         self._running = False
@@ -1082,6 +1083,7 @@ class CommandDialog(QDialog):
             "module_paths": self.module_paths,
             "camera_src_dir": self.camera_src_dir,
             "scripts_dir": self.scripts_dir,
+            "cached_only": self.cached_only,
         }
         return cli_args(self.name, **kwargs, **self.parallel.options())
 

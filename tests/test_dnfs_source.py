@@ -57,6 +57,7 @@ class FakeDnfs:
         self.nodes: dict[int, dict] = {}
         self.next_id = 100
         self.content_calls = 0
+        self.notes_calls = 0
         self.down = False
         self._build()
 
@@ -103,6 +104,7 @@ class FakeDnfs:
             return 503, {"error": "service down"}
         data = json.loads(body) if body else {}
         if method == "POST" and path == "/get_notes":
+            self.notes_calls += 1
             pid = data.get("pid", 0)
             items = [self._meta(n) for n in self._children(pid)]
             if "page" in data or "page_size" in data:
@@ -209,6 +211,26 @@ def test_refresh_forces_redownload(dnfs_server, tmp_path):
     refreshed, _ = make_source(dnfs_server, tmp_path, refresh=True)
     refreshed.prepare("demo")
     assert api.content_calls > before
+
+
+def test_cached_only_never_contacts_the_server(dnfs_server, tmp_path):
+    """One-shot CLI commands must not pay for a tree walk on every call."""
+    source, api = make_source(dnfs_server, tmp_path)
+    source.prepare("demo")
+    notes = api.notes_calls
+    api.down = True  # any request would now fail
+    cached = DnfsSource(source.config, cached_only=True)
+    layout = cached.prepare("demo")
+    assert layout.structure.read_text(encoding="utf-8") == STRUCTURE_SQL
+    assert api.notes_calls == notes
+
+
+def test_cached_only_still_downloads_an_empty_cache(dnfs_server, tmp_path):
+    # An incomplete cache falls through to the normal path instead of failing.
+    source, api = make_source(dnfs_server, tmp_path)
+    cached = DnfsSource(source.config, cached_only=True)
+    layout = cached.prepare("demo")
+    assert layout.structure.is_file() and api.content_calls > 0
 
 
 def test_concurrent_prepare_uses_private_staging(dnfs_server, tmp_path):
@@ -549,6 +571,18 @@ def test_gui_cli_args_emits_dnfs_flags():
     # filesystem mode adds none of the dnfs flags
     plain = cli_args("hardware", robot="robot.sql", source="filesystem")
     assert not any(a.startswith("--dnfs") or a == "--source=dnfs" for a in plain)
+
+
+def test_gui_cli_args_can_ask_for_the_cache_only():
+    from pymybot.gui.protocol import cli_args
+    args = cli_args("check", robot="demo", source="dnfs", cached_only=True)
+    assert "--cached-only" in args and "--refresh" not in args
+
+
+def test_refresh_and_cached_only_are_mutually_exclusive():
+    from pymybot.cli import UsageError, _apply_dnfs_source
+    with pytest.raises(UsageError, match="mutually exclusive"):
+        _apply_dnfs_source(argparse.Namespace(robot="demo", refresh=True, cached_only=True))
 
 
 def test_gui_config_source_field_sanitized():

@@ -186,6 +186,10 @@ class ScriptEditorPanel(QWidget):
         self.robots_root = Path(robots_root).absolute() if str(robots_root or "").strip() else None
         self.module_paths = tuple(str(path) for path in module_paths if str(path).strip())
         self.camera_src_dir = str(camera_src_dir or "")
+        # With a dnfs content source a one-shot check would walk the remote tree
+        # before it reads anything; the GUI syncs once at launch and on demand,
+        # so the editor reads the cache.
+        self.cached_only = False
         self.current_path: str | None = None
         self.saved_text = ""
         self._dirty = False
@@ -287,7 +291,8 @@ class ScriptEditorPanel(QWidget):
 
     # -- context -----------------------------------------------------------
     def set_context(self, *, python=None, cwd=None, robot=None, scripts_root=None,
-                    robots_root=None, module_paths=None, camera_src_dir=None, timeout=None):
+                    robots_root=None, module_paths=None, camera_src_dir=None, timeout=None,
+                    cached_only=None):
         if python:
             self.python = python
         if cwd is not None:
@@ -311,6 +316,8 @@ class ScriptEditorPanel(QWidget):
             self.module_paths = tuple(str(path) for path in module_paths if str(path).strip())
         if camera_src_dir is not None:
             self.camera_src_dir = str(camera_src_dir or "")
+        if cached_only is not None:
+            self.cached_only = bool(cached_only)
         if timeout is not None:
             self.timeout.setValue(float(timeout))
         self._sync_robot_label()
@@ -584,7 +591,7 @@ class ScriptEditorPanel(QWidget):
             raise ValueError("请先保存脚本")
         if command == "check" and self._is_structure():
             return cli_args("check", robot=self.current_path, module_paths=self.module_paths,
-                            camera_src_dir=self.camera_src_dir)
+                            camera_src_dir=self.camera_src_dir, cached_only=self.cached_only)
         script = self._run_script()
         robot = self._run_structure()
         if not str(script).strip():
@@ -594,7 +601,8 @@ class ScriptEditorPanel(QWidget):
         timeout = self.timeout.value() if command == "run" else None
         return cli_args(command, robot=robot, script=script, timeout=timeout,
                         allow_hardware=command == "run" and self.hardware.isChecked(), **self.parallel.options(),
-                        module_paths=self.module_paths, camera_src_dir=self.camera_src_dir)
+                        module_paths=self.module_paths, camera_src_dir=self.camera_src_dir,
+                        cached_only=self.cached_only)
 
     def check(self):
         self._start("check")
