@@ -454,6 +454,32 @@ class Server:
                 finally:
                     self.owner = None
 
+    async def m_gui_run(self, ident, params, cancel):
+        generation = params.integer("generation", 1, 2**53, required=True)
+        path = Path(params.text("input", required=True))
+        structure = params.text("structure")
+        if not path.is_absolute() or path.suffix.lower() != ".mt":
+            raise RpcError(INVALID_PARAMS, "Select a local .mt action script")
+        if structure is not None and not Path(structure).is_absolute():
+            raise RpcError(INVALID_PARAMS, "Expected an absolute structure path")
+        timeout = params.seconds("timeout", 180)
+        schedule = dict(parallel_depth=params.choice("parallelDepth", "shared", "path"),
+                        parallel_yield=params.choice("parallelYield", "row", "action"),
+                        parallel_wait=params.choice("parallelWait", "blocking", "timer"))
+        self.require_owner("agent")
+        if self.agent_lock.locked():
+            raise RpcError(BUSY, "Robot is busy with another operation")
+        async with self.agent_lock:
+            if cancel.is_set():
+                raise RpcError(CANCELLED, "Script run cancelled")
+            executor = self.gui_executor
+            if executor is None or generation != self.gui_generation or self.active_rig is None:
+                raise RpcError(WRONG_STATE, "GUI simulator is inactive or changed; reload the structure first")
+            outputs = await self.finish(asyncio.create_task(executor.run_gui_script(
+                path, structure=Path(structure) if structure else None, timeout=timeout, cancel=cancel, **schedule)),
+                cancel.set)
+            return {"outputs": outputs}
+
     def status(self):
         if self.gui_executor is not None:
             return {"state": "Active" if self.gui_executor.status()["active"] else "Inactive",

@@ -66,10 +66,9 @@ def pytest_collection_modifyitems(config, items):
     Those directories were moved to dnfs; the remaining function-level nodeids
     that still depend on them are recorded in tests/known_missing_assets.txt.
     Most asset-dependent tests now run offline against the versioned snapshot in
-    tests/fixtures/assets. The GUI suite is skipped as a whole because its default
-    fixture opens the repo's example robots/scripts and would otherwise block on a
-    "choose a structure" modal. When the asset directories are present (e.g. a
-    checkout that still ships them) everything runs unchanged.
+    tests/fixtures/assets. The legacy GUI suite uses the repo's example
+    robots/scripts and would otherwise block on a "choose a structure" modal.
+    Self-contained GUI cases can run without those assets.
     """
     if ((ROOT / "modules").is_dir() and (ROOT / "robots").is_dir()
             and (ROOT / "scripts").is_dir()):
@@ -84,7 +83,8 @@ def pytest_collection_modifyitems(config, items):
                                      "see tests/known_missing_assets.txt")
     for item in items:
         if item.nodeid.startswith("tests/test_gui.py"):
-            item.add_marker(gui_marker)
+            if item.name != "test_editor_run_targets_live_scene_and_stop_cancels_request":
+                item.add_marker(gui_marker)
         elif item.nodeid.split("[", 1)[0] in known:
             item.add_marker(marker)
 

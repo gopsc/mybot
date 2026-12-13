@@ -1654,6 +1654,36 @@ def test_editor_tab_tracks_context_and_dirty_marker(ui, tmp_path):
     assert app.editor.robot == other
 
 
+def test_editor_run_targets_live_scene_and_stop_cancels_request(app_factory, qapp, tmp_path):
+    robot = tmp_path / "robot.sql"
+    robot.write_text("CREATE TABLE Timer (name String);", encoding="utf-8")
+    _gui, app = app_factory(config=GuiConfig(workspace=str(tmp_path), robot=str(robot)))
+    script = tmp_path / "turn.mt"
+    script.write_text("@Action\ns1.A;\n60;\n@\n", encoding="utf-8")
+    assert app.editor.open_path(str(script))
+    app.editor.run()
+    assert "后端未就绪" in app.editor.output.toPlainText()
+    client = app.serve = FakeClient()
+    app._gui_load = app._robot_active = True
+    app._preview_id = 7
+    app.center_tabs.setCurrentWidget(app.udp_preview)
+    app.editor.parallel.depth.setChecked(True)
+    app.editor.run()
+    assert app.center_tabs.currentWidget() is app.scene3d
+    assert client.requests == [("gui.run", {"input": str(script), "generation": 7,
+                                "timeout": app.editor.timeout.value(), "parallelDepth": "path",
+                                "parallelYield": "row", "parallelWait": "blocking"})]
+    app.editor.stop()
+    assert client.cancelled == [1]
+    client.futures[0].set_exception(RpcError("cancelled", code=gui_protocol.CANCELLED))
+    assert qt_wait(qapp, lambda: not app.editor.running)
+    assert "已停止模拟器动作" in app.editor.output.toPlainText()
+    app.editor.run()
+    client.futures[1].set_result({"outputs": [42]})
+    assert qt_wait(qapp, lambda: not app.editor.running)
+    assert json.loads(app.editor.output.toPlainText()) == {"ok": True, "outputs": [42]}
+
+
 def test_editor_follows_robot_and_context_changes(ui, tmp_path):
     _gui, app = ui
     target = str(ROOT / "robots" / "time.sql")

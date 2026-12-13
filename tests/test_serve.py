@@ -215,6 +215,53 @@ def test_gui_robot_owned_across_agent_turns_and_structure_switch(tmp_path, monke
     asyncio.run(run())
 
 
+def test_gui_run_moves_the_subscribed_simulator_and_cancel_keeps_it_active(tmp_path, client_factory):
+    demo = ROOT / "demos" / "sim_spider"
+    robot = tmp_path / "spider.sql"
+    shutil.copy(demo / "spider_sim.sql", robot)
+    motion = tmp_path / "move.mt"
+    motion.write_text("@Action\ns1.A spk.delay;\n60 10000;\n@\n", encoding="utf-8")
+    quick = tmp_path / "quick.mt"
+    quick.write_text("@Action\ns1.A;\n45;\n@\n", encoding="utf-8")
+    client = client_factory(tmp_path, "--no-agent")
+    load = {"robot": str(robot), "generation": 1, "modulePaths": [str(demo / "modules"),
+            str(ROOT / "tests" / "fixtures" / "basic")]}
+    args = {"input": str(motion), "generation": 1, "timeout": 15, "parallelDepth": "path"}
+    assert client.error("gui.run", args)["code"] == serve.WRONG_STATE
+    client.call("gui.load", load)
+    assert client.error("gui.run", dict(args, generation=2))["code"] == serve.WRONG_STATE
+    wrong = client.error("gui.run", dict(args, structure=str(tmp_path / "other.sql")))
+    assert "not the active structure" in wrong["message"]
+    client.call("sim.subscribe", {"intervalMs": 16})
+    while True:
+        message = client.notes.pop(0) if client.notes else client.next()
+        if message.get("method") == "sim.state":
+            initial = message["params"]
+            break
+    running = client.send("gui.run", args)
+    deadline = time.monotonic() + 8
+    while True:
+        message = client.next(max(0.01, deadline - time.monotonic()))
+        assert message.get("id") != running, message
+        if message.get("method") == "sim.state" and abs(message["params"]["joints"][0] - 60) < 3:
+            assert message["params"]["scene_revision"] == initial["scene_revision"]
+            assert abs(initial["joints"][0] - 60) > 3
+            break
+    assert client.error("gui.run", dict(args, input=str(quick)))["code"] == serve.BUSY
+    client.write(json.dumps({"jsonrpc": "2.0", "method": "cancel", "params": {"id": running}}))
+    assert client.wait(running, timeout=5)["error"]["code"] == serve.CANCELLED
+    assert client.call("session.status")["generation"] == 1
+    assert "outputs" in client.call("gui.run", dict(args, input=str(quick), structure=str(robot)))
+    with robot.open("a", encoding="utf-8") as stream:
+        stream.write("\n-- edited after activation\n")
+    changed = client.error("gui.run", dict(args, input=str(quick)))
+    assert "changed on disk" in changed["message"]
+    client.call("gui.load", dict(load, generation=2, allowHardware=True))
+    denied = client.error("gui.run", dict(args, generation=2, input=str(quick)))
+    assert "Disable physical hardware" in denied["message"]
+    assert client.close() == 0
+
+
 def test_session_public_reflex_and_target_daemon(tmp_path, client_factory):
     demo = ROOT / "demos" / "daemon_reflex"
     client = client_factory(tmp_path)

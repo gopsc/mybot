@@ -155,6 +155,7 @@ class App(QMainWindow):
         self._gui_load = False
         self._loading_robot = None
         self._robot_active = False
+        self._editor_run = None
         self._deferred_reload = False
         self.greeted = False
         self.serve_state = "未启动"
@@ -527,7 +528,7 @@ class App(QMainWindow):
             robot=self._robot_path(), scripts_root=self._scripts_root(),
             robots_root=self._robots_root(), module_paths=self._module_paths(),
             camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace),
-            timeout=self.cfg.timeout,
+            timeout=self.cfg.timeout, simulator_run=self._run_editor_in_simulator,
             confirm=lambda title, text: self._message(title, text, confirm=True))
         self.editor.dirty_changed.connect(self._editor_dirty)
         self.notebook.addTab(self.chat, "对话")
@@ -590,6 +591,45 @@ class App(QMainWindow):
                                 robot=self._robot_path(), scripts_root=self._scripts_root(),
                                 robots_root=self._robots_root(), module_paths=self._module_paths(),
                                 camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace))
+
+    def _run_editor_in_simulator(self, script, structure, timeout, schedule, done):
+        client = self.serve
+        if self._stopping or client is None or not self._gui_load:
+            raise RpcError("模拟器后端未就绪，请等待启动或检查解释器版本")
+        if self.busy or self._editor_run is not None:
+            raise RpcError("机器人正在执行任务，请先停止或等待完成")
+        if self._loading_robot is not None or not self._robot_active:
+            raise RpcError("结构尚未激活，请在工具栏选择结构并等待加载（或按 F5 重载）")
+        if self.hardware_toggle.isChecked():
+            raise RpcError("请关闭主窗口的实体硬件权限，等结构重新加载后在模拟器运行")
+        started = time.monotonic()
+        params = {"input": script, "generation": self._preview_id, "timeout": timeout,
+                  "parallelDepth": schedule["parallel_depth"], "parallelYield": schedule["parallel_yield"],
+                  "parallelWait": schedule["parallel_wait"]}
+        if structure is not None:
+            params["structure"] = structure
+        ident, future = client.start_request("gui.run", params)
+        self._editor_run = future
+        self.center_tabs.setCurrentWidget(self.scene3d)
+
+        def complete(value, error):
+            if self._editor_run is not future:
+                return
+            self._editor_run = None
+            if isinstance(error, RpcError) and error.code == CANCELLED:
+                result = {"error": "已停止模拟器动作；已执行的动作不会回滚"}
+            elif error is not None:
+                result = {"error": str(error)}
+            else:
+                result = {"code": 0, "json": {"ok": True, **value},
+                          "duration_ms": int((time.monotonic() - started) * 1000)}
+            done(result)
+            if self._deferred_reload:
+                self._deferred_reload = False
+                self._load_structure()
+
+        self._background(future.result, complete)
+        return lambda: client.cancel(ident)
 
     def show_editor(self):
         if self._stopping:
@@ -937,7 +977,7 @@ class App(QMainWindow):
         client = self.serve
         if not client or self._stopping:
             return
-        if self.busy:
+        if self.busy or self._editor_run is not None:
             self._deferred_reload = True
             return
         self._sync_config()
@@ -1390,6 +1430,9 @@ class App(QMainWindow):
         self._submit_task(task)
 
     def _submit_task(self, task):
+        if self._editor_run is not None:
+            self._notice("编辑器正在运行脚本，请先停止或等待完成")
+            return
         if self._gui_load and self._loading_robot is not None:
             self.pending_task = task
             return
@@ -1603,6 +1646,8 @@ class App(QMainWindow):
         self._dismiss_approvals()
         self.pending_task = ""
         self._deferred_reload = False
+        if self._editor_run is not None:
+            self.editor.stop()
         if self._loading_robot is not None:
             client.cancel(self._loading_robot)
         self._notice("已发送急停请求…")
