@@ -1,5 +1,6 @@
 """Backend selection works without MuJoCo; integration tests require the extra."""
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -369,3 +370,55 @@ def test_chassis_lands_on_planter():
     w.step(0.3)
     assert w.contact
     assert w.y == pytest.approx(0.12 + 0.03, abs=0.01)
+
+
+# Masses, servo gains, torque limits and friction in the shipped models are
+# demonstration assumptions, not measurements. These tests do not calibrate
+# them; they bound how much a wrong guess can change the answer, so an
+# uncalibrated model still cannot pretend to a precision it does not have.
+def _settled(**factors):
+    """Build a spider rig with scaled physics and let it settle."""
+    text = (DEMO / "spider_world.toml").read_text(encoding="utf-8")
+    spec = parse_world_spec(text.replace("[physics]", '[physics]\nbackend = "mujoco"'))
+    physics = spec.shape.physics
+    scaled = {name: getattr(physics, name) * factor for name, factor in factors.items()}
+    spec = replace(spec, shape=replace(spec.shape, physics=replace(physics, **scaled)))
+    world = build_rig_from_spec(
+        spec, structure=(DEMO / "spider_sim.sql").read_text(encoding="utf-8")).world
+    world.step(2.0)
+    return world
+
+
+@pytest.mark.parametrize("factor", [0.9, 1.1])
+def test_uncalibrated_masses_keep_the_body_standing(factor):
+    """A 10% wrong mass must not flip a standing robot into a falling one."""
+    pytest.importorskip("mujoco")
+    world = _settled(chassis_mass=factor, hip_mass=factor, thigh_mass=factor)
+    assert world.contact
+    # Standing height follows stand_height, so the tolerance is a fraction of it.
+    assert world.y == pytest.approx(0.12, abs=0.02)
+    assert abs(world.vy) < 0.05
+    assert abs(world.roll) + abs(world.pitch) < 0.06
+
+
+@pytest.mark.parametrize("factor", [0.9, 1.1])
+def test_uncalibrated_servo_gains_keep_the_body_standing(factor):
+    """A 10% wrong gain must not change whether the body holds its height.
+
+    The gain sets how firmly a joint chases its target, not where the target
+    is, so a settled pose should survive it. A body that needs a precise gain
+    to stand is a body whose model is tuned, not measured.
+    """
+    pytest.importorskip("mujoco")
+    world = _settled(servo_kp=factor, max_torque=factor)
+    assert world.contact
+    assert world.y == pytest.approx(0.12, abs=0.02)
+    assert abs(world.roll) + abs(world.pitch) < 0.06
+
+
+def test_uncalibrated_values_are_declared_as_assumptions():
+    """The model must not claim a calibration it does not have."""
+    text = (DEMO / "spider_world.toml").read_text(encoding="utf-8")
+    assert "未实测" in text or "演示" in text, "the shipped spider model must flag unmeasured values"
+    planter = (DEMO.parent / "sim_planter" / "planter.toml").read_text(encoding="utf-8")
+    assert "未实测" in planter or "演示" in planter

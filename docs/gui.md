@@ -46,7 +46,11 @@ About dialog mark.
   `[view.body]`/`[view.sensor_pod]`/`[view.gimbal]` tables, so moving a part in
   the spec moves it in the view; the QML defaults only apply when a world
   declares no view parts. `MYBOT_GUI_3D=0` or a headless/offscreen Qt platform
-  degrades it to a placeholder.
+  degrades it to a placeholder. A world using the optional MuJoCo backend
+  (`[physics].backend = "mujoco"`, needs `.[mujoco]`) renders the solved
+  chassis, link and finger transforms instead of joint-driven geometry; its
+  first-person captures additionally need an offscreen OpenGL context, while
+  the default light backend has no such requirement.
 - **Hardware tree** — variables, driver type and configured metadata, read from
   the selected structure without activating devices.
 - **Permissions and budgets** — allow hardware, auto-approve actions, read

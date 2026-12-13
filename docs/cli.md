@@ -178,7 +178,7 @@ See [security.md](security.md#system-prompt-ownership) for the trust limits.
 | `--var-env NAME=ENVVAR` | Same, but read the value from an environment variable at run time; repeatable, values stay out of argv. |
 | `--allow-hardware` | Open physical devices, non-loopback HTTP or the Shell driver. |
 | `--source filesystem\|dnfs` | Where to load structure/drivers/scripts from (default `filesystem`). With `dnfs`, `--robot` is a robot name from `dnfs.toml`. |
-| `--world FILE` | World spec (TOML) describing the simulated body: the joints, the legs, the physics, the devices and the scene. With `--source dnfs` the robot's own `world` mapping is used. |
+| `--world FILE` | World spec (TOML) describing the simulated body: the joints, the legs, the physics, the devices and the scene. With `--source dnfs` the robot's own `world` mapping is used. The physics backend is the spec's `[physics].backend` (`kinematic` by default, or `mujoco` with `.[mujoco]` installed); this flag chooses the world, not the solver. |
 | `--dnfs-config FILE` | `dnfs.toml` manifest (default `~/.mybot/dnfs.toml`, or `MYBOT_DNFS_CONFIG`). |
 | `--dnfs-robot NAME` | Robot name to load from the manifest (overrides `--robot`). |
 | `--refresh` | Force re-download of the dnfs cache instead of reusing a matching fingerprint. |

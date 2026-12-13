@@ -26,6 +26,30 @@ python -m venv .venv
 
 Use the platform paths under Windows (`.venv\Scripts\pip`).
 
+### Optional MuJoCo physics
+
+The simulator runs on a light kinematic model by default and needs no extra
+dependency. A world may instead ask for the optional MuJoCo backend:
+
+```sh
+.venv/bin/pip install -e ".[mujoco]"
+```
+
+```toml
+[physics]
+backend = "mujoco"   # omit, or "kinematic", for the lightweight model
+```
+
+- A world that names `mujoco` while the dependency is missing fails with an
+  explicit error. It never falls back to `kinematic` on its own.
+- MuJoCo steps at `1 / max(500, substep_hz)`; the 500 Hz floor is a numerical
+  stability setting and does not change the outer `dt`.
+- First-person captures on the MuJoCo backend need an offscreen OpenGL context.
+  The light backend renders with Pillow and has no such requirement.
+- Masses, servo gains, torque limits and contact parameters in the shipped
+  examples are demonstration assumptions, not measurements. Treat a MuJoCo
+  result as a plausibility check, not as a prediction of physical accuracy.
+
 ## Everyday commands
 
 ```sh
