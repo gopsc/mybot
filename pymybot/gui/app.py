@@ -531,6 +531,7 @@ class App(QMainWindow):
             timeout=self.cfg.timeout, simulator_run=self._run_editor_in_simulator,
             confirm=lambda title, text: self._message(title, text, confirm=True))
         self.editor.dirty_changed.connect(self._editor_dirty)
+        self.editor.script_opened.connect(self._editor_script_opened)
         self.notebook.addTab(self.chat, "对话")
         self.notebook.addTab(self.log, "日志")
         self.notebook.addTab(self.editor, "编辑器")
@@ -592,6 +593,10 @@ class App(QMainWindow):
                                 robots_root=self._robots_root(), module_paths=self._module_paths(),
                                 camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace))
 
+    def _editor_script_opened(self, path):
+        if self._loading_robot is None and self._editor_run is None:
+            self.scene3d.show_activity(f"脚本已加载：{Path(path).name}", duration_ms=3000)
+
     def _run_editor_in_simulator(self, script, structure, timeout, schedule, done):
         client = self.serve
         if self._stopping or client is None or not self._gui_load:
@@ -611,6 +616,8 @@ class App(QMainWindow):
         ident, future = client.start_request("gui.run", params)
         self._editor_run = future
         self.center_tabs.setCurrentWidget(self.scene3d)
+        name = Path(script).name
+        self.scene3d.show_activity(f"正在加载并运行脚本：{name}")
 
         def complete(value, error):
             if self._editor_run is not future:
@@ -623,6 +630,14 @@ class App(QMainWindow):
             else:
                 result = {"code": 0, "json": {"ok": True, **value},
                           "duration_ms": int((time.monotonic() - started) * 1000)}
+            if isinstance(error, RpcError) and error.code == CANCELLED:
+                message = f"脚本已停止：{name}"
+            elif error is not None:
+                message = f"脚本运行失败：{name} · {_last_line(str(error), 160)}"
+            else:
+                message = f"脚本运行完成：{name}"
+            if client is self.serve and self._robot_active:
+                self.scene3d.show_activity(message, duration_ms=5000 if error else 3000)
             done(result)
             if self._deferred_reload:
                 self._deferred_reload = False
@@ -993,6 +1008,8 @@ class App(QMainWindow):
         self.hardware_note.setText("正在激活结构…")
         workspace = self.cfg.workspace or default_workspace()
         robot = self._robot_path()
+        name = Path(robot).name
+        self.scene3d.show_activity(f"正在激活结构：{name}" if robot else "当前未选择结构")
         hardware = bool(robot and self.hardware_toggle.isChecked())
         denied = hardware and not self._confirm_hardware()
         if self._stopping or client is not self.serve or generation != self._preview_id:
@@ -1014,6 +1031,7 @@ class App(QMainWindow):
             if not self._robot_active:
                 reason = str(error) if error else ("未授权实体硬件" if denied else "未选择结构")
                 self.hardware_note.setText("未激活：" + reason)
+                self.scene3d.show_activity(f"结构未激活：{_last_line(reason, 160)}")
                 self._log(f"[gui] 未激活：{reason}\n")
                 self.pending_task = ""
                 return
@@ -1021,6 +1039,7 @@ class App(QMainWindow):
             for item in items:
                 QTreeWidgetItem(self.hardware_tree, [item["name"], item["type"], _brief(item["metadata"], 80)])
             self.hardware_note.setText(f"{len(items)} 个变量（已激活）")
+            self.scene3d.show_activity(f"结构已激活：{name}", duration_ms=3000)
             self._log(f"[gui] 结构已激活：{robot}\n")
             self.udp_preview.receive_local_stream(items)
             if self.pending_task:
@@ -1195,6 +1214,7 @@ class App(QMainWindow):
         if not Path(workspace).is_dir():
             self.starting = False
             self.serve_state = f"工作区不存在：{workspace}"
+            self.scene3d.show_activity(self.serve_state)
             self._log(f"[gui] 工作区不存在或不是目录：{workspace}\n")
             self._chat_line(f"工作区不存在或不是目录：{workspace}", "error")
             self._chat_line("在「设置 → 通用 → 工作区」选择已存在的目录，"
@@ -1249,6 +1269,7 @@ class App(QMainWindow):
         if error is not None:
             self.serve = None
             self.serve_state = f"启动失败：{error}"
+            self.scene3d.show_activity(f"模拟器后端启动失败：{_last_line(str(error), 160)}")
             self._log(f"[gui] serve 启动失败：{error}\n")
             self._chat_line(f"无法启动 pymybot serve：{error}", "error")
             self._chat_line("检查 Python 解释器与 pymybot 安装；也可以在设置里指定解释器。", "system")
@@ -1264,6 +1285,8 @@ class App(QMainWindow):
         self._robot_active = False
         self.agent_available = bool(info.get("agent"))
         self._subscribe_sim(client)
+        if not self._gui_load:
+            self.scene3d.show_activity("")
         # Show the selected robot straight away. Without this the view shows the
         # built-in profile until something else builds a world, and a robot that
         # was picked before launching only appeared after a conversation.
@@ -1312,6 +1335,7 @@ class App(QMainWindow):
         self.generation += 1
         self._dismiss_approvals()
         self.serve_state = "重新启动…"
+        self.scene3d.show_activity("正在重新启动模拟器后端…")
         if self.busy:
             self._chat_line("服务重启；上一轮结果未知，检查机器人后再重试。", "error")
         self.turn_id = None
@@ -1334,6 +1358,7 @@ class App(QMainWindow):
         self.mcp_available = False
         self._dismiss_approvals()
         self.serve_state = f"已退出（{code}）"
+        self.scene3d.show_activity(f"模拟器后端已退出（{code}）")
         if self.busy:
             self._chat_line("pymybot serve 已退出；本轮结果未知，检查机器人后再重试。", "error")
         self.turn_id = None
@@ -1351,6 +1376,7 @@ class App(QMainWindow):
                 self._robot_active = False
                 self.udp_preview.release_local_stream()
                 self.hardware_note.setText("未激活 · 按 F5 重新加载")
+                self.scene3d.show_activity("结构未激活 · 按 F5 重新加载")
             self.agent_available = bool(params.get("agent")) or self.agent_available
             self._refresh_status()
         elif method == "agent.event":
