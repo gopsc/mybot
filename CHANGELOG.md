@@ -6,6 +6,25 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.2] – 2026-12-13
+
+### Added
+
+- The 3D simulator shows script loading and execution status, as well as
+  structure activation progress and errors, without blocking camera controls.
+- MT `Parallel` supports opt-in per-path depth, fewer redundant Reflex yields,
+  and cooperative waits for software Lua Timers in the CLI, GUI, and Agent.
+  Existing defaults remain unchanged.
+
+### Fixed
+
+- The GUI editor runs actions on the active virtual robot and switches to the
+  3D scene. Static checks still use the CLI and do not activate devices.
+- The Settings dialog opens at a shorter height and scrolls each tab without
+  moving the Save and Cancel buttons.
+- Loops that otherwise would not yield now let sibling `Parallel` branches run,
+  and completed branches release their scheduling state.
+
 ## [0.11.1] – 2026-12-13
 
 ### Fixed
