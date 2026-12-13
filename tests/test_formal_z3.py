@@ -270,6 +270,38 @@ step.n;
     assert all(v.status == "unsat" for v in results)
 
 
+@pytest.mark.parametrize("action_yield", [False, True])
+def test_parallel_path_depth_jit_module(action_yield):
+    pytest.importorskip("llvmlite.binding")
+    from formal.verify_llvm import verify_llvm
+    from pymybot.compiler.llvm_ir import build_module
+
+    program = compile_script("@Reflex(r)\na.p; $(n);\n@\n@Parallel\n@Action\nr.n; 1;\n@\n@Action\nr.n; 2;\n@\n@\n")
+    module = build_module(program, path_depth=True, action_yield=action_yield)
+    assert all(v.status == "unsat" for v in verify_llvm(program, module))
+
+
+@pytest.mark.parametrize("opt", [0, 2])
+def test_parallel_timer_resume_targets(opt):
+    pytest.importorskip("llvmlite.binding")
+    from formal.verify_llvm import verify_llvm
+    from pymybot.compiler.llvm_ir import build_module
+
+    program = compile_script("@Parallel\n@Action\nt.delay a.p; 10 2;\n@\n@Action\nb.p; 3; 4;\n@\n@\n")
+    module = build_module(program, timer_wait=True, opt=opt)
+    assert all(v.status == "unsat" for v in verify_llvm(program, module))
+
+
+def test_parallel_idle_loop_resume_targets():
+    pytest.importorskip("llvmlite.binding")
+    from formal.verify_llvm import verify_llvm
+
+    program, module, _ = _llvm_candidate(
+        "@Parallel\n@while(x==0)\n@if(x>0)\na.p; 1;\n@\n@\n@Action\nb.p b.c; 7 $x=v;\n@\n@\n"
+    )
+    assert all(v.status == "unsat" for v in verify_llvm(program, module))
+
+
 def test_postopt_missing_budget_callback():
     import re
 

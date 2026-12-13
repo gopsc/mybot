@@ -40,9 +40,7 @@ tests/test_dsl.py::test_bundled_relay_script
 tests/test_native.py::test_executor_can_sample_and_run_native_drivers
 tests/test_robot.py::test_empty_module_path_segments_use_default
 tests/test_serve.py::test_abort_ends_the_session
-tests/test_serve.py::test_agent_tool_approval_round_trip
 tests/test_serve.py::test_physical_hardware_needs_explicit_permission
-tests/test_serve.py::test_sample_streams_and_cancel_keeps_daemons_alive
 tests/test_serve.py::test_session_activate_applies_var_bindings
 tests/test_serve.py::test_session_persists_hot_sql_until_deactivate
 tests/test_serve.py::test_shutdown_with_eof_closes_active_session

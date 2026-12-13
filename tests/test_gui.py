@@ -473,7 +473,11 @@ def test_role_selector_binds_agent_params_and_reset(app_factory, monkeypatch, tm
     assert app.role_box.currentData() == "tech"
     assert app.context_entries["skills_dir"].text() == str(role.skills_dir)
     assert not app.context_entries["skills_dir"].isEnabled()
+    app.agent_parallel.depth.setChecked(True)
+    app.agent_parallel.yield_action.setChecked(True)
+    app.agent_parallel.timer.setChecked(True)
     params = app._agent_params("hello")
+    assert (params["parallelDepth"], params["parallelYield"], params["parallelWait"]) == ("path", "action", "timer")
     assert params["role"] == "tech"
     assert "skillsDir" not in params and "mcpConfig" not in params
 
@@ -1442,6 +1446,14 @@ def test_command_dialog_builds_argv_and_renders_contract(qapp, tmp_path):
         assert argv[:3] == ["-m", "pymybot", "run"]
         assert f"--robot={tmp_path / 'robot.sql'}" in argv
         assert "--input=a.mt" in argv and "--timeout=5.0" in argv
+        assert not any(a.startswith("--parallel-") for a in argv)
+        dialog.parallel.timer.setChecked(True)
+        assert "--parallel-wait=timer" in dialog.preview.text()
+        assert "--parallel-depth" not in dialog.preview.text()
+        dialog.command.setCurrentIndex(dialog.command.findData("check"))
+        assert dialog.parallel.isHidden() and "--parallel-" not in dialog.preview.text()
+        dialog.command.setCurrentIndex(dialog.command.findData("run"))
+        assert "--parallel-wait=timer" in dialog.build_argv()
 
         dialog._done({"code": 0, "json": {"ok": True, "command": "run", "outputs": [1]},
                       "duration_ms": 12})
@@ -1556,6 +1568,12 @@ def test_editor_run_check_and_argv_gates(qapp, tmp_path):
 
         run = panel.build_argv("run")
         assert run[2] == "run" and "--allow-hardware" in run and "--timeout=180.0" in run
+        assert not any(a.startswith("--parallel-") for a in run)
+        panel.parallel.depth.setChecked(True)
+        panel.parallel.yield_action.setChecked(True)
+        panel.parallel.timer.setChecked(True)
+        assert {"--parallel-depth=path", "--parallel-yield=action", "--parallel-wait=timer"} <= set(panel.build_argv("run"))
+        assert panel.build_argv("check") == check
 
         calls = []
         panel.runner = lambda argv, cwd: (

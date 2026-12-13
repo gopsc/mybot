@@ -56,6 +56,202 @@ function destroy(d) return {result="OK"} end
         assert robot.registry["dev"].read() == {"result": "OK", "mode": expected}
 
 
+@pytest.mark.parametrize("backend", ["interpreter", "llvm"])
+def test_parallel_depth_failure_then_reuse_same_robot(modules, backend):
+    if backend == "llvm":
+        from pymybot.compiler.backend import llvm_available
+        if not llvm_available():
+            pytest.skip("LLVM unavailable")
+    from pymybot import hardware
+
+    initial = getattr(hardware._local, "reflex", 0)
+    definition = "@Reflex(step)\ndev.value; $(n);\n@\n"
+    branch = "@Action\nstep.n; 1;\n@\n"
+    with Robot(probe_sql(), module_paths=modules) as robot:
+        with pytest.raises(ScriptError, match="nesting exceeds"):
+            robot.run(definition + "@Parallel\n" + branch * 17 + "@\n", backend=backend)
+        assert getattr(hardware._local, "reflex", 0) == initial
+        assert robot.registry.get("n") is None
+        assert robot.registry["dev"].budget is None
+        outputs = robot.run(definition + "@Parallel\n" + branch * 2 + "@\n", backend=backend)
+        assert [item["count"] for item in outputs] == [17, 18]
+
+
+@pytest.mark.parametrize("parallel_depth", ["shared", "path"])
+@pytest.mark.parametrize("backend", ["interpreter", "llvm"])
+def test_parallel_cancel_during_blocking_driver_then_reuse(modules, backend, monkeypatch, parallel_depth):
+    from concurrent.futures import ThreadPoolExecutor
+    from pymybot import hardware
+
+    if backend == "llvm":
+        from pymybot.compiler.backend import llvm_available
+        if not llvm_available():
+            pytest.skip("LLVM unavailable")
+    entered, release, cancel = threading.Event(), threading.Event(), threading.Event()
+    source = ("@Reflex(step)\ndev.value dev.c; $(n) $local=value; 2 -;\n@\n"
+              "@Parallel\n@Action\nstep.n; 1;\n@\n@Action\ndev.value; 3; 4;\n@\n@\n")
+    with Robot(probe_sql(), module_paths=modules) as robot, ThreadPoolExecutor(max_workers=1) as worker:
+        driver = robot.registry["dev"]
+        original = driver.play
+        calls = []
+
+        def controlled(params):
+            calls.append(params["value"])
+            if params["value"] == 3:
+                entered.set()
+                assert release.wait(10)
+            return original(params)
+
+        def run_and_recover():
+            initial = getattr(hardware._local, "reflex", 0)
+            with pytest.raises(BudgetExceeded):
+                robot.run(source, backend=backend, cancel=cancel, timeout=10, parallel_depth=parallel_depth)
+            assert getattr(hardware._local, "reflex", 0) == initial
+            assert driver.budget is None
+            assert robot.registry.get("local") is robot.registry.get("n") is None
+            return robot.run("@Action\ndev.value; 5;\n@\n", backend=backend)
+
+        monkeypatch.setattr(driver, "play", controlled)
+        future = worker.submit(run_and_recover)
+        try:
+            assert entered.wait(10)
+            cancel.set()
+            assert calls == [1, 3] and not future.done()
+        finally:
+            release.set()
+        assert future.result(timeout=15)[0]["value"] == 5
+        assert calls == [1, 3, 5]
+
+
+@pytest.mark.parametrize("backend", ["interpreter", "llvm"])
+def test_parallel_path_depth_is_opt_in_and_bounded(modules, backend):
+    if backend == "llvm":
+        from pymybot.compiler.backend import llvm_available
+        if not llvm_available():
+            pytest.skip("LLVM unavailable")
+    definition = "@Reflex(step)\ndev.value; $(n);\n@\n"
+    branch = "@Action\nstep.n; 1;\n@\n"
+    wide = definition + "@Parallel\n" + branch * 32 + "@\n"
+    with Robot(probe_sql(), module_paths=modules) as robot:
+        def run(source):
+            return robot.run(source, backend=backend, parallel_depth="path")
+
+        assert len(run(wide)) == 32
+        with pytest.raises(ScriptError, match="nesting exceeds"):
+            robot.run(wide, backend=backend)
+        assert len(run(wide)) == 32
+        with pytest.raises(ScriptError, match="nesting exceeds"):
+            run("@Reflex(loop)\nloop.n; 1;\n@\n@Parallel\n@Action\nloop.n; 1;\n@\n@\n")
+        prior = robot.registry["dev"].read()["count"]
+        with pytest.raises(ScriptError, match="parallel branch limit"):
+            run(definition + "@Parallel\n" + branch * 65 + "@\n")
+        assert robot.registry["dev"].read()["count"] == prior
+        assert len(run(wide + wide[len(definition):])) == 64
+        with pytest.raises(ScriptError, match="parallel_depth"):
+            robot.run(wide, backend=backend, parallel_depth="invalid")
+
+
+@pytest.mark.parametrize("backend", ["interpreter", "llvm"])
+def test_parallel_reflex_action_yield(modules, backend):
+    if backend == "llvm":
+        from pymybot.compiler.backend import llvm_available
+        if not llvm_available():
+            pytest.skip("LLVM unavailable")
+    definitions = ("@Reflex(step)\ndev.value; $(n);\n@\n"
+                   "@Reflex(wrapper)\nstep.n; $(n);\n@\n")
+    source = (definitions + "@Parallel\n@Action\nwrapper.n wrapper.c; 1 $x=value; 2 $x=value;\n@\n"
+              "@Action\ndev.value; 3; 4; 5; 6;\n@\n@\n@Action\ndev.value; $(x);\n@\n")
+    with Robot(probe_sql(), module_paths=modules) as robot:
+        def values(**kwargs):
+            return [r["value"] for r in robot.run(source, backend=backend, **kwargs)]
+
+        assert values() == [1, 3, 4, 5, 2, 6, 2]
+        assert values(parallel_yield="action") == [1, 3, 2, 4, 5, 6, 2]
+        assert values(parallel_yield="action", parallel_depth="path") == [1, 3, 2, 4, 5, 6, 2]
+        assert values(parallel_yield="row") == values()
+        with pytest.raises(ScriptError, match="parallel_yield"):
+            values(parallel_yield="invalid")
+
+
+@pytest.mark.parametrize("backend", ["interpreter", "llvm"])
+def test_parallel_timer_waits_overlap_and_resume_once(modules, backend, monkeypatch):
+    if backend == "llvm":
+        from pymybot.compiler.backend import llvm_available
+        if not llvm_available():
+            pytest.skip("LLVM unavailable")
+    from pymybot import actions
+    sql = probe_sql("CREATE TABLE Timer(name String); INSERT INTO Timer(name) VALUES('spk');")
+    source = ("@Reflex(pause)\n@Action\nspk.delay spk.c; $(ms) $got=slept;\n@\n@Action\ndev.value; $(got);\n@\n@\n"
+              "@Parallel\n@Action\npause.ms; 90;\n@\n@Parallel\n@Action\nspk.delay dev.value; 30 2;\n@\n"
+              "@Action\ndev.value; 1; 3;\n@\n@\n@\n")
+    now, waits = [0.0], []
+
+    def advance(seconds):
+        assert len(waits) < 5
+        waits.append(seconds)
+        now[0] += seconds
+
+    with Robot(sql, module_paths=modules) as robot:
+        monkeypatch.setattr(actions, "monotonic", lambda: now[0])
+        monkeypatch.setattr(robot.stop_event, "wait", advance)
+        out = robot.run(source, backend=backend, parallel_wait="timer", parallel_depth="path",
+                        parallel_yield="action", timeout=None)
+        assert [item.get("slept", item.get("value")) for item in out] == [1, 3, 30, 2, 90, 90]
+        assert waits == pytest.approx([0.03, 0.06])
+        assert robot.registry["dev"].read()["count"] == 4
+
+
+@pytest.mark.parametrize("backend", ["interpreter", "llvm"])
+def test_parallel_timer_cancel_and_reuse(modules, backend, monkeypatch):
+    if backend == "llvm":
+        from pymybot.compiler.backend import llvm_available
+        if not llvm_available():
+            pytest.skip("LLVM unavailable")
+    sql = probe_sql("CREATE TABLE Timer(name String); INSERT INTO Timer(name) VALUES('spk');")
+    source = ("@Parallel\n@Action\nspk.delay dev.value; 30000 9;\n@\n"
+              "@Action\ndev.value; 1; 2;\n@\n@\n")
+    cancel = threading.Event()
+    with Robot(sql, module_paths=modules) as robot:
+        with monkeypatch.context() as patch:
+            def stop(seconds):
+                assert 0 < seconds <= 0.025
+                cancel.set()
+            patch.setattr(robot.stop_event, "wait", stop)
+            with pytest.raises(BudgetExceeded):
+                robot.run(source, backend=backend, parallel_wait="timer", cancel=cancel, timeout=5)
+        assert robot.registry["dev"].read()["count"] == 2
+        assert robot.registry["spk"].budget is None
+        assert robot.run("@Action\nspk.delay; 0;\n@\n", backend=backend)[0]["slept"] == 0
+        with pytest.raises(ScriptError, match="parallel_wait"):
+            robot.run(source, backend=backend, parallel_wait="wrong")
+
+
+@pytest.mark.parametrize("backend", ["interpreter", "llvm"])
+def test_parallel_timer_numeric_table_and_validation(modules, backend, monkeypatch):
+    if backend == "llvm":
+        from pymybot.compiler.backend import llvm_available
+        if not llvm_available():
+            pytest.skip("LLVM unavailable")
+    from pymybot import actions
+    sql = probe_sql("CREATE TABLE Timer(name String); INSERT INTO Timer(name) VALUES('spk');")
+    source = "@Parallel\n@Action\nspk.delay;\n" + "1.6;\n" * 20 + "@\n@Action\ndev.value; 7; 8;\n@\n@\n"
+    now = [0.0]
+    with Robot(sql, module_paths=modules) as robot:
+        with monkeypatch.context() as patch:
+            patch.setattr(actions, "monotonic", lambda: now[0])
+            patch.setattr(robot.stop_event, "wait", lambda delay: now.__setitem__(0, now[0] + delay))
+            out = robot.run(source, backend=backend, parallel_wait="timer", timeout=None)
+        assert [r.get("value", r.get("slept")) for r in out] == [7, 8] + [2] * 20
+        assert now[0] == pytest.approx(0.04)
+        short = "@Parallel\n@Action\nspk.delay; 1;\n@\n@Action\ndev.value; 4;\n@\n@\n"
+        assert robot.run(short, backend=backend)[0]["slept"] == 1
+        with pytest.raises(DriverError, match="negative"):
+            robot.run(short.replace("delay; 1;", "delay; -1;"), backend=backend, parallel_wait="timer")
+        long_wait = short.replace("delay; 1;", "delay; 30000;")
+        with pytest.raises(BudgetExceeded):
+            robot.run(long_wait, backend=backend, timeout=0.1, parallel_wait="timer")
+
+
 def test_relay_controller_chain():
     with Robot.from_file(ASSETS / "robots" / "relay-test.sql") as robot:
         result = robot.run("@Action\nrelay0.test;\n1;\n@")
@@ -1121,6 +1317,42 @@ def test_reflex_bindings_cannot_override_sql_flow_references(modules, flow, sour
         assert robot.registry["dev"] is original
         assert "dev" in robot.registry.flow_refs
         assert original.read()["count"] == 0
+
+
+@pytest.mark.parametrize("backend", ["interpreter", "llvm"])
+def test_parallel_cancel_after_trigger_stops_before_runtime_entry(modules, backend, monkeypatch):
+    if backend == "llvm":
+        from pymybot.compiler.backend import llvm_available
+        if not llvm_available():
+            pytest.skip("LLVM unavailable")
+    sql = ("CREATE TABLE Probe(name String,trigger String);"
+           "INSERT INTO Probe(name,trigger) VALUES('source','-');"
+           "INSERT INTO Probe(name,trigger) VALUES('consumer','source');")
+    script = "@Parallel\n@Action\nconsumer.value; 7;\n@\n@Action\nsource.value; 8;\n@\n@\n"
+    cancel = threading.Event()
+    with Robot(sql, module_paths=modules) as robot:
+        source = robot.registry["source"]
+        runtime = robot.registry["consumer"].runtime
+        play, call = source.play, runtime.call
+        entries = []
+
+        def cancel_on_return(params):
+            result = play(params)
+            cancel.set()
+            return result
+
+        def record_entry(name, *args, **kwargs):
+            entries.append(name)
+            return call(name, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(source, "play", cancel_on_return)
+            patch.setattr(runtime, "call", record_entry)
+            with pytest.raises(BudgetExceeded):
+                robot.run(script, backend=backend, cancel=cancel)
+        assert entries == []
+        assert source.read()["count"] == 1
+        assert robot.run(script, backend=backend)[0]["count"] == 1
 
 
 def test_sql_trigger_still_executes_when_driver_is_called_from_reflex(modules):

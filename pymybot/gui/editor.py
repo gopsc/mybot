@@ -138,6 +138,32 @@ class _EditorTask(QRunnable):
             pass
 
 
+class ParallelOptions(QWidget):
+    """Opt-in MT scheduling, shared by the editor and command preview."""
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(_label("并行调度"))
+        self.depth = QCheckBox("独立深度")
+        self.depth.setToolTip("按调用路径计算深度，兄弟分支不累加；最多同时 64 个分支。")
+        self.yield_action = QCheckBox("合并 Reflex 空拍")
+        self.yield_action.setToolTip("纯 Reflex 行内部已让出时，返回后不再让出。可能提前提交分支变量。")
+        self.timer = QCheckBox("Timer 非阻塞等待")
+        self.timer.setToolTip("仅适用于纯软件 Lua Timer；延后回执，不暂停 Lua 代码。延时后有副作用的自定义驱动请勿开启。")
+        for option in (self.depth, self.yield_action, self.timer):
+            row.addWidget(option)
+            option.toggled.connect(lambda _checked: self.changed.emit())
+        row.addStretch(1)
+
+    def options(self):
+        return dict(parallel_depth="path" if self.depth.isChecked() else "shared",
+                    parallel_yield="action" if self.yield_action.isChecked() else "row",
+                    parallel_wait="timer" if self.timer.isChecked() else "blocking")
+
+
 class ScriptEditorPanel(QWidget):
     """Edit action scripts, structure SQL and run them through the same CLI child.
 
@@ -203,6 +229,8 @@ class ScriptEditorPanel(QWidget):
         self.run_script.setToolTip("编辑结构 SQL 时选择一个动作脚本对它运行；编辑 .mt 时固定为当前文件")
         target.addWidget(self.run_script, 1)
         layout.addLayout(target)
+        self.parallel = ParallelOptions()
+        layout.addWidget(self.parallel)
 
         controls = QHBoxLayout()
         self.hardware = QCheckBox("允许硬件")
@@ -560,7 +588,7 @@ class ScriptEditorPanel(QWidget):
             raise ValueError("请选择结构 SQL")
         timeout = self.timeout.value() if command == "run" else None
         return cli_args(command, robot=robot, script=script, timeout=timeout,
-                        allow_hardware=command == "run" and self.hardware.isChecked(),
+                        allow_hardware=command == "run" and self.hardware.isChecked(), **self.parallel.options(),
                         module_paths=self.module_paths, camera_src_dir=self.camera_src_dir)
 
     def check(self):
@@ -607,6 +635,7 @@ class ScriptEditorPanel(QWidget):
         for button in (self.save_button, self.check_button, self.run_button):
             button.setEnabled(not self._running)
         self.stop_button.setEnabled(self._running)
+        self.parallel.setEnabled(not self._running)
 
     def _done(self, result):
         self._running = False

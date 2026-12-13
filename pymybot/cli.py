@@ -385,6 +385,14 @@ def parser():
             command.add_argument("-o", "--output", help="output file (defaults to input with format suffix)")
         if name == "run":
             command.add_argument("--backend", choices=("auto", "interpreter", "llvm"), default="auto")
+        if name in {"run", "agent"}:
+            schedule = command.add_argument_group("MT Parallel (operator settings for action scripts)")
+            schedule.add_argument("--parallel-depth", choices=("shared", "path"),
+                                  help="shared nesting limit (default) or per-path depth")
+            schedule.add_argument("--parallel-yield", choices=("row", "action"),
+                                  help="yield per row (default) or skip redundant Reflex returns")
+            schedule.add_argument("--parallel-wait", choices=("blocking", "timer"),
+                                  help="blocking (default) or cooperative pure Lua Timer waits")
         if name in {"query", "apply-sql"}:
             command.add_argument("--sql", required=True, metavar="TEXT", help="SQL text (at most 8 MiB)")
         if name in {"run", "sample", "apply-sql", "agent"}:
@@ -1327,7 +1335,10 @@ def execute(args, stop):
         robot.active()
         if args.command == "run":
             return {"outputs": robot.run(action, base_dir=str(base_dir), vars=bindings, timeout=args.timeout,
-                                         backend=getattr(args, "backend", "auto"))}
+                                         backend=getattr(args, "backend", "auto"),
+                                         parallel_depth=args.parallel_depth or "shared",
+                                         parallel_yield=args.parallel_yield or "row",
+                                         parallel_wait=args.parallel_wait or "blocking")}
         if args.command == "sample":
             return sample(robot, args, stop)
         return {"output": robot.apply_sql(args.sql)}

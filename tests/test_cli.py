@@ -27,6 +27,27 @@ ACTION = "@Action\nrelay0.test dev.echo;\n7 9;\n@\n"
 PHYSICAL_SQL = "CREATE TABLE I2C(name String,path String); INSERT INTO I2C(name,path) VALUES('bus','/dev/i2c-99');"
 
 
+@pytest.mark.parametrize("entry", ["run", "--no-agent"])
+def test_parallel_controller_options(tmp_path, entry, capsys):
+    sql = tmp_path / "timer.sql"
+    mt = tmp_path / "timer.mt"
+    sql.write_text("CREATE TABLE Timer(name String); INSERT INTO Timer(name) VALUES('t');")
+    mt.write_text("@Reflex(r)\nt.delay; $(n);\n@\n@Parallel\n" +
+                  "@Action\nr.n; 80;\n@\n" + "@Action\nr.n; 0;\n@\n" * 16 + "@\n")
+    argv = [entry, "--robot", str(sql), "--input", str(mt), "--module-path", str(FIXTURE_ASSETS / "modules"),
+            "--parallel-depth=path", "--parallel-yield=action", "--parallel-wait=timer"]
+    assert cli.main(argv) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert [r["slept"] for r in result["outputs"]] == [0] * 16 + [80]
+
+
+def test_agent_accepts_operator_parallel_settings_without_approval():
+    args = cli.parse_args(["agent", "--robot=r.sql", "--task=hi", "--parallel-depth=path",
+                           "--parallel-yield=action", "--parallel-wait=timer"])
+    assert (args.parallel_depth, args.parallel_yield, args.parallel_wait) == ("path", "action", "timer")
+    assert not args.allow_actions and not args.allow_hardware
+
+
 def test_version_flag_prints_the_package_version(capsys):
     with pytest.raises(SystemExit) as exc:
         cli.parse_args(["--version"])

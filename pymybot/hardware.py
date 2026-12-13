@@ -586,7 +586,9 @@ class DriverVariable(Variable):
                 if budget is not None:
                     budget.check()
         try:
-            if contended and budget is not None:
+            # Metadata reads or triggers may have blocked since play() checked
+            # cancellation, even if the device lock itself was uncontended.
+            if budget is not None:
                 budget.check()
             if self.runtime is None:
                 raise DriverError(f"'{self.name}' not built or already destroyed")

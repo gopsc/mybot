@@ -29,6 +29,9 @@ class _ArtifactKey(NamedTuple):
     compat: bool
     fuse_tables: bool
     abi: int
+    parallel_depth: str = "shared"
+    parallel_yield: str = "row"
+    parallel_wait: str = "blocking"
 
 
 def llvm_available():
@@ -80,6 +83,9 @@ class Executable:
     address: int
     evaluator: int
     strings: dict
+    parallel_depth: str = "shared"
+    parallel_yield: str = "row"
+    parallel_wait: str = "blocking"
 
     @property
     def matrices(self):
@@ -87,6 +93,12 @@ class Executable:
 
     def run(self, runner):
         from .runtime_abi import execute
+        if runner.parallel_depth != self.parallel_depth:
+            raise ScriptError("Compiled parallel_depth does not match runner")
+        if runner.parallel_wait != self.parallel_wait:
+            raise ScriptError("Compiled parallel_wait does not match runner")
+        if runner.parallel_yield != self.parallel_yield:
+            raise ScriptError("Compiled parallel_yield does not match runner")
         return execute(self.program, self.address, runner, evaluator=self.evaluator, strings=self.strings)
 
 
@@ -113,7 +125,9 @@ def _jit(program, key, cache_dir):
             except (RuntimeError, NameError):
                 module = None
     if module is None:
-        module = build_module(program, target=triple, opt=opt, fuse_tables=key.fuse_tables)
+        module = build_module(program, target=triple, opt=opt, fuse_tables=key.fuse_tables,
+                              path_depth=key.parallel_depth == "path", action_yield=key.parallel_yield == "action",
+                              timer_wait=key.parallel_wait == "timer")
         if path is not None:
             store_bitcode(path, module.as_bitcode())
     engine = llvm.create_mcjit_compiler(module, target_machine(triple, opt=opt))
@@ -128,12 +142,17 @@ def _jit(program, key, cache_dir):
     string_table = engine.get_global_value_address("mt_string_table")
     if not string_table:
         raise ScriptError("Compiled program has no ABI string table")
-    return Executable(program, engine, address, evaluator, read_strings(string_table))
+    return Executable(program, engine, address, evaluator, read_strings(string_table),
+                      key.parallel_depth, key.parallel_yield, key.parallel_wait)
 
 
 def prepare(script, tables, base_dir=".", bindings=None, *, opt=2, compat=True, fuse_tables=True,
-            cache=CACHE, cache_dir=None):
+            cache=CACHE, cache_dir=None, parallel_depth="shared", parallel_yield="row", parallel_wait="blocking"):
     """Reuse a compiled image only while every expanded input still matches its digest."""
+    from ..actions import check_parallel_depth, check_parallel_wait, check_parallel_yield
+    check_parallel_wait(parallel_wait)
+    check_parallel_depth(parallel_depth)
+    check_parallel_yield(parallel_yield)
     llvm = _llvm()
     from .cir import lower
 
@@ -142,7 +161,7 @@ def prepare(script, tables, base_dir=".", bindings=None, *, opt=2, compat=True, 
     triple = llvm.get_process_triple()
     schema = schema_digest(tables)
     public = getattr(tables, "reflexes", {})
-    source = (sha256(script.encode("utf-8")).hexdigest(), schema, triple, opt, compat, fuse_tables, ABI_VERSION)
+    source = (sha256(script.encode("utf-8")).hexdigest(), schema, triple, opt, compat, fuse_tables, ABI_VERSION, parallel_depth, parallel_yield, parallel_wait)
     with cache.lock:
         existing = cache.lookup(cache.aliases.get(source))
         if existing is not None:
@@ -179,7 +198,7 @@ def prepare(script, tables, base_dir=".", bindings=None, *, opt=2, compat=True, 
             if not compat:
                 raise
             fuse_tables = False
-        key = _ArtifactKey(program.digest, schema, triple, opt, compat, fuse_tables, ABI_VERSION)
+        key = _ArtifactKey(program.digest, schema, triple, opt, compat, fuse_tables, ABI_VERSION, parallel_depth, parallel_yield, parallel_wait)
         artifact = cache.lookup(key)
         if artifact is None:
             directory = os.environ.get("PYMYBOT_MT_CACHE") if cache_dir is None else cache_dir

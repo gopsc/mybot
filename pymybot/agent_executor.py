@@ -22,6 +22,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from .agent_skills import SkillsLibrary
 from .agent_workspace import WORKSPACE_TOOLS, Workspace
 from .sandbox import SANDBOX_MODES, describe_backend
+from .actions import check_parallel_depth, check_parallel_wait, check_parallel_yield
 from .errors import BudgetExceeded, ScriptError
 from .hal import HALManager
 from .hardware import Budget, ensure_ok, safe_ident
@@ -425,7 +426,17 @@ class RobotExecutor:
                  scripts_dir, allow_hardware=False, read_vars=(), camera_vars=(),
                  stop_event=None, robot_factory=Robot, skills=None, workspace_dir=None, enable_shell=False,
                  vars=None, sim=None, sandbox="off", debug_tool_errors=False, structure_base=None,
-                 start_streams=False, shared_owner=None):
+                 start_streams=False, shared_owner=None, parallel_depth="shared", parallel_yield="row",
+                 parallel_wait="blocking"):
+        self._parallel_options = {}
+        for key, value, default, check in (
+            ("parallel_depth", parallel_depth, "shared", check_parallel_depth),
+            ("parallel_yield", parallel_yield, "row", check_parallel_yield),
+            ("parallel_wait", parallel_wait, "blocking", check_parallel_wait),
+        ):
+            check(value)
+            if value != default:
+                self._parallel_options[key] = value
         self._start_streams = start_streams is True
         self._shared_owner = shared_owner
         if enable_shell and workspace_dir is None:
@@ -941,7 +952,7 @@ class RobotExecutor:
                     self._scripts.check()
                     outputs, images, omitted = _lift_images(self._robot.run(
                         script, base_dir=str(base), vars=bindings,
-                        timeout=self._remaining(deadline),
+                        timeout=self._remaining(deadline), **self._parallel_options,
                         **({"cancel": self._stop} if self._shared_owner is not None else {})))
                     data = {"outputs": outputs}
                     if omitted:

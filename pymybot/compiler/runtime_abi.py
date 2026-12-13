@@ -4,7 +4,7 @@ from __future__ import annotations
 import ctypes as ct
 import json
 
-from ..actions import ActionRunner, _OutputCollector, _SAFE_IDENT, _SCALARS
+from ..actions import ActionRunner, MAX_LIVE_BLOCKS, MAX_LIVE_BRANCHES, _OutputCollector, _SAFE_IDENT, _SCALARS
 from ..errors import BudgetExceeded, DriverError, ScriptError
 from ..expr import (
     Expression, _array_index, _binary, _checked_value, _evaluation_step, _logical, _numeric, _scalar,
@@ -89,6 +89,8 @@ class _Activation:
         self.last = None
         self.plans = {}
         self.depth = 0
+        self.base_depth = 0
+        self.reflex_level = 0
         self.child = None
         self.children = []
         self.children_array = None
@@ -103,6 +105,7 @@ class _Activation:
         self.seen = set()
         self.devices = {}
         self.result = None
+        self.pending_timer = None
         self.trajectory = None
 
 
@@ -123,6 +126,10 @@ class _Host:
     def __init__(self, program, runner, evaluator, strings):
         self.eval_vars = EvaluateVars(evaluator) if evaluator and program.lazy_evaluators else None
         self.program, self.runner = program, runner
+        self.path_depth = runner.parallel_depth == "path"
+        self.timers = runner.timers
+        self.live_branches = 0
+        self.initial_reflex = getattr(_local, "reflex", 0)
         self.reflexes = dict(program.reflexes)
         self.frames = [None]
         self.released = []
@@ -374,8 +381,11 @@ class _Host:
         pass
 
     def depth_enter(self, f, *args):
-        if self.depth > MAX_BLOCK_DEPTH:
+        depth = f.base_depth + f.depth if self.path_depth else self.depth
+        if depth > MAX_BLOCK_DEPTH:
             raise ScriptError("Execution block nesting exceeds depth limit")
+        if self.path_depth and self.depth >= MAX_LIVE_BLOCKS:
+            raise ScriptError(f"Parallel live block limit exceeded ({MAX_LIVE_BLOCKS})")
         self.depth += 1
         f.depth += 1
 
@@ -415,6 +425,15 @@ class _Host:
         self.advance_generation()
         f.runner._apply_scalars(f.prepared.pop(a), local=True)
 
+    def enter_reflex(self, f):
+        depth = (self.initial_reflex + f.reflex_level - 1 if self.path_depth
+                 else getattr(_local, "reflex", 0))
+        if depth >= 32:
+            raise ScriptError("Circular reflex reference or nesting exceeds 32 levels")
+        if not self.path_depth:
+            _local.reflex = depth + 1
+            f.reflex_depth = True
+
     def bind_simple(self, f, block):
         args = f.args
         if len(args) != 1:
@@ -428,11 +447,7 @@ class _Host:
             self.reflex_bind(f)
             return
         definition = f.definition = self.program.blocks[block]
-        depth = getattr(_local, "reflex", 0)
-        if depth >= 32:
-            raise ScriptError("Circular reflex reference or nesting exceeds 32 levels")
-        _local.reflex = depth + 1
-        f.reflex_depth = True
+        self.enter_reflex(f)
         check = self.runner.budget.check
         check()
         existing = registry.get(key)
@@ -450,11 +465,7 @@ class _Host:
 
     def session_push(self, f, a, b, s, *args):
         f.definition = self.program.blocks[a]
-        depth = getattr(_local, "reflex", 0)
-        if depth >= 32:
-            raise ScriptError("Circular reflex reference or nesting exceeds 32 levels")
-        _local.reflex = depth + 1
-        f.reflex_depth = True
+        self.enter_reflex(f)
         f.bindings = {}
         for key, value in f.args.items():
             self.runner.budget.check()
@@ -646,7 +657,8 @@ class _Host:
         target = f.columns[col][0]
         target.captures = self.program.row_plans[f.frame.function][2][pc]
         target.echo = False
-        self.dispatch_device(f, col)
+        if self.dispatch_device(f, col) == 2:
+            return 2
         if f.child is None:
             self.capture_apply(f, col)
         target.params = {}
@@ -656,6 +668,11 @@ class _Host:
         if not self.runtime.custom_budget:
             self.runner.budget.check()
         target, _ = f.columns[a]
+        if f.pending_timer is not None:
+            if not self.timers.ready(f.pending_timer):
+                return 2
+            f.pending_timer = None
+            return  # resume capture, never replay the driver
         f.result = None
         if a != target.first:
             return
@@ -675,10 +692,20 @@ class _Host:
         if not (target.params or target.captures or target.echo):
             return
         if target.reflex is None:
-            f.result = f.runner._ensure_result(variable.play(target.params), target.name)
+            if self.timers is not None and self.live_branches:
+                value, f.pending_timer = self.timers.play(variable, target.params)
+            else:
+                value = variable.play(target.params)
+            f.result = f.runner._ensure_result(value, target.name)
             self.after_driver(f, target.captures)
+            if f.pending_timer is not None:
+                if not self.timers.ready(f.pending_timer):
+                    return 2
+                f.pending_timer = None
         else:
             child = self.new(target.reflex, f.runner.registry, f.sink, reflex=True)
+            child.base_depth = f.base_depth + f.depth
+            child.reflex_level = f.reflex_level + 1
             child.args = target.params
             f.child = child
             f.frame.child = child.pointer
@@ -700,6 +727,10 @@ class _Host:
     def reflex_return(self, f, a, pc, *args):
         if f.child.frame.prebound:
             self.session_pop(f.child)
+        # A nonzero child PC proves an earlier suspension, even through nested
+        # calls. Only pure Reflex headers can elide the caller's row boundary.
+        coalesce = (self.runner.parallel_yield == "action" and f.child.frame.pc != 0
+                    and all(target.reflex is not None for target in f.devices.values()))
         last = f.child.sink.last
         f.result = last if last is not None else {"result": "OK"}
         child_id = f.child.frame.frame_id
@@ -707,6 +738,11 @@ class _Host:
         self.released.append(child_id)
         f.child.sink = f.child.parent_sink = None
         f.child.last = None
+        # new() rebinds the runner. Don't pin a completed parallel fork (or
+        # its argument values) while the activation waits in the reuse pool.
+        f.child.runner.registry = None
+        f.child.args = {}
+        f.child.bindings = {}
         self.pool.append(f.child)
         f.child = None
         f.frame.child = PF()
@@ -715,6 +751,7 @@ class _Host:
             target.captures = self.program.row_plans[f.frame.function][2][pc]
             self.capture_apply(f, a)
             target.captures = []
+        return int(coalesce)
 
     def capture_apply(self, f, a, *args):
         target, _ = f.columns[a]
@@ -733,7 +770,15 @@ class _Host:
         self.runner.budget.check()
 
     def fork_push(self, f, a, b, s, *args):
+        if self.path_depth and self.live_branches + a > MAX_LIVE_BRANCHES:
+            raise ScriptError(f"Live parallel branch limit exceeded ({MAX_LIVE_BRANCHES})")
         f.children = [self.new(idx, f.runner.registry.fork(), f.sink) for idx in self.descriptor(s)]
+        self.live_branches += a
+        if self.timers is not None:
+            self.timers.leaves += a - 1
+        for child in f.children:
+            child.base_depth = f.base_depth + f.depth
+            child.reflex_level = f.reflex_level
         f.children_array = (PF * a)(*[ct.pointer(child.frame) for child in f.children])
         f.frame.cursor, f.frame.alive, f.frame.children = 0, a, f.children_array
 
@@ -746,19 +791,27 @@ class _Host:
         f.children[a] = None
         f.children_array[a] = PF()
         f.frame.alive -= 1
+        self.live_branches -= 1
+        if self.timers is not None:
+            self.timers.leaves -= 1
 
     def fork_close(self, f, *args):
+        if self.timers is not None:
+            self.timers.leaves += 1
         f.children = []
         f.frame.children = ct.POINTER(PF)()
         f.children_array = None
 
-    def unwind(self, f, *args):
+    def unwind(self, f, *args, annotate=True):
+        # Each failing LLVM step invokes its own unwind before propagating.
+        # Descendants visited recursively may be suspended siblings, not callers.
         if f.child is not None:
-            self.unwind(f.child)
+            self.unwind(f.child, annotate=False)
             f.child = None
         for child in f.children:
             if child is not None:
-                self.unwind(child)
+                self.unwind(child, annotate=False)
+                self.live_branches -= 1
         f.children.clear()
         if f.expression is not None:
             self.expr_end(f)
@@ -767,7 +820,7 @@ class _Host:
         self.close_session(f)
         self.depth -= f.depth
         f.depth = 0
-        if isinstance(self.error, ScriptError) and f.definition is not None:
+        if annotate and isinstance(self.error, ScriptError) and f.definition is not None:
             self.error = f.runner._reflex_error(self.error, f.definition, f.args)
 
     def set_error(self, f, a, b, s, *args):
@@ -926,5 +979,8 @@ def execute(program, address, runner, *, evaluator=None, strings=None):
             if f is not None:
                 f.sink = f.parent_sink = None
         host.frames.clear()
+        if host.timers is not None:
+            host.timers.pending.clear()
+            host.timers.leaves = 1
         host.pool.clear()
         host.observed.clear()

@@ -60,6 +60,27 @@ class Function:
     name: str
     code: tuple[Instruction, ...]
 
+    def idle_backedges(self):
+        """Map loop jumps to headers when a path can skip every row.
+
+        Conditions may skip their whole body. A nested parallel group can
+        also finish synchronously, so only unconditional rows rule out idling.
+        """
+        edges = {}
+        for pc, ins in enumerate(self.code):
+            if ins.op != "JUMP":
+                continue
+            header = ins.args[0]
+            pos = header + 2  # BUDGET_CHECK, BRANCH_COND
+            while pos < pc:
+                op = self.code[pos]
+                if op.op in {"ROW_YIELD", "ERROR"}:
+                    break
+                pos = op.args[1] if op.op == "BRANCH_COND" else pos + 1
+            else:
+                edges[pc] = header
+        return edges
+
 
 @dataclass(frozen=True, slots=True)
 class NumericDeclaration:

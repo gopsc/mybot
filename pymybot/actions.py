@@ -4,10 +4,12 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import deque
+from time import monotonic
 
 from .errors import ScriptError
 from .expr import Expression, Reference, evaluation_guard, expr_body, parse_number, render
-from .hardware import Alias, Number, Struct, depth_guard, parse_digits
+from .hardware import Alias, Number, Struct, _local, depth_guard, parse_digits
 from .matrix import MAX_BLOCK_DEPTH, Matrix, is_control, is_parallel, reflex_name, split_action_column, struct_name
 from .receipt_size import compact_json_size
 from .security import MAX_BODY, dumps
@@ -60,13 +62,93 @@ class _CallSink:
         return self._outputs.items
 
 
+MAX_LIVE_BRANCHES = 64
+MAX_LIVE_BLOCKS = 256
+
+
+def check_parallel_depth(mode):
+    if mode not in ("shared", "path"):
+        raise ScriptError("parallel_depth must be 'shared' or 'path'")
+
+
+def check_parallel_yield(mode):
+    if mode not in ("row", "action"):
+        raise ScriptError("parallel_yield must be 'row' or 'action'")
+
+
+def check_parallel_wait(mode):
+    if mode not in ("blocking", "timer"):
+        raise ScriptError("parallel_wait must be 'blocking' or 'timer'")
+
+
+class _TimerWaits:
+    """One pending software timer per leaf. Only park the host if all leaves wait."""
+    def __init__(self, budget):
+        self.budget = budget
+        self.leaves = 1
+        self.pending = {}
+
+    def play(self, variable, params):
+        from .hardware import DriverVariable
+        from .runtime import LuaState
+        if not (isinstance(variable, DriverVariable) and variable.metadata.table.name == "Timer"
+                and isinstance(variable.runtime, LuaState) and not variable.controllers and not variable.triggers
+                and not variable.metadata.references and not variable.metadata.expressions
+                and variable.budget is self.budget):
+            return variable.play(params), None
+        # Run validation, rounding and receipt generation in the real Timer.lua.
+        # Only its own HAL sleep is deferred, never an unrelated device's call.
+        from types import SimpleNamespace
+        timer = SimpleNamespace(runtime=variable.runtime, milliseconds=0.0)
+        previous = getattr(self.budget, "deferred_timer", None)
+        self.budget.deferred_timer = timer
+        try:
+            result = variable.play(params)
+        finally:
+            self.budget.deferred_timer = previous
+        if not timer.milliseconds:
+            return result, None
+        token = object()
+        self.pending[token] = monotonic() + timer.milliseconds / 1000
+        return result, token
+
+    def ready(self, token):
+        budget = self.budget
+        while True:
+            budget.check()
+            now = monotonic()
+            if now >= self.pending[token]:
+                del self.pending[token]
+                return True
+            if len(self.pending) < self.leaves:
+                return False
+            wake = min(self.pending.values())
+            if wake <= now:
+                return False  # another branch is ready
+            if budget.deadline is not None:
+                wake = min(wake, budget.deadline)
+            delay = max(0, wake - now)
+            budget.stop_event.wait(min(delay, 0.025) if budget.cancel is not None else delay)
+
+
 class ActionRunner:
-    def __init__(self, registry, budget, *, echo=True, reflexes=None):
+    def __init__(self, registry, budget, *, echo=True, reflexes=None, parallel_depth="shared",
+                 parallel_yield="row", parallel_wait="blocking"):
+        check_parallel_wait(parallel_wait)
+        self.parallel_wait = parallel_wait
+        self.timers = _TimerWaits(budget) if parallel_wait == "timer" else None
+        check_parallel_depth(parallel_depth)
+        check_parallel_yield(parallel_yield)
+        self.parallel_yield = parallel_yield
+        self.parallel_depth = parallel_depth
+        self.live_branches = 0
+        self.live_blocks = 0
         self.registry = registry
         self.budget = budget
         self.echo = echo
         self._reflex_actions: dict[str, Matrix] = dict(reflexes or {})
         self._execution_depth = 0
+        self._yield_epoch = 0
 
     def _prepare_scalars(self, matrices: list[Matrix], *, local=False):
         """Validate and build declarations without touching the registry.
@@ -290,7 +372,9 @@ class ActionRunner:
                 phase_devices.add(device)
         previous = ["-"] * len(columns)
         cache: list[tuple[str, Expression] | None] = [None] * len(columns)
+        coalesce = self.parallel_yield == "action" and len(reflex_targets) == len(order)
         for row_index, row in enumerate(matrix.data, 1):
+            before = self._yield_epoch
             self.budget.check()
             if len(row) != len(columns):
                 raise ScriptError(f"Action row {row_index} does not match header column count")
@@ -346,6 +430,15 @@ class ActionRunner:
                     continue
                 if action is not None:
                     result = yield from self._call_reflex_steps(action, parameters.get(device, {}), sink)
+                elif self.timers is not None and self.live_branches:
+                    value, token = self.timers.play(variable, parameters.get(device, {}))
+                    result = self._ensure_result(value, device)
+                    if token is not None:
+                        try:
+                            while not self.timers.ready(token):
+                                yield
+                        finally:
+                            self.timers.pending.pop(token, None)
                 else:
                     result = self._ensure_result(variable.play(parameters.get(device, {})), device)
                 for var, keys, path in captures.get(device, []):
@@ -355,7 +448,9 @@ class ActionRunner:
                 if self.echo and device in echoes:
                     print(dumps(result), flush=True)
                 self.budget.check()
-            yield
+            if not coalesce or before == self._yield_epoch:
+                self._yield_epoch += 1
+                yield
         return sink.items
 
     @staticmethod
@@ -394,6 +489,9 @@ class ActionRunner:
         """
         if self._execution_depth > MAX_BLOCK_DEPTH:
             raise ScriptError("Execution block nesting exceeds depth limit")
+        if self.parallel_depth == "path" and self.live_blocks >= MAX_LIVE_BLOCKS:
+            raise ScriptError(f"Parallel live block limit exceeded ({MAX_LIVE_BLOCKS})")
+        self.live_blocks += 1
         self._execution_depth += 1
         try:
             prepared = []
@@ -407,6 +505,7 @@ class ActionRunner:
             return (yield from self._body_steps(matrices, outputs, depth))
         finally:
             self._execution_depth -= 1
+            self.live_blocks -= 1
 
     def _body_steps(self, matrices: list[Matrix], outputs: _OutputCollector, depth: int):
         actionable = False
@@ -430,7 +529,12 @@ class ActionRunner:
                         self.budget.check()
                         if not self._test_condition(condition):
                             break
+                        before = self._yield_epoch
                         yield from self._steps(matrix.children, outputs, depth + 1, scope=True)
+                        # Without a row, a polling branch can starve its writer.
+                        if before == self._yield_epoch:
+                            self._yield_epoch += 1
+                            yield
             elif is_parallel(name):
                 actionable = True
                 yield from self._parallel_steps(matrix, outputs, depth)
@@ -441,6 +545,29 @@ class ActionRunner:
             else:
                 raise ScriptError(f"Unsupported action block @{name[:160]}; Include/Merge must be expanded first")
         return actionable
+
+    def _path_steps(self, steps):
+        # Save both counters across suspension, including generator.close().
+        block, reflex = self._execution_depth, getattr(_local, "reflex", 0)
+        try:
+            while True:
+                parent = self._execution_depth, getattr(_local, "reflex", 0)
+                self._execution_depth, _local.reflex = block, reflex
+                try:
+                    next(steps)
+                except StopIteration:
+                    return
+                finally:
+                    block, reflex = self._execution_depth, _local.reflex
+                    self._execution_depth, _local.reflex = parent
+                yield
+        finally:
+            parent = self._execution_depth, getattr(_local, "reflex", 0)
+            self._execution_depth, _local.reflex = block, reflex
+            try:
+                steps.close()
+            finally:
+                self._execution_depth, _local.reflex = parent
 
     def _parallel_steps(self, matrix: Matrix, outputs: _OutputCollector, depth: int):
         """Advance every child block one row per round, in source order.
@@ -454,28 +581,45 @@ class ActionRunner:
         if not matrix.children:
             raise ScriptError("@Parallel needs at least one child block")
         base = self.registry
-        branches = [(base.fork(), self._steps([child], outputs, depth + 1, scope=True))
-                    for child in matrix.children]
+        per_path = self.parallel_depth == "path"
+        if per_path and self.live_branches + len(matrix.children) > MAX_LIVE_BRANCHES:
+            raise ScriptError(f"Live parallel branch limit exceeded ({MAX_LIVE_BRANCHES})")
+        alive = deque()
+        if self.timers is not None:
+            self.timers.leaves -= 1
         try:
-            alive = branches
+            for child in matrix.children:
+                steps = self._steps([child], outputs, depth + 1, scope=True)
+                alive.append((base.fork(), self._path_steps(steps) if per_path else steps))
+                self.live_branches += 1
+                if self.timers is not None:
+                    self.timers.leaves += 1
             while alive:
                 self.budget.check()
-                pending = []
-                for view, branch in alive:
+                # Visit exactly the branches alive at the start of this round.
+                # Keep the current generator queued until it returns or yields.
+                for _ in range(len(alive)):
                     self.budget.check()
-                    saved, self.registry = self.registry, view
+                    view, branch = alive[0]
+                    self.registry = view
                     try:
                         next(branch)
                     except StopIteration:
                         base.absorb(view)
+                        alive.popleft()
+                        self.live_branches -= 1
+                        if self.timers is not None:
+                            self.timers.leaves -= 1
                         continue
                     finally:
-                        self.registry = saved
-                    pending.append((view, branch))
+                        self.registry = base
+                    alive.rotate(-1)
                     yield
-                alive = pending
         finally:
-            for _view, branch in branches:
+            self.live_branches -= len(alive)
+            if self.timers is not None:
+                self.timers.leaves += 1 - len(alive)
+            for _view, branch in alive:
                 branch.close()
 
     def _reflex_action(self, name: str) -> Matrix | None:

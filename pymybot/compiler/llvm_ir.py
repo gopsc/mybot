@@ -40,7 +40,11 @@ def target_machine(target=None, opt=2):
 
 
 class _Emitter:
-    def __init__(self, program, triple, machine, opt, fuse_tables):
+    def __init__(self, program, triple, machine, opt, fuse_tables, *, path_depth=False, action_yield=False,
+                 timer_wait=False):
+        self.timer_wait = timer_wait
+        self.action_yield = action_yield
+        self.path_depth = path_depth
         self.fuse_tables = fuse_tables
         self.opt = opt
         self.program = program
@@ -352,6 +356,12 @@ class _Code:
         b.position_at_end(done)
 
     def native_depth(self, enter, *, reflex=False):
+        # The JIT host knows the parent activation of each suspended branch.
+        # The shared ABI depth counters cannot represent that tree.
+        if self.e.path_depth:
+            if not reflex:
+                self.call("depth_enter" if enter else "depth_leave")
+            return
         b = self.b
         slow = self.fn.append_basic_block("host_depth")
         fast = self.fn.append_basic_block("native_depth")
@@ -715,8 +725,21 @@ class _Code:
         code = function.code
         blocks = [self.fn.append_basic_block(f"pc_{i}_{ins.op.lower()}") for i, ins in enumerate(code)]
         invalid = self.fn.append_basic_block("invalid_pc")
+        # Each invocation runs only until the next suspension. A loop whose
+        # header ran in this invocation has not yielded yet on its backedge.
+        idle_edges = function.idle_backedges() if self.fid else {}
+        entered = {}
+        for header in idle_edges.values():
+            entered[header] = b.alloca(I, name="loop_entered")
+            b.store(ZERO, entered[header])
+        # Each resume starts fresh. A returning child reports whether it already
+        # yielded; remember this through any remaining targets in the same row.
+        self.coalesce = None
+        if self.e.action_yield and self.fid and self.e.program.reflexes:
+            self.coalesce = b.alloca(I, name="reflex_yielded")
+            b.store(ZERO, self.coalesce)
         switch = b.switch(b.load(self.field(0)), invalid)
-        resumes = {0}
+        resumes = {0, *entered}
         for i, ins in enumerate(code):
             if ins.op == "ROW_YIELD":
                 resumes.add(i + 1)
@@ -732,7 +755,7 @@ class _Code:
         tables_at_begin = {}
         width, planned = 0, False
         for end, ins in enumerate(code):
-            if self.e.fuse_tables and ins.op == "TABLE_NEXT":
+            if self.e.fuse_tables and not self.e.timer_wait and ins.op == "TABLE_NEXT":
                 start = ins.args[0]
                 tid = code[start + 3].args[1]  # first EVAL_TABLE
                 table_rows[start] = (tid, end - 1)
@@ -740,6 +763,8 @@ class _Code:
         for pc, ins in enumerate(code):
             b.position_at_end(blocks[pc])
             self.pc = pc
+            if pc in entered:
+                b.store(ONE, entered[pc])
             if pc in table_rows:
                 tid, row_yield = table_rows[pc]
                 self.trajectory_row(tid, blocks[row_yield])
@@ -765,7 +790,13 @@ class _Code:
                     self.tag(call, "mt.site", self.fid, self.pc)
                 self.legacy_only("param_begin_row", (), planned)
             elif op == "JUMP":
-                b.branch(blocks[args[0]])
+                if pc in idle_edges:
+                    idle = self.fn.append_basic_block("idle_iteration")
+                    b.cbranch(b.icmp_unsigned("!=", b.load(entered[args[0]]), ZERO), idle, blocks[args[0]])
+                    b.position_at_end(idle)
+                    self.suspend(args[0])
+                else:
+                    b.branch(blocks[args[0]])
             elif op == "BRANCH_COND":
                 self.expression_site(args[0], None, blocks[pc+1], blocks[args[1]])
             elif op == "EVAL_EXPR":
@@ -797,7 +828,16 @@ class _Code:
             elif op == "PAR_STEP":
                 self.parallel(pc, len(args[0]), blocks[pc+1])
             elif op == "ROW_YIELD":
-                self.suspend(pc + 1)
+                if self.coalesce is not None:
+                    # Save the row boundary even when continuing in this step.
+                    self.save_pc(pc + 1)
+                    skip = b.icmp_unsigned("!=", b.load(self.coalesce), ZERO)
+                    b.store(ZERO, self.coalesce)
+                    with b.if_then(skip):
+                        b.branch(blocks[pc + 1])
+                    b.ret(ONE)
+                else:
+                    self.suspend(pc + 1)
             elif op in {"REFLEX_RET", "RETURN"}:
                 b.ret(ZERO)
             else:
@@ -874,8 +914,11 @@ class _Code:
         else:
             raise ValueError(f"Unknown CIR instruction {op}")
 
-    def suspend(self, pc):
+    def save_pc(self, pc):
         self.tag(self.b.store(_int(pc), self.field(0)), "mt.site", self.fid, self.pc)
+
+    def suspend(self, pc):
+        self.save_pc(pc)
         self.b.ret(ONE)
 
     def dispatch(self, pc, col, done, planned):
@@ -889,14 +932,20 @@ class _Code:
         null = ir.Constant(child.type, None)
         b.cbranch(b.icmp_unsigned("==", child, null), started, step)
         b.position_at_end(started)
+        def issue(op, *args):
+            status = self.call(op, *args)
+            if self.e.timer_wait and self.fid:
+                with b.if_then(b.icmp_signed("==", status, _int(2))):
+                    b.branch(suspend)
+
         if planned:
             with b.if_else(self.enabled(15)) as (yes, no):
                 with yes:
-                    self.call("row_dispatch", col, pc)
+                    issue("row_dispatch", col, pc)
                 with no:
-                    self.call("dispatch_device", col)
+                    issue("dispatch_device", col)
         else:
-            self.call("dispatch_device", col)
+            issue("dispatch_device", col)
         b.cbranch(b.icmp_unsigned("==", b.load(childp), null), done, step)
         b.position_at_end(step)
         status = self.checked(b.call(self.e.step, (self.rt, b.load(childp))))
@@ -904,7 +953,9 @@ class _Code:
         b.position_at_end(suspend)
         self.suspend(pc)
         b.position_at_end(finish)
-        self.call("reflex_return", col, pc if planned else -1)
+        returned = self.call("reflex_return", col, pc if planned else -1)
+        if self.coalesce is not None:
+            b.store(b.or_(b.load(self.coalesce), returned), self.coalesce)
         b.branch(done)
 
     def trajectory_table(self, tid, done):
@@ -1002,10 +1053,12 @@ class _Code:
         self.suspend(pc)
 
 
-def build_module(program, target=None, opt=2, *, fuse_tables=True):
+def build_module(program, target=None, opt=2, *, fuse_tables=True, path_depth=False, action_yield=False,
+                 timer_wait=False):
     triple = target or binding.get_default_triple()
     machine = target_machine(triple, opt)
-    emitter = _Emitter(program, triple, machine, opt, fuse_tables)
+    emitter = _Emitter(program, triple, machine, opt, fuse_tables, path_depth=path_depth,
+                       action_yield=action_yield, timer_wait=timer_wait)
     emitter.emit()
     module = binding.parse_assembly(str(emitter.module))
     module.verify()

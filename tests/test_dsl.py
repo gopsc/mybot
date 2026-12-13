@@ -2145,6 +2145,15 @@ def test_expression_dependency_expansion_checks_budget():
     assert ActionRunner(Registry(), FakeBudget())._value(Expression("n3")) == 8.0
 
 
+def test_parallel_idle_loop_does_not_starve_writer():
+    dev = Driver()
+    wait = body("while(x==0)", body("if(x>0)", block("Action", "dev.p", "9")))
+    write = block("Action", "dev.c", "$x=reading")
+    registry, outputs = run(body("Parallel", wait, write), dev, Number("x", 0), budget=FakeBudget(100))
+    assert registry.resolve("x") == 1
+    assert len(outputs) == len(dev.calls) == 1
+
+
 def test_parallel_interleaves_branches_row_by_row():
     trace = []
     left, right = Driver("left", trace=trace), Driver("right", trace=trace)

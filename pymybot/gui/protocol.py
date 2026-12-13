@@ -96,6 +96,9 @@ def cli_args(
     dnfs_config="",
     dnfs_robot="",
     refresh=False,
+    parallel_depth="shared",
+    parallel_yield="row",
+    parallel_wait="blocking",
 ):
     """Build the argv for one controller-mode command.
 
@@ -130,6 +133,14 @@ def cli_args(
             raise ValueError("run requires an action script")
         if str(script).strip():
             args.append(f"--input={script}")
+    if command == "run":
+        for flag, value, default, enabled in (("depth", parallel_depth, "shared", "path"),
+                                              ("yield", parallel_yield, "row", "action"),
+                                              ("wait", parallel_wait, "blocking", "timer")):
+            if value not in (default, enabled):
+                raise ValueError(f"Invalid --parallel-{flag}: {value}")
+            if value != default:
+                args.append(f"--parallel-{flag}={value}")
     if command in {"query", "apply-sql"}:
         if not str(sql).strip():
             raise ValueError(f"{command} requires SQL text")

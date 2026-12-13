@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt
 
+from .editor import ParallelOptions
 from .protocol import CliCall, cli_args
 
 from .. import __version__
@@ -978,6 +979,9 @@ class CommandDialog(QDialog):
         form.addRow("采样间隔", self.interval)
         form.addRow("超时", self.timeout)
         layout.addLayout(form)
+        self.parallel = ParallelOptions()
+        layout.addWidget(self.parallel)
+        self.parallel.changed.connect(self.update_preview)
         self.preview = _label("", secondary=True)
         _mono(self.preview)
         layout.addWidget(self.preview)
@@ -1052,6 +1056,7 @@ class CommandDialog(QDialog):
         needs_robot = command in {"check", "hardware", "query", "run", "sample", "apply-sql"}
         self.robot_edit.setEnabled(needs_robot)
         self.script.setEnabled(command in {"check", "run"})
+        self.parallel.setVisible(command == "run")
         self.sql.setEnabled(command in {"query", "apply-sql"})
         self.variable.setEnabled(command == "sample")
         self.count.setEnabled(command == "sample")
@@ -1078,7 +1083,7 @@ class CommandDialog(QDialog):
             "camera_src_dir": self.camera_src_dir,
             "scripts_dir": self.scripts_dir,
         }
-        return cli_args(self.name, **kwargs)
+        return cli_args(self.name, **kwargs, **self.parallel.options())
 
     def update_preview(self):
         try:
@@ -1101,6 +1106,7 @@ class CommandDialog(QDialog):
             return
         self._running = True
         self.run_button.setEnabled(False)
+        self.parallel.setEnabled(False)
         self.progress.show()
         self.status.setText("运行中…")
         self.output.clear()
@@ -1109,6 +1115,7 @@ class CommandDialog(QDialog):
     def _done(self, result):
         self._running = False
         self.run_button.setEnabled(True)
+        self.parallel.setEnabled(True)
         self.progress.hide()
         if result.get("error"):
             self.status.setText(result["error"])
