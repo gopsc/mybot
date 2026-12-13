@@ -139,15 +139,19 @@ pitch_var = "V"
   paths, `..`, URLs and executable content are rejected before caching.
 - At most one `camera_orbit` binding is allowed. It fires while the view is
   rotating, no more often than `throttle_ms`, and injects the current orbit
-  yaw/pitch as one-shot variables (world yaw convention, degrees).
+  yaw/pitch as one-shot variables (degrees, in the orbit frame the 3D view's
+  gimbal uses, so a head PTU script can pass them on unchanged).
 - A key press is ignored while an input/editor control has focus, and any key
-  already used by the menu or composer is skipped.
+  already used by a menu action, a widget shortcut or the composer is skipped.
+- A held key fires once: auto-repeat presses are consumed without starting
+  another run.
 - Triggers are skipped unless the simulator robot is active and hardware
   access is off. They never run concurrently with an agent turn or an editor
-  script; a skipped camera event is not queued.
+  script; a skipped camera event is not queued, and the first skipped run of a
+  script is reported in the log.
 - Bindings are part of the dnfs fingerprint: use **同步 dnfs** to pick up
   changes, then reload the structure (F5). Bad files disable bindings only
-  and are reported in the log.
+  and are reported in the log; every rule dropped at load time is logged too.
 
 ## Management console
 

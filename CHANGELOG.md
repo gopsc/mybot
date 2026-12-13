@@ -21,6 +21,17 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A **同步 dnfs** menu in the hardware panel re-checks the fingerprint or forces
   a full re-download.
 
+### Fixed
+
+- Camera-orbit bindings inject the view angles in the orbit frame the 3D
+  gimbal already uses, so a head PTU turns the way the view turns; previously
+  only the yaw was mirrored and it came out reversed.
+- Holding a bound key runs its script once: auto-repeat presses are consumed
+  instead of starting runs the busy gate would drop one by one.
+- Rules dropped at load time (invalid key, key owned by a menu action or a
+  widget shortcut, duplicate camera binding) are logged, and clearing a
+  robot's bindings releases the old rules instead of keeping them installed.
+
 ## [0.11.2] – 2026-12-13
 
 ### Added
