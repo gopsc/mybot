@@ -1,0 +1,37 @@
+# Local scene: the spider is player-controlled; both Fuxi actors run their own Daemon.
+spec_version = 1
+name = "autonomous-fuxi"
+primary = "spider"
+
+[physics]
+backend = "kinematic"
+
+[view]
+camera_distance = 3.9
+camera_height = 0.6
+camera_pitch = -12.0
+
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [0.0, 0.12, -0.65]
+yaw_deg = 180
+
+[[instances]]
+id = "fuxi-left"
+model = "sim_fuxi/fuxi.toml"
+structure = "sim_fuxi/autonomous.sql"
+position = [-0.55, 0.0, 0.60]
+scale = 0.35
+
+[[instances]]
+id = "fuxi-right"
+model = "sim_fuxi/fuxi.toml"
+structure = "sim_fuxi/autonomous.sql"
+position = [0.55, 0.0, 0.60]
+scale = 0.35
+
+[[instances]]
+id = "planter"
+model = "sim_planter/planter.toml"
+position = [0.0, 0.0, 0.45]

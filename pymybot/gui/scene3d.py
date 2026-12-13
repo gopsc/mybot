@@ -114,9 +114,9 @@ def _scene_instances(instances):
     out = []
     for item in instances or ():
         parts = _scene_parts(item["parts"], skip_floor=False)
-        rest = item.get("restParts") or ()
-        poses = _articulated_transforms(rest, {})
-        for part in rest:
+        nodes = item.get("articulatedParts") or item.get("restParts") or ()
+        poses = _articulated_transforms(nodes, {})
+        for part in nodes:
             if not part["primitive"]:
                 continue
             pose = poses[part["id"]]
@@ -124,7 +124,7 @@ def _scene_instances(instances):
             sx, sy, sz = part["scale"]
             parts.append({"id": part["id"], "primitive": part["primitive"], "color": part["color"],
                           "px": x, "py": y, "pz": z, "sx": sx, "sy": sy, "sz": sz,
-                          "quat": pose["quat"]})
+                          "quat": pose["quat"], "instanceId": item["id"]})
         x, y, z = map(float, item["position"])
         out.append({"id": item["id"], "px": x, "py": y, "pz": z,
                     "yaw": float(item["yawDeg"]), "scale": item.get("scale", 1.0), "parts": parts})
@@ -393,6 +393,11 @@ class RobotScene3D(QWidget):
         ok = self._set("instancePoses", state.get("instance_poses") or {}) and ok
         parts = scene.get("articulatedParts") or ()
         ok = self._set("articulatedTransforms", _articulated_transforms(parts, state)) and ok
+        angles = state.get("instance_joints") or {}
+        transforms = {item["id"]: _articulated_transforms(item["articulatedParts"],
+                                                         {"joints": angles.get(item["id"])})
+                      for item in scene.get("instances", ()) if item.get("articulatedParts")}
+        ok = self._set("instancePartTransforms", transforms) and ok
         return self._apply_scene_pose(state, values, ok and geometry_ok)
 
     def _describe_scene(self, scene, legs):

@@ -15,10 +15,11 @@ def _yaw(angle):
     return np.array([[c, 0., s], [0., 1., 0.], [-s, 0., c]])
 
 
-def _rest_parts(nodes):
-    """Resolve passive visual nodes with Qt's yaw × pitch × roll convention."""
+def _part_transforms(nodes, joints):
+    """Resolve visual nodes with Qt's yaw × pitch × roll convention."""
     poses = {None: (np.zeros(3), np.eye(3))}
-    for name, part in nodes.items():
+    for part in nodes:
+        name = part["id"]
         origin, parent = poses[part["parent"]]
         pitch, yaw, roll = map(math.radians, part["rotation"])
         cx, sx = math.cos(pitch), math.sin(pitch)
@@ -27,6 +28,14 @@ def _rest_parts(nodes):
         rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
         origin = origin + parent @ part["position"]
         rotation = parent @ _yaw(yaw) @ rx @ rz
+        index = part["jointIndex"]
+        if index is not None:
+            axis = part["axis"]
+            delta = math.radians(joints[index] - part["zero"]) * (-1 if axis.startswith("-") else 1)
+            c, s = math.cos(delta), math.sin(delta)
+            rotation = rotation @ {"x": ((1, 0, 0), (0, c, -s), (0, s, c)),
+                                   "y": ((c, 0, s), (0, 1, 0), (-s, 0, c)),
+                                   "z": ((c, -s, 0), (s, c, 0), (0, 0, 1))}[axis[-1]]
         poses[name] = origin, rotation
         if part["primitive"]:
             yield part, origin, rotation
@@ -36,7 +45,7 @@ def _instance_nodes(item):
     return item.source_spec.view.articulated_parts if item.source_spec else {}
 
 
-def _visuals(mj, scene, data, world, palette):
+def _visuals(mj, scene, data, world, palette, angles):
     """Add display parts only; they never add mass or collision surfaces."""
     types = mj.mjtGeom
 
@@ -65,7 +74,10 @@ def _visuals(mj, scene, data, world, palette):
 
         for part in item.parts.values():
             draw_part(part, part["position"], np.eye(3))
-        for part, position, orientation in _rest_parts(_instance_nodes(item)):
+        child = world.instance_worlds.get(item.id)
+        nodes = child.articulated_parts() if child is not None else (
+            {**part, "id": name, "jointIndex": None} for name, part in _instance_nodes(item).items())
+        for part, position, orientation in _part_transforms(nodes, angles.get(item.id, ())):
             draw_part(part, position, orientation, articulated=True)
     floor = world.view.parts.get("floor", {}) if world.view else {}
     step = floor.get("grid_step", 0.2)
@@ -83,7 +95,7 @@ def _visuals(mj, scene, data, world, palette):
             [x, y + half, z], _Y_UP, prop.color)
 
 
-def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette):
+def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette, instance_joints):
     if settings.focal_scale <= 0 or settings.near <= 0:
         raise ValueError("MuJoCo camera requires positive focal_scale and near")
     data = mj.MjData(model)
@@ -132,7 +144,7 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     with _GL, renderer_type(model, height=height, width=width, max_geom=count) as renderer:
         renderer.update_scene(data, scene_option=option)
         scene = renderer.scene
-        _visuals(mj, scene, data, world, palette)
+        _visuals(mj, scene, data, world, palette, instance_joints)
         for cam in scene.camera:
             cam.pos[:], cam.forward[:], cam.up[:] = origin, forward, up
             cam.frustum_near, cam.frustum_far = near, max(near + 1, settings.grid_extent * 3)

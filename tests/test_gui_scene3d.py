@@ -113,6 +113,73 @@ def test_fuxi_arm_pivots_follow_simulated_servos(monkeypatch):
         root.deleteLater()
 
 
+def test_active_instance_moves_without_rebuilding_its_qml_nodes(monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    from pymybot.gui.scene3d import _QML, RobotScene3D
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import load_world_spec
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    rig = build_rig_from_spec(load_world_spec(demo / "autonomous_fuxi_world.toml"))
+    view = RobotScene3D()
+    monkeypatch.setattr(view, "_set", root.setProperty)
+    try:
+        before = rig.snapshot()
+        assert view.set_scene(before)
+        app.processEvents()
+        left = root.findChild(QObject, "fuxi-left")
+        right = root.findChild(QObject, "fuxi-right")
+        hand = left.findChild(QObject, "left_hand")
+        stationary = right.findChild(QObject, "left_hand")
+        start = hand.property("scenePosition")
+        fixed = stationary.property("scenePosition")
+        rig.world.instance_worlds["fuxi-left"].set_joint(0, 135)
+        rig.world.step(0.5)
+        after = rig.snapshot()
+        assert before["scene"] == after["scene"]
+        assert view.set_scene(after)
+        app.processEvents()
+        assert left.findChild(QObject, "left_hand") is hand
+        assert hand.property("scenePosition").z() > start.z() + 90
+        assert stationary.property("scenePosition") == fixed
+    finally:
+        view.close()
+        root.deleteLater()
+
+
+def test_gui_world_argument_is_scoped_to_the_launch_robot(tmp_path):
+    from types import SimpleNamespace
+
+    from pymybot import cli
+    from pymybot.gui.app import App
+    from pymybot.gui.config import GuiConfig, merge_args
+
+    robot = tmp_path / "robot.sql"
+    world = tmp_path / "separate.toml"
+    other = tmp_path / "other.sql"
+    adjacent = other.with_suffix(".toml")
+    adjacent.touch()
+    args = cli.parse_args(["--config", str(tmp_path / "config.toml"), "gui", "--source", "filesystem",
+                           "--robot", str(robot), "--world", str(world)])
+    cfg = merge_args(GuiConfig(source="dnfs"), args)
+    assert cfg.source == "filesystem"
+    window = SimpleNamespace(_is_dnfs=lambda: False, _launch_world=(str(robot), args.world))
+    assert App._local_world(window, str(robot)) == str(world)
+    assert App._local_world(window, str(other)) == str(adjacent)
+    window._is_dnfs = lambda: True
+    assert App._local_world(window, str(robot)) is None
+
+
 def test_simulator_side_columns_collapse_independently(monkeypatch, tmp_path):
     from pymybot.gui.app import App, QToolButton
     from pymybot.gui.config import GuiConfig

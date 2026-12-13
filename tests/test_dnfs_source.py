@@ -409,6 +409,125 @@ def test_dnfs_downloads_relative_models_once_and_repairs_incomplete_cache(dnfs_s
     assert fetched.count("planter.toml") == 2
 
 
+INSTANCE_SQL = (
+    "CREATE TABLE I2C (name String, path String, proto String);\n"
+    "INSERT INTO I2C (name, path, proto) VALUES ('bus', 'sim://actor', 'sim');\n"
+    "CREATE TABLE PCA9685 (name String, I2C String, address String);\n"
+    "INSERT INTO PCA9685 (name, I2C, address) VALUES ('pwm', '$bus', '0x40');\n"
+    "CREATE TABLE Servo (name String, max String, min String, offset String, controller String, channel String);\n"
+    "INSERT INTO Servo (name, max, min, offset, controller, channel) VALUES ('arm', 180, 0, 0, 'pwm', 0);\n"
+)
+ACTOR_TOML = (
+    'spec_version = 1\n'
+    'name = "actor"\n'
+    '[physics]\n'
+    'backend = "kinematic"\n'
+    'model = "static_support"\n'
+    '[[joints]]\n'
+    'id = "arm"\n'
+    'index = 0\n'
+    'neutral = 90.0\n'
+    'role = "aux"\n'
+    '[view.body]\n'
+    'primitive = "cube"\n'
+    'position = [0, 0.3, 0]\n'
+    'scale = [3, 6, 3]\n'
+)
+SCENE_TOML = (
+    'spec_version = 1\n'
+    'name = "scene"\n'
+    'primary = "body"\n'
+    '[physics]\n'
+    'backend = "kinematic"\n'
+    '[[instances]]\n'
+    'id = "body"\n'
+    'model = "spider.world.toml"\n'
+    'position = [0.0, 0.12, 0.0]\n'
+)
+ACTOR_INSTANCE = (
+    '\n[[instances]]\n'
+    'id = "actor"\n'
+    'model = "actor.toml"\n'
+    'structure = "A3/actor.sql"\n'
+    'position = [0.3, 0.0, 0.2]\n'
+)
+
+
+def add_actor_scene(api, *, actor_driver=True):
+    a2 = next(node["id"] for node in api.nodes.values() if node["title"] == "A2")
+    api._add(a2, "actor.toml", ACTOR_TOML)
+    api._add(a2, "scene.toml", SCENE_TOML + ACTOR_INSTANCE)
+    a3 = api._add(next(node["id"] for node in api.nodes.values() if node["title"] == "mybot"),
+                  "A3", "# instance structures\n")
+    api._add(a3, "actor.sql", INSTANCE_SQL)
+    if actor_driver:
+        basic = next(node["id"] for node in api.nodes.values() if node["title"] == "basic")
+        api._add(basic, "I2C.lua", I2C_LUA)
+        api._add(basic, "PCA9685.lua", I2C_LUA)
+        api._add(basic, "Servo.lua", I2C_LUA)
+
+
+def test_dnfs_instance_structure_drives_its_own_robot(dnfs_server, tmp_path):
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import load_world_spec
+
+    source, api = make_source(dnfs_server, tmp_path, refresh=True, world="A2/scene.toml")
+    add_actor_scene(api)
+    layout = source.prepare("demo")
+    assert set(layout.instance_modules) == {"actor"}
+    files = layout.instance_modules["actor"]
+    assert {"actor.sql", "modules/I2C.lua", "modules/PCA9685.lua", "modules/Servo.lua"} <= set(files)
+    assert files["modules/Servo.lua"].is_file() and files["modules/I2C.lua"].is_file()
+    spec = load_world_spec(layout.world, model_root=layout.model_root)
+    assert spec.instances[0].structure == layout.instance_modules["actor"]["actor.sql"]
+    rig = build_rig_from_spec(
+        spec, structure=(Path(__file__).resolve().parents[1] / "demos" / "sim_spider"
+                         / "spider_sim.sql").read_text(encoding="utf-8"),
+        instance_modules=layout.instance_modules)
+    assert list(rig.instances) == ["actor"]
+    rig.world.instance_worlds["actor"].set_joint(0, 120)
+    rig.world.step(0.5)
+    assert rig.snapshot()["instance_joints"]["actor"][0] > 100
+
+
+def test_dnfs_instance_includes_are_materialised_and_repaired(dnfs_server, tmp_path):
+    """An instance's INCLUDE path resolves beside its own cached structure."""
+    from pymybot.sql import load_structure
+
+    source, api = make_source(dnfs_server, tmp_path, refresh=True, world="A2/scene.toml")
+    add_actor_scene(api)
+    a3 = next(node["id"] for node in api.nodes.values() if node["title"] == "A3")
+    scripts = api._add(a3, "scripts", "# scripts\n")
+    api._add(scripts, "_wave.mt", "@Reflex(Wave)\narm.angle; 90;\n@\n")
+    actor = next(node["id"] for node in api.nodes.values() if node["title"] == "actor.sql")
+    api.nodes[actor]["content"] = "INCLUDE 'scripts/_wave.mt';\n" + INSTANCE_SQL
+
+    layout = source.prepare("demo")
+    files = layout.instance_modules["actor"]
+    included = files["scripts/_wave.mt"]
+    assert included.is_file()
+    tables = load_structure(files["actor.sql"].read_text(encoding="utf-8"),
+                             base_dir=included.parent.parent)
+    assert "Wave" in tables.reflexes
+
+    # A stale cache from before INCLUDE support must be repaired, not reused.
+    included.unlink()
+    layout = source.prepare("demo")
+    assert layout.instance_modules["actor"]["scripts/_wave.mt"].is_file()
+
+
+def test_dnfs_instance_daemon_copies_the_whole_operator_group(dnfs_server, tmp_path):
+    """A Daemon table hides which drivers a row calls, so the group is copied."""
+    source, api = make_source(dnfs_server, tmp_path, refresh=True, world="A2/scene.toml")
+    add_actor_scene(api)
+    api.nodes[max(api.nodes)]["content"] += (
+        "CREATE TABLE Daemon (name String, target String, interval Number);\n"
+        "INSERT INTO Daemon (name, target, interval) VALUES ('idle', 'Wave', 1100);\n")
+    layout = source.prepare("demo")
+    files = layout.instance_modules["actor"]
+    assert "modules/LoopbackProbe.py" in files and "modules/Servo.lua" in files
+
+
 def test_a_broken_world_spec_never_reaches_the_cache(dnfs_server, tmp_path):
     """A world that does not parse is refused before it is installed."""
     from pymybot.source import SourceError

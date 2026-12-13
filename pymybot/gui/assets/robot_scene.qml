@@ -16,6 +16,7 @@ View3D {
     property var sceneParts: []
     property var articulatedModels: []
     property var articulatedTransforms: ({})
+    property var instancePartTransforms: ({})
     property var sceneInstances: []
     property var instancePoses: ({})
     property var robotGeometry: ({})
@@ -608,10 +609,17 @@ View3D {
     // this repeater alone.
     component ScenePart: Model {
         required property var modelData
+        readonly property var partPoses: modelData.instanceId
+                                         && Object.prototype.hasOwnProperty.call(view.instancePartTransforms, modelData.instanceId)
+                                         ? view.instancePartTransforms[modelData.instanceId] : null
+        readonly property var livePose: partPoses && Object.prototype.hasOwnProperty.call(partPoses, modelData.id)
+                                        ? partPoses[modelData.id] : null
         objectName: modelData.id
         source: view.propSource(modelData.primitive)
-        position: view.propPosition(modelData.px, modelData.py, modelData.pz)
-        rotation: modelData.quat ? view.worldRotation(modelData.quat) : Qt.quaternion(1, 0, 0, 0)
+        position: livePose ? Qt.vector3d(livePose.position[0], livePose.position[1], livePose.position[2])
+                           : view.propPosition(modelData.px, modelData.py, modelData.pz)
+        rotation: livePose ? view.worldRotation(livePose.quat)
+                           : modelData.quat ? view.worldRotation(modelData.quat) : Qt.quaternion(1, 0, 0, 0)
         scale: view.propScale(modelData.sx, modelData.sy, modelData.sz)
         materials: PrincipledMaterial {
             baseColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)

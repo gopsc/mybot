@@ -171,7 +171,7 @@ v1 注册表：
 
 ### 4.7 `[[instances]]`：可复用的模型与碰撞体
 
-一个世界最多 32 个实例（含主实例），只激活一套控制设备。MuJoCo 为整个场景建一个模型，非主实例可为固定或动态刚体。轻量后端只展示非主实例。
+一个世界最多 32 个实例（含主实例）。`primary` 指定玩家默认控制的物体；本地世界中的非主实例可通过 `structure` 独立启动自己的设备和 Daemon。未挂载结构的实例仍是道具；在 MuJoCo 下可使用已声明的固定或动态刚体。
 
 物体文件可在 `[physics.rigid_body]` 声明 `motion = "static"`（默认）或 `"dynamic"`（必须给 `mass`，kg）。`shape` 与 `size` 分别为 `box` 全边长 `[x,y,z]`、`cylinder` `[半径,全高]`（Y 轴）或 `sphere` `[半径]`；`center` 为局部中心坐标，长度均为米。`friction` 是表面滑动摩擦系数，同优先级接触按 MuJoCo 的较大值合并。惯量按均质形状计算，碰撞体与腿式结构互斥。
 
@@ -188,9 +188,19 @@ yaw_deg = 90
 - `id` 在世界内唯一；同一个模型可引用多次。`position = [x, y, z]` 必填，单位米，Y 向上。`yaw_deg` 默认为 0，按 Qt Quick 3D 的右手规则绕 Y 轴旋转。不会自动避让；位置相同会共享原点，位置不同但间距不足也可能穿插。
 - 附属实例可用 `scale` 绕实例原点等比缩放，默认 `1.0`，范围 `0.01`–`100`；不改变摆放位置、朝向或模型文件。已声明的 MuJoCo 刚体碰撞尺寸和中心偏移随之缩放，质量仍取模型声明值。主实例不支持非 `1.0` 的缩放。
 - `model` 相对入口世界所在目录，路径须与实际节点大小写一致（同一入口不能引用仅大小写不同的两个文件）；不允许 URL、绝对路径、`..` 或引用目录外的文件。DNFS 在入口节点所在目录下解析并下载依赖，保留相对路径；配置仍只需映射入口 world。
-- 可以直接引用完整的 `spec_version = 1` world：读取并校验整份配置，保留设备和绑定等声明，实例化 `[view]` 中除 `floor` 外的几何和可选的 `[physics.rigid_body]`，不注册附属设备、不启用实例相机，也不允许嵌套实例。
+- 可以直接引用完整的 `spec_version = 1` world：读取并校验整份配置，实例化 `[view]` 中除 `floor` 外的几何以及可选的 `[physics.rigid_body]`。不允许嵌套实例。未挂载 `structure` 时只使用模型数据，不注册其设备。
 - 纯几何文件仍支持 `model_version = 1` 和 `[parts.<id>]`，最多 64 个零件。`primitive` 支持 `cube`、`cylinder` 和 `sphere`；`position` 是模型局部坐标（米）；`scale` 以 0.1 米基本几何体为基准；`color` 沿用命名色板。
-- 有实例时，快照的 `scene.instances` 提供各实例的 `id`、`position`（米）、`yawDeg` 和局部 `parts`。MuJoCo 的 `instance_poses` 以实例 ID 给出当前 `position`（米）及 `quat`（w,x,y,z）；Qt 只更新变换，不重建场景。未声明刚体的附属实例只展示。MuJoCo 抓图按实例变换绘制外观（包括关节模型的静态姿势）并进行深度遮挡；轻量后端的第一人称抓图仍不渲染附属实例。
+- `structure` 是相对的 `.sql` 路径：本地场景从场景目录解析，DNFS 场景按机器人 `root` 下的 dnfs 节点路径解析（下载后落在 `instances/<id>/`）。两种来源都不允许跳出各自根目录；`INCLUDE` 相对 SQL 所在目录。首版支持固定底座的 `kinematic` / `static_support` 模型，不允许腿式结构或刚体碰撞描述；主实例仍由入口提供结构 SQL。
+- 挂载结构的实例用入口配置的驱动目录，但各有独立的变量、设备、Reflex 和 Daemon。设备全部构建后才开始执行 Daemon；预览和静态检查不启动。实例 HAL 不允许真机、宿主网络或命令执行；只使用可信驱动，Python 驱动不因此变成沙箱。
+- DNFS 下实例结构可自行解析：按 `root` 解析节点路径并下载到该机器人自己的缓存，驱动仍只能取自 `dnfs.toml` 里该机器人的 `modules` 组；结构需要的驱动在组内找不到时 `prepare` 直接失败，不会启动半套实例。结构里的 `INCLUDE` 从该结构的 dnfs 同名目录下载到 `instances/<id>/` 下，保持相对路径；若缓存缺少这些脚本，`prepare` 会重新下载。CLI 的 `--world` 也以世界文件所在目录为根解析缓存实例，避免 `check` 与服务端加载路径不一致。
+- 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角。Qt 更新位姿但不重建场景。MuJoCo 的 `instance_poses` 仍只给出求解器里的刚体位姿；相机可绘制自主实例的实时关节，但这些关节不进入碰撞求解。轻量后端的第一人称抓图仍不渲染附属实例。
+- 示例：[`autonomous_fuxi_world.toml`](../demos/autonomous_fuxi_world.toml)，主结构仍用 `sim_spider/spider_sim.sql`；两只伏羲加载同一份结构，各自运行 `idle_wave`。在仓库根目录启动：
+
+  ```sh
+  python -m pymybot gui --source filesystem --robot demos/sim_spider/spider_sim.sql --world demos/autonomous_fuxi_world.toml --module-path demos/sim_spider/modules --module-path tests/fixtures/basic
+  ```
+
+  `gui --world` 仅覆盖此次启动时选中的本地机器人，不写入配置；切到其他机器人按其各自的世界加载。
 
 **纯场景入口**：在顶层设置 `primary = "spider"`，指向一个 `[[instances]].id`。除 `spec_version`、`name`、`description`、`primary` 和 `instances` 外，还支持顶层 `dt` 与场景 `[physics]`（仅 `backend`、`gravity`、`friction`、`substep_hz`）。显式字段覆盖主模型同名值，未指定字段兼容旧入口继承规则，不允许在场景重定义物体质量、关节或布线。主实例必须引用完整机器人 spec：该 spec 供应关节、腿、设备、物理、道具和视图配置；实例的位置与朝向覆盖其初始位置和朝向（主实例的位置是机身初始位置）。结构 SQL 仍负责接线和校准。主实例走原有机器人渲染路径，不再重复画成静态模型。旧入口不写 `primary`，仍按原规则加载。
 

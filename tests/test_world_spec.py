@@ -181,6 +181,21 @@ def test_scene_primary_owns_joints_physics_and_spawn():
         parse_world_spec(scene, model_resolver=lambda _: MODEL)
 
 
+def test_instance_structures_require_explicit_local_resolution():
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    entry = demo / "autonomous_fuxi_world.toml"
+    with pytest.raises(WorldSpecError, match="requires a local filesystem world"):
+        load_world_spec(entry, allow_structures=False)
+    text = entry.read_text(encoding="utf-8")
+    with pytest.raises(WorldSpecError, match="safe relative SQL path"):
+        parse_world_spec(text.replace("sim_fuxi/autonomous.sql", "../outside.sql"),
+                         model_resolver=lambda name: (demo / name).read_bytes(),
+                         structure_resolver=lambda name: demo / name)
+    world = load_world_spec(entry)
+    assert world.instances[0].structure == world.instances[1].structure == demo / "sim_fuxi/autonomous.sql"
+    assert world.instances[2].structure is None
+
+
 def test_world_can_use_different_model_files():
     placements = PLACEMENT + PLACEMENT.replace("pot-a", "crate-b").replace("pot.toml", "crate.toml")
     definitions = {"models/pot.toml": MODEL,

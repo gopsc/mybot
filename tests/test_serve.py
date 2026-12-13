@@ -262,6 +262,34 @@ def test_gui_run_moves_the_subscribed_simulator_and_cancel_keeps_it_active(tmp_p
     assert client.close() == 0
 
 
+def test_gui_scene_streams_autonomous_joint_motion_without_a_player_script(tmp_path, client_factory):
+    demo = ROOT / "demos" / "sim_spider"
+    client = client_factory(tmp_path, "--no-agent")
+    args = {"robot": str(demo / "spider_sim.sql"), "generation": 1,
+            "world": str(demo.parent / "autonomous_fuxi_world.toml"),
+            "modulePaths": [str(demo / "modules"), str(ROOT / "tests" / "fixtures" / "basic")]}
+    assert client.call("gui.load", args)["state"] == "Active"
+    client.call("sim.subscribe", {"intervalMs": 16})
+    deadline = time.monotonic() + 7
+    raised = settled = None
+    while settled is None:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, "did not see autonomous wave and return"
+        message = client.notes.pop(0) if client.notes else client.next(remaining)
+        if message.get("method") != "sim.state":
+            continue
+        state = message["params"]
+        angles = state.get("instance_joints", {})
+        assert set(angles) == {"fuxi-left", "fuxi-right"}
+        if min(joints[0] for joints in angles.values()) > 115:
+            raised = state
+        if raised is not None and max(joints[0] for joints in angles.values()) < 95:
+            settled = state
+    assert settled["scene_revision"] == raised["scene_revision"]
+    assert settled["scene"] == raised["scene"]
+    assert client.close() == 0
+
+
 def test_session_public_reflex_and_target_daemon(tmp_path, client_factory):
     demo = ROOT / "demos" / "daemon_reflex"
     client = client_factory(tmp_path)

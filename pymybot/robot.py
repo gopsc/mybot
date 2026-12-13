@@ -61,7 +61,8 @@ def module_roots(paths=None):
 
 class Robot:
     def __init__(self, sql_text, *, module_paths=None, camera_src_root=None, stop_event=None, allow_hardware=False,
-                 vars=None, sim=None, world_spec=None, base_dir=None, structure_expander=None):
+                 vars=None, sim=None, world_spec=None, base_dir=None, structure_expander=None,
+                 _scene_child=False, _module_resolver=None, _instance_modules=None):
         self.tables = load_structure(check_script(sql_text), base_dir=base_dir, expander=structure_expander)
         self.bindings = check_bindings(vars)
         self.module_paths = module_roots(module_paths)
@@ -75,6 +76,20 @@ class Robot:
             from .sim import build_rig_from_spec
             sim = build_rig_from_spec(world_spec, structure=sql_text)
         self.sim = sim
+        self._scene_child = _scene_child
+        self._module_resolver = _module_resolver
+        self._instance_modules = dict(_instance_modules or {})
+        self._instance_robots = {}
+        for ident, (path, text, rig, modules) in getattr(sim, "instances", {}).items():
+            try:
+                child = Robot(text, module_paths=self.module_paths, sim=rig, base_dir=path.parent,
+                              _scene_child=True, _module_resolver=self._module_resolver,
+                              _instance_modules=modules)
+                child.structure_path = str(path)
+                child._validate(child.tables)
+            except Exception as exc:
+                raise ScriptError(f"instance {ident!r}: {exc}") from exc
+            self._instance_robots[ident] = child
         self._structure_sql = sql_text
         self.hal = self._make_hal()
         self.state = "Loaded"
@@ -99,7 +114,9 @@ class Robot:
         from .hal import HALManager
         from .sim import build_robot_rig
 
-        return HALManager(camera_src_root=self.camera_src_root, sim=self.sim, realtime_sim=True,
+        return HALManager(camera_src_root=self.camera_src_root, sim=self.sim,
+                          realtime_sim=not self._scene_child and not self._instance_robots,
+                          simulation_only=self._scene_child,
                           sim_factory=lambda: build_robot_rig(self._structure_sql))
 
     @classmethod
@@ -118,6 +135,13 @@ class Robot:
         part = Path(relative)
         if part.is_absolute() or ".." in part.parts or "\\" in relative or ":" in relative:
             raise ScriptError(f"Module path escapes root: {relative}")
+        materialised = self._instance_modules.get(relative)
+        if materialised is not None:
+            return materialised
+        if self._module_resolver is not None:
+            # A remote materialiser returns a path inside its own cache; a child
+            # robot must never reach a neighbouring robot's drivers.
+            return self._module_resolver(relative)
         for root in self.module_paths:
             candidate = root / part
             if candidate.is_file():
@@ -356,6 +380,30 @@ class Robot:
                 self._targets.notify_all()
 
     def active(self):
+        if not self._instance_robots:
+            return self._activate()
+        with self._lock:
+            gate = threading.Event()
+            self._activate(start_gate=gate)
+            try:
+                for ident, child in self._instance_robots.items():
+                    Budget(self.stop_event).check()
+                    try:
+                        child._activate(start_gate=gate)
+                    except Exception as exc:
+                        raise DriverError(f"instance {ident!r}: {exc}") from exc
+                Budget(self.stop_event).check()
+                self.sim.start_clock(self)
+                gate.set()
+            except BaseException:
+                if self.stop_event.is_set():
+                    self.abort("activation-stopped")
+                else:
+                    self.deactivate()
+                raise
+        return self
+
+    def _activate(self, *, start_gate=None):
         with self._lock:
             if self.aborted or self.state == "Aborted":
                 raise ScriptError("Robot was aborted; create a new Robot to resume control")
@@ -374,7 +422,10 @@ class Robot:
                 self._assemble(rows, set(rows))
                 for var in self.registry.values():
                     Budget(self.stop_event).check()
-                    var.build()
+                    if start_gate is not None and var.kind == "daemon":
+                        var.build(start_gate=start_gate)
+                    else:
+                        var.build()
                 self._resume_targets()
             except BaseException:
                 if self.stop_event.is_set():
@@ -451,13 +502,43 @@ class Robot:
                 failures.append(f"{var.name}: {message or type(exc).__name__}")
         return failures
 
+    def _stop_instance_robots(self, reason=None):
+        children = tuple(self._instance_robots.values())
+        if not children:
+            return [], []
+        # Signal all workers before waiting for any one of them to exit.
+        for robot in (self, *children):
+            if reason is not None:
+                robot.stop_event.set()
+            for var in robot.registry.values():
+                if var.kind == "daemon":
+                    var.request_stop()
+        safe_failures, destroy_failures = [], []
+        for ident, child in reversed(tuple(self._instance_robots.items())):
+            try:
+                if reason is None:
+                    child.deactivate()
+                else:
+                    receipt = child.abort(reason)
+                    safe_failures.extend(f"{ident}: {error}" for error in receipt["safe_failures"])
+                    destroy_failures.extend(f"{ident}: {error}" for error in receipt["destroy_failures"])
+            except Exception as exc:
+                destroy_failures.append(f"{ident}: {type(exc).__name__}: {str(exc)[:512]}")
+        return safe_failures, destroy_failures
+
     def deactivate(self):
         with self._lock:
             if self.state in {"Loaded", "Inactive", "Aborted"}:
                 return
             self.state = "Deactivating"
-            _, failures = self._shutdown()
-            self.state = "Inactive"
+            try:
+                _, failures = self._stop_instance_robots()
+                _, own_failures = self._shutdown()
+                failures.extend(own_failures)
+            finally:
+                if self._instance_robots:
+                    self.sim.stop_clock(self)
+                self.state = "Inactive"
             if failures:
                 print("Deactivate warnings: " + "; ".join(failures), file=sys.stderr)
 
@@ -488,11 +569,15 @@ class Robot:
             self.state = "Aborting"
             safe_failures, destroy_failures = [], []
             try:
-                safe_failures, destroy_failures = self._shutdown(
-                    safe_reason=self.abort_reason, grace_ms=self.abort_grace_ms)
+                safe_failures, destroy_failures = self._stop_instance_robots(self.abort_reason)
+                own_safe, own_destroy = self._shutdown(safe_reason=self.abort_reason, grace_ms=self.abort_grace_ms)
+                safe_failures.extend(own_safe)
+                destroy_failures.extend(own_destroy)
             except Exception as exc:
                 destroy_failures.append(f"{type(exc).__name__}: {str(exc)[:512]}")
             finally:
+                if self._instance_robots:
+                    self.sim.stop_clock(self)
                 self.state = "Aborted"
             receipt = {"state": "Aborted", "aborted": True, "reason": self.abort_reason,
                        "safe_failures": safe_failures, "destroy_failures": destroy_failures}

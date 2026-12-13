@@ -193,3 +193,97 @@ def test_demo_drives_the_joints_without_an_injected_world():
     finally:
         robot.deactivate()
     assert robot.hal.sim._clock_thread is None
+
+
+def _autonomous_spider():
+    from pymybot.world_spec import load_world_spec
+
+    return Robot.from_file(DEMO / "spider_sim.sql", module_paths=MODULE_PATHS,
+                           world_spec=load_world_spec(DEMO.parent / "autonomous_fuxi_world.toml"))
+
+
+def test_autonomous_instances_are_independent_and_stop_with_scene():
+    import threading
+
+    import pytest
+
+    from pymybot.errors import BudgetExceeded
+
+    robot = _autonomous_spider()
+    rig = robot.sim
+    left, right = robot._instance_robots.values()
+    assert rig._clock_thread is None
+    assert left.state == right.state == "Loaded"
+    assert list(rig.snapshot()["instance_joints"]) == ["fuxi-left", "fuxi-right"]
+    assert not left.registry.values() and not right.registry.values()
+    with robot:
+        target = left.registry.require("idle_wave")
+        other = right.registry.require("idle_wave")
+        assert rig._clock_thread.is_alive()
+        assert left.sim._clock_thread is right.sim._clock_thread is None
+        assert left.sim.device("i2c", 0x40, "sim://fuxi") is not right.sim.device("i2c", 0x40, "sim://fuxi")
+        cancel = threading.Event()
+        cancel.set()
+        with pytest.raises(BudgetExceeded):
+            robot.run("@Action\ns1.angle;\n50;\n@\n", cancel=cancel)
+        assert target.wait_for_sample(timeout=3)["count"] >= 1
+        assert other.wait_for_sample(timeout=3)["count"] >= 1
+        # The other Robot can still target its own identically named devices.
+        other.destroy()
+        right.run("@Action\nright_shoulder.angle;\n140;\n@\n", backend="interpreter")
+        with rig.world._lock:
+            rig.world.step(1.0)
+            snapshot = rig.snapshot()
+        assert snapshot["instance_joints"]["fuxi-right"][3] > 135
+        assert snapshot["instance_joints"]["fuxi-left"][3] == 90
+        assert len(snapshot["joints"]) == 14
+        count = target.read()["count"]
+        assert target.wait_for_sample(after=count, timeout=4)["count"] == count + 1
+        with robot.sim.world._lock:
+            assert left.sim.world.t == right.sim.world.t == robot.sim.world.t
+    assert not target._thread.is_alive() and not other._thread.is_alive()
+    assert left.state == right.state == "Inactive"
+    assert rig._clock_thread is None
+
+
+def test_autonomous_start_failure_stops_waiting_daemons(monkeypatch):
+    import pytest
+
+    from pymybot.errors import DriverError
+
+    robot = _autonomous_spider()
+    left, right = robot._instance_robots.values()
+
+    def fail(**_):
+        raise DriverError("simulated build failure")
+
+    monkeypatch.setattr(right, "_activate", fail)
+    with pytest.raises(DriverError, match="fuxi-right.*simulated build failure"):
+        robot.active()
+    daemon = left.registry.require("idle_wave")
+    assert daemon.slot.snapshot()["count"] == 0
+    assert not daemon._thread.is_alive()
+    assert robot.state == left.state == "Inactive"
+    assert robot.sim._clock_thread is None
+
+
+def test_abort_stops_autonomous_instances_with_the_player():
+    robot = _autonomous_spider()
+    with robot:
+        children = tuple(robot._instance_robots.values())
+        workers = [child.registry.require("idle_wave") for child in children]
+        result = robot.abort("test scene abort")
+        assert result["aborted"]
+        assert all(child.state == "Aborted" for child in children)
+        assert all(not worker._thread.is_alive() for worker in workers)
+        assert robot.sim._clock_thread is None
+
+
+def test_autonomous_hal_cannot_use_host_network_or_camera():
+    robot = _autonomous_spider()
+    child = robot._instance_robots["fuxi-left"]
+    assert child.allow_hardware is False
+    assert child.hal.call("tcp_open", "127.0.0.1", 7) == -1
+    assert "simulation-only" in child.hal.call("last_error")
+    assert child.hal.call("camera_open", 0) == -1
+    assert child.hal.call("uart_open", "loop://", 9600) == -1

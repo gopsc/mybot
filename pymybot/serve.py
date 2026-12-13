@@ -175,7 +175,8 @@ def _world_rig(world_path, structure_text):
     from .world_spec import WorldSpecError, load_world_spec
     try:
         if world_path:
-            return build_rig_from_spec(load_world_spec(world_path), structure=structure_text)
+            world = load_world_spec(world_path, model_root=Path(world_path).parent)
+            return build_rig_from_spec(world, structure=structure_text)
         if structure_text is not None:
             return build_robot_rig(structure_text)
         return build_rig("spider")
@@ -825,7 +826,8 @@ class Server:
                 # Subscription is observational; an idle world need not push time alone.
                 key = (state["joints"], state["pose"], state["gimbal"], state["contact"],
                        state["velocity"], state["objects"], state["scene"],
-                       state.get("instance_poses"), state.get("robot_geometry"), state.get("claws"))
+                       state.get("instance_poses"), state.get("robot_geometry"), state.get("claws"),
+                       state.get("instance_joints"))
                 if key != last:
                     last = key
                     try:

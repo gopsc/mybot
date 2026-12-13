@@ -962,6 +962,42 @@ def test_robot_relative_existing_cwd_wins(asset_root, monkeypatch, tmp_path):
     assert args.robot == "local.sql"
 
 
+def test_check_resolves_cached_instance_structure_from_world_dir(tmp_path):
+    """CLI --world uses the world's directory as root for cached structures."""
+    servo_sql = (
+        "CREATE TABLE I2C (name String, path String, proto String);\n"
+        "INSERT INTO I2C (name, path, proto) VALUES ('bus', 'sim://body', 'sim');\n"
+        "CREATE TABLE PCA9685 (name String, I2C String, address String);\n"
+        "INSERT INTO PCA9685 (name, I2C, address) VALUES ('pwm', '$bus', '0x40');\n"
+        "CREATE TABLE Servo (name String, max String, min String, offset String, controller String, channel String);\n"
+        "INSERT INTO Servo (name, max, min, offset, controller, channel) VALUES ('j', 180, 0, 0, 'pwm', 0);\n")
+    body = ('spec_version = 1\nname = "body"\n[physics]\nbackend = "kinematic"\n'
+            'model = "static_support"\n[[joints]]\nid = "j"\nindex = 0\n'
+            'neutral = 90.0\nrole = "aux"\n[view.body]\nprimitive = "cube"\n'
+            'position = [0, 0.3, 0]\nscale = [1, 1, 1]\n')
+    actor = ('spec_version = 1\nname = "actor"\n[physics]\nbackend = "kinematic"\n'
+             'model = "static_support"\n[[joints]]\nid = "j"\nindex = 0\n'
+             'neutral = 90.0\nrole = "aux"\n[view.body]\nprimitive = "cube"\n'
+             'position = [0, 0.3, 0]\nscale = [1, 1, 1]\n')
+    (tmp_path / "body.toml").write_text(body, encoding="utf-8")
+    (tmp_path / "actor.toml").write_text(actor, encoding="utf-8")
+    (tmp_path / "world.toml").write_text(
+        'spec_version = 1\nname = "scene"\nprimary = "body"\n[physics]\n'
+        'backend = "kinematic"\n[[instances]]\nid = "body"\nmodel = "body.toml"\n'
+        'position = [0.0, 0.12, 0.0]\n[[instances]]\nid = "fuxi"\n'
+        'model = "actor.toml"\nstructure = "qing/FUXI/fuxi.sql"\n'
+        'position = [0.3, 0.0, 0.2]\n', encoding="utf-8")
+    cache = tmp_path / "instances" / "fuxi"
+    cache.mkdir(parents=True)
+    (cache / "fuxi.sql").write_text(servo_sql, encoding="utf-8")
+    (tmp_path / "robot.sql").write_text(servo_sql, encoding="utf-8")
+
+    result = run_cli(tmp_path, "check", "--robot", "robot.sql", "--world", "world.toml",
+                     "--module-path", FIXTURE_ASSETS / "modules")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["ok"] is True
+
+
 def test_cli_runs_included_merge_from_declaring_directory(tmp_path):
     sub = tmp_path / "sub"
     sub.mkdir()

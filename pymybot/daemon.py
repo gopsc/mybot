@@ -354,13 +354,14 @@ class DaemonVariable:
         # Slots are initialized on allocation. init_slot never resets stop/status.
         return True
 
-    def build(self):
+    def build(self, *, start_gate=None):
         with self._lifecycle:
             if self._destroyed or self.stopping:
                 raise DriverError(f"Daemon '{self.name}' is stopped")
             if self._thread is not None:
                 return
-            self._thread = threading.Thread(target=self._run, name=f"daemon:{self.name}", daemon=True)
+            self._thread = threading.Thread(target=self._run, args=(start_gate,),
+                                            name=f"daemon:{self.name}", daemon=True)
             try:
                 self._thread.start()
             except BaseException as exc:
@@ -408,9 +409,12 @@ class DaemonVariable:
                 self._receipt = sample
             self._wait_interval()
 
-    def _run(self):
+    def _run(self, start_gate=None):
         runtime = None
         try:
+            if start_gate is not None:
+                while not self.stopping and not start_gate.wait(0.025):
+                    pass
             if self.stopping:
                 return
             if self.target is not None:

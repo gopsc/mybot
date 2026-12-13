@@ -111,6 +111,12 @@ class Layout:
     module_paths: tuple[Path, ...]
     scripts_dir: Path
     world: Path | None = None
+    # Where relative model paths in ``world`` resolve; the world file names its
+    # entries relative to its own dnfs node, cached beside it.
+    model_root: Path | None = None
+    # Instance ID -> {module relative path: its file in this robot's cache}, for
+    # scene instances whose structure the remote world named and we materialised.
+    instance_modules: dict[str, dict[str, Path]] = field(default_factory=dict)
 
     def resolve_input(self, value: str) -> Path:
         """Resolve a ``--input`` value against the scripts directory."""
@@ -293,7 +299,14 @@ class DnfsSource:
         if spec is None:
             known = ", ".join(sorted(self.config.robots)) or "(none)"
             raise SourceError(f"robot {robot!r} is not in dnfs config; known: {known}")
-        cache = self._robot_cache_dir(robot)
+        try:
+            return self._prepare(spec)
+        except WorldSpecError as exc:
+            # Validity depends on the operator's groups, not only on the tree.
+            raise SourceError(f"world spec for robot {spec.name!r} is invalid: {exc}") from None
+
+    def _prepare(self, spec: RobotSpec) -> Layout:
+        cache = self._robot_cache_dir(spec.name)
         marker = cache / ".fingerprint"
         # The GUI hardware refresh and the serve agent can prepare the same robot
         # from two processes at once; a shared staging name lets one rmtree the
@@ -432,6 +445,17 @@ class DnfsSource:
         return digest.hexdigest()
 
     @staticmethod
+    def _cached_world(cache: Path, spec: RobotSpec) -> object:
+        """Parse the cached world with the instance resolution the download used."""
+        world = cache / "world.toml"
+        if not world.is_file():
+            raise SourceError(f"cached world spec missing: {world}")
+        try:
+            return load_world_spec(world, model_root=cache)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise SourceError(f"cached world spec for robot {spec.name!r} cannot be read: {exc}") from None
+
+    @staticmethod
     def _layout(cache: Path, spec: RobotSpec) -> Layout:
         structure = cache / "robots" / PurePosixPath(spec.structure).name
         if not structure.is_file():
@@ -443,13 +467,39 @@ class DnfsSource:
             if not world.is_file():
                 raise SourceError(f"cached world spec missing: {world}")
             try:
-                load_world_spec(world)
+                # Same resolution as _cached_world: a cached structure lands under
+                # instances/<id>/, which is what makes a remote instance runnable.
+                parsed = DnfsSource._cached_world(cache, spec)
             except WorldSpecError as exc:
                 raise SourceError(f"cached world spec for robot {spec.name!r} is invalid: {exc}") from None
+        instance_modules = {}
+        if spec.world:
+            for instance in parsed.instances:
+                if instance.structure is None:
+                    continue
+                folder = cache / "instances" / instance.id
+                sibling = folder / instance.structure.name
+                if not sibling.is_file():
+                    raise SourceError(f"cached structure for instance {instance.id!r} is missing")
+                from .sql import parse_sql
+                try:
+                    includes = [statement.values[0]
+                                for statement in parse_sql(sibling.read_text(encoding="utf-8"))
+                                if statement.kind == "INCLUDE"]
+                except Exception as exc:
+                    raise SourceError(f"cached structure for instance {instance.id!r} cannot be read: {exc}") from None
+                for relative in includes:
+                    if not (folder / relative).is_file():
+                        raise SourceError(f"cached included script {relative!r} for instance {instance.id!r} is missing")
+                files = instance_modules.setdefault(instance.id, {})
+                for path in sorted(folder.rglob("*")):
+                    if path.is_file() and not path.name.startswith("."):
+                        files[path.relative_to(folder).as_posix()] = path
         return Layout(structure=structure,
                       module_paths=(modules,) if modules.is_dir() else (),
-                      scripts_dir=cache / "scripts",
-                      world=world)
+                      scripts_dir=cache / "scripts", world=world,
+                      model_root=world.parent if world else None,
+                      instance_modules=instance_modules)
 
     # -- download ---------------------------------------------------------
     def _download(self, root_id: int, spec: RobotSpec, build: Path) -> None:
@@ -482,8 +532,11 @@ class DnfsSource:
                 models[relative] = raw
                 return raw
 
+            # Instance structures are resolved by their own dnfs node paths, so
+            # this pass only tells us which instances exist before downloading.
             try:
-                parse_world_spec(world_data, model_resolver=fetch_model)
+                loaded = parse_world_spec(world_data, model_resolver=fetch_model,
+                                          structure_resolver=Path)
             except WorldSpecError as exc:
                 raise SourceError(f"world spec for robot {spec.name!r} is invalid: {exc}") from None
             for relative, raw in models.items():
@@ -491,6 +544,7 @@ class DnfsSource:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(raw)
             (build / "world.toml").write_bytes(world_data)
+            self._download_instances(root_id, spec, loaded, build)
         # drivers: fetch only what this structure needs (approach A), not the whole group
         self._download_modules(root_id, spec, modules_dir, data.decode("utf-8", "replace"))
         # action scripts (small set; children are single file names under a subdir)
@@ -498,6 +552,110 @@ class DnfsSource:
             group_node = self._resolve_path(root_id, script.group)
             target = scripts_dir / script.subdir if script.subdir else scripts_dir
             self._write_group(group_node, target, relative=False)
+
+    def _download_instances(self, root_id: int, spec: RobotSpec, world, build: Path) -> None:
+        """Fetch each scene instance's structure and every driver it instantiates.
+
+        The instance's own structure decides which drivers it needs; the
+        operator's module groups still say which node holds them. An instance
+        whose drivers are not available there is rejected here, before a
+        session can half-start it.
+        """
+        for instance in world.instances:
+            if instance.structure is None:
+                continue
+            folder = build / "instances" / instance.id
+            folder.mkdir(parents=True)
+            try:
+                node = self._resolve_path(root_id, instance.structure.as_posix())
+                data = QsontNotesClient._content_to_bytes(
+                    self.client.get_note_content(int(node["id"])), instance.structure.name)
+                text = data.decode("utf-8")
+                (folder / instance.structure.name).write_bytes(data)
+                self._download_instance_modules(root_id, spec, folder / "modules", text, instance.id)
+                # The child robot reads INCLUDEs relative to this structure, not
+                # relative to the entry robot's scripts directory. Materialise
+                # them next to the structure before any child is validated.
+                self._download_instance_scripts(root_id, instance.structure, folder,
+                                                text, instance.id)
+            except UnicodeDecodeError as exc:
+                raise SourceError(f"instance structure is not valid UTF-8: {exc}") from None
+            except (SourceError, OSError, UnicodeDecodeError) as exc:
+                raise SourceError(f"instance {instance.id!r} in robot {spec.name!r}: {exc}") from None
+
+    def _download_instance_scripts(self, root_id: int, structure: Path, folder: Path,
+                                   structure_text: str, ident: str) -> None:
+        """Fetch the MT files an instance structure includes, beside the SQL.
+
+        A child robot resolves INCLUDE relative to its own structure path. The
+        paths are written by the remote world, so they still go through the
+        same relative-path validation the SQL loader uses; only the structure's
+        own dnfs folder may supply them.
+        """
+        from .sql import parse_sql
+
+        try:
+            includes = [statement.values[0] for statement in parse_sql(structure_text)
+                        if statement.kind == "INCLUDE"]
+        except Exception as exc:
+            raise SourceError(f"structure INCLUDE declarations cannot be parsed: {exc}") from None
+        if not includes:
+            return
+        parent = structure.parent.as_posix()
+        parent_id = (root_id if parent in {"", "."}
+                     else int(self._resolve_path(root_id, parent)["id"]))
+        folders, files = set(), set()
+        for relative in includes:
+            parts = PurePosixPath(relative).parts
+            (folders if len(parts) > 1 else files).add(parts[0] if len(parts) > 1 else relative)
+        for name in sorted(folders):
+            group = self._find_child(parent_id, name)
+            if group is None:
+                raise SourceError(f"scripts folder {name!r} for instance {ident!r} not found")
+            self._write_group(group, folder / name, relative=False)
+        for name in sorted(files):
+            node = self._find_child(parent_id, name)
+            if node is None:
+                raise SourceError(f"included script {name!r} for instance {ident!r} not found")
+            target = folder / _safe_component(name, "script title")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(QsontNotesClient._content_to_bytes(
+                self.client.get_note_content(int(node["id"])), name))
+
+    def _download_instance_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
+                                   structure_text: str, ident: str) -> None:
+        index: dict[str, dict] = {}
+        for group in spec.modules:
+            group_node = self._resolve_path(root_id, group)
+            for child in self.client.iter_children(int(group_node["id"])):
+                title = child.get("title") or ""
+                if title:
+                    index[title] = child
+        needed = self._needed_module_titles(index, structure_text)
+        if needed is None:
+            # A Daemon table or an unknown driver: the drivers are only known at
+            # run time, so the instance gets the same whole-group copy the main
+            # robot gets in that case.
+            for title, child in index.items():
+                self._write_indexed_module(modules_dir, title, child)
+            return
+        missing = sorted(title for title in needed if title not in index)
+        if missing:
+            raise SourceError(f"drivers not available in the configured modules: {', '.join(missing)}")
+        queue, fetched = list(needed), set()
+        while queue:
+            title = queue.pop()
+            if title in fetched:
+                continue
+            text = self._write_indexed_module(modules_dir, title, index[title])
+            fetched.add(title)
+            if title.endswith(".lua") and text is not None:
+                for target in _lua_requires(text):
+                    dep = _require_to_title(target)
+                    if dep and dep not in fetched and dep not in index:
+                        raise SourceError(f"driver {dep!r} required by {title!r} is not available")
+                    if dep:
+                        queue.append(dep)
 
     def _download_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
                           structure_text: str) -> None:

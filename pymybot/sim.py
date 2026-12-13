@@ -12,6 +12,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
+from .security import SecurityError, read_file
 from .world_spec import (BindingSpec, BodyShape, CameraSpec, DeviceSpec,
                          JointSpec, LegSpec, PhysicsSpec, PropSpec, ViewSpec,
                          WorldSpec, WorldSpecError, apply_structure, validate_topology)
@@ -281,7 +282,8 @@ class SimWorld:
     t: float = 0.0
     max_rate: float = 180.0  # degrees per second
     instances: tuple = ()
-    # One owner thread writes targets while the serve loop steps and snapshots.
+    instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    # Driver threads write targets while the scene clock steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def __post_init__(self):
@@ -417,6 +419,12 @@ class SimWorld:
             return max(heights)
         return sum(heights) / len(heights)
 
+    def _advance_joints(self, span):
+        limit = self.max_rate * span
+        for index, current in enumerate(self.joints):
+            target = self.targets[index] if index < len(self.targets) else current
+            self.joints[index] = current + max(-limit, min(limit, target - current))
+
     def step(self, dt=None):
         """Advance one world using the selected backend.
 
@@ -439,14 +447,16 @@ class SimWorld:
                     self._advance(span)
                     remaining -= span
             self.t += dt
+            for world in self.instance_worlds.values():
+                with world._lock:
+                    # Fixed-base actors share the tick, not the contact solver.
+                    world._advance_joints(dt)
+                    world.t = self.t
         return dt
 
     def _advance(self, span):
         before = [self._foot(leg) for leg in range(len(self.shape.legs))]
-        limit = self.max_rate * span
-        for index, current in enumerate(self.joints):
-            target = self.targets[index] if index < len(self.targets) else current
-            self.joints[index] = current + max(-limit, min(limit, target - current))
+        self._advance_joints(span)
 
         support = self._support_height()
         if self.y <= support:
@@ -633,27 +643,41 @@ class SimWorld:
                  "cameraHeight": view.camera_height,
                  "cameraPitch": view.camera_pitch}
         if view.articulated_parts:
-            joints = {joint.id: joint for joint in self.shape.joints}
-            scene["articulatedParts"] = []
-            for name, part in view.articulated_parts.items():
-                joint = joints.get(part["joint"])
-                scene["articulatedParts"].append({
-                    **part, "id": name, "jointIndex": joint.index if joint else None,
-                    "zero": _driven(joint.neutral, joint) if joint else 0.0,
-                })
+            scene["articulatedParts"] = self.articulated_parts()
         if self.instances:
-            scene["instances"] = [
-                {"id": item.id, "position": list(item.position), "yawDeg": item.yaw_deg,
-                 **({"scale": item.scale} if item.scale != 1.0 else {}),
-                 "parts": {name: {**part, "position": list(part["position"]),
-                                  "scale": list(part["scale"])}
-                           for name, part in item.parts.items()},
-                 **({"restParts": [{**part, "id": name, "jointIndex": None}
-                                   for name, part in item.source_spec.view.articulated_parts.items()]}
-                    if item.source_spec and item.source_spec.view.articulated_parts else {})}
-                for item in self.instances
-            ]
+            scene["instances"] = []
+            for item in self.instances:
+                world = self.instance_worlds.get(item.id)
+                entry = {"id": item.id, "position": list(item.position), "yawDeg": item.yaw_deg,
+                         "parts": {name: {**part, "position": list(part["position"]),
+                                          "scale": list(part["scale"])}
+                                   for name, part in item.parts.items()}}
+                if item.scale != 1.0:
+                    entry["scale"] = item.scale
+                if world is not None and world.view.articulated_parts:
+                    entry["articulatedParts"] = world.articulated_parts()
+                elif item.source_spec and item.source_spec.view.articulated_parts:
+                    entry["restParts"] = [{**part, "id": name, "jointIndex": None}
+                                          for name, part in item.source_spec.view.articulated_parts.items()]
+                scene["instances"].append(entry)
         return scene
+
+    def articulated_parts(self):
+        joints = {joint.id: joint for joint in self.shape.joints}
+        parts = []
+        for name, part in self.view.articulated_parts.items():
+            joint = joints.get(part["joint"])
+            parts.append({**part, "id": name, "jointIndex": joint.index if joint else None,
+                          "zero": _driven(joint.neutral, joint) if joint else 0.0})
+        return parts
+
+    def instance_joints(self):
+        """Copy current angles, separately from the static scene description."""
+        result = {}
+        for ident, world in self.instance_worlds.items():
+            with world._lock:
+                result[ident] = [round(value, 3) for value in world.joints]
+        return result
 
     def _calm_state_locked(self):
         """Copy the scalar state a renderer needs, and nothing more.
@@ -701,6 +725,7 @@ class SimWorld:
                if self._engine is not None and self.shape.legs else {}),
             **({"instance_poses": self._engine.instance_poses()}
                if self._engine is not None and self.instances else {}),
+            **({"instance_joints": self.instance_joints()} if self.instance_worlds else {}),
         }
 
 
@@ -888,9 +913,12 @@ class PCA9685Sim:
 class SimRig:
     """One world plus the devices attached to ``sim://`` buses."""
 
-    def __init__(self, world=None, *, camera=None):
+    def __init__(self, world=None, *, camera=None, module_resolver=None):
         self.world = world or SimWorld()
         self.camera = camera
+        # Instance ID -> (structure path, SQL text, isolated device rig, module resolver).
+        self.instances = {}
+        self.module_resolver = module_resolver
         self._devices = {}
         self._clock_lock = threading.Lock()
         self._clock_owner = None
@@ -1003,7 +1031,7 @@ COMPONENT_REGISTRY = {
 
 
 def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
-                        simulated_only=False):
+                        simulated_only=False, instance_modules=None, module_resolver=None):
     """Build a rig from a world spec: the body it simulates and its devices.
 
     Passing ``structure`` makes the structure the authority for the topology:
@@ -1012,7 +1040,10 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     bus onto a simulation bus, for example ``{"i2c-1": "sim://spider"}``.
 
     Every device is bound to the bus the spec names, and the channels the spec
-    binds reach the joints it declares.
+    binds reach the joints it declares. ``instance_modules`` maps an instance ID
+    to ``{module relative path: materialised file}`` -- what a remote source
+    downloaded for that instance. Passing it makes it the authority: an
+    instance it does not name is not started.
     """
     if structure is not None:
         spec = apply_structure(spec, structure, bus_map=bus_map, simulated_only=simulated_only)
@@ -1037,13 +1068,36 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
                 compatible = False
             if not compatible:
                 raise WorldSpecError(f"injected world has incompatible joint {joint_id!r}")
-    rig = SimRig(world, camera=spec.camera)
+    rig = SimRig(world, camera=spec.camera, module_resolver=module_resolver)
     for device in spec.devices:
         factory = COMPONENT_REGISTRY.get(device.type)
         if factory is None:
             raise WorldSpecError(f"unknown simulation component type: {device.type!r}")
         rig.attach_bus(device.bus, device.path, device.address,
                        factory(world, device, spec))
+    structures = {}
+    for item in spec.instances:
+        if item.structure is None:
+            continue
+        modules = None
+        if instance_modules is not None:
+            modules = instance_modules.get(item.id)
+            if modules is None:
+                raise WorldSpecError(f"instance {item.id!r}: the operator did not authorise this structure")
+        try:
+            if item.structure not in structures:
+                structures[item.structure] = read_file(item.structure, cap=64 * 1024)
+            text = structures[item.structure]
+            local_spec = replace(item.source_spec, dt=world.dt, state={
+                **item.source_spec.state, **dict(zip("xyz", item.position)),
+                "yaw": -math.radians(item.yaw_deg),
+            })
+            child = build_rig_from_spec(local_spec, structure=text)
+        except (OSError, SecurityError, ValueError) as exc:
+            raise WorldSpecError(f"instance {item.id!r}: {exc}") from exc
+        rig.instances[item.id] = (item.structure, text, child, modules)
+    world.instance_worlds.update({ident: child.world
+                                  for ident, (_path, _text, child, _modules) in rig.instances.items()})
     return rig
 
 
@@ -1203,6 +1257,7 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
         if engine is not None:
             from copy import copy
             model, qpos = copy(engine.model), engine.data.qpos.copy()
+            instance_joints = world.instance_joints()
     pose = state.get("pose") or {}
     def gimbal_angle(joint_id, role, fallback):
         for joint in reversed(world.shape.joints):
@@ -1221,7 +1276,7 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
                      - settings.pitch_neutral) * settings.pitch_scale + settings.pitch_offset))
     if engine is not None:
         from .mujoco_camera import capture
-        image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb)
+        image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb, instance_joints)
         buffer = io.BytesIO()
         Image.fromarray(image).save(buffer, format="PNG")
         return buffer.getvalue()

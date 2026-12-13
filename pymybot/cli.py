@@ -254,6 +254,10 @@ def parser():
         if name == "gui":
             # The window is always agent-centric: no agent/controller mode switch.
             command.add_argument("--robot", metavar="FILE", help="structure SQL file to open with")
+            command.add_argument("--source", choices=("filesystem", "dnfs"),
+                                 help="override the GUI's configured robot source")
+            command.add_argument("--world", metavar="FILE",
+                                 help="use this local world for the initial local robot")
             command.add_argument("--dnfs-config", metavar="FILE",
                                  help="dnfs.toml manifest used when source is dnfs")
             command.add_argument("--task", help="pre-fill the prompt box (not sent automatically)")
@@ -1307,7 +1311,7 @@ def execute(args, stop):
     if world_path:
         from .world_spec import WorldSpecError, load_world_spec
         try:
-            world_spec = load_world_spec(world_path)
+            world_spec = load_world_spec(world_path, model_root=Path(world_path).parent)
         except WorldSpecError as exc:
             raise UsageError(str(exc)) from None
     robot = Robot(read_file(args.robot), module_paths=args.module_path,
