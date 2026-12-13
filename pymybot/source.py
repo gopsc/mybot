@@ -151,6 +151,35 @@ def _require_to_title(target):
     return name.replace(".", "/") + ".lua"
 
 
+# Lua modules the runtime resolves itself. ``mpath`` is preloaded by the driver
+# bootstrap, and the rest ship with the host Lua build, so they are never files
+# in the modules group: a ``require`` for one of them is not a missing driver.
+_RUNTIME_LUA_MODULES = frozenset({
+    "mpath", "ffi", "bit", "bit32", "jit",
+    "string", "table", "math", "os", "io", "coroutine", "utf8", "package",
+    "debug", "python",
+})
+
+
+def _required_titles(text):
+    """Modules-group titles a Lua driver requires, minus runtime-provided ones.
+
+    This is a static scan. A ``require`` guarded by ``pcall`` in a form the
+    pattern recognises (for example ``pcall(function() return require("x") end)``)
+    is still treated as a hard dependency; ``pcall(require, "x")`` is not,
+    because the comma keeps the call out of the pattern.
+    """
+    titles = []
+    for target in _lua_requires(text):
+        name = (target or "").strip()
+        if not name or name in _RUNTIME_LUA_MODULES:
+            continue
+        title = _require_to_title(name)
+        if title:
+            titles.append(title)
+    return titles
+
+
 @dataclass(frozen=True)
 class Layout:
     """Resolved local paths the controller loads from."""
@@ -712,8 +741,8 @@ class DnfsSource:
             target.write_bytes(QsontNotesClient._content_to_bytes(
                 self.client.get_note_content(int(node["id"])), name))
 
-    def _download_instance_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
-                                   structure_text: str, ident: str) -> None:
+    def _module_index(self, root_id: int, spec: RobotSpec) -> dict[str, dict]:
+        """Map every modules-group child title to its node, without fetching content."""
         index: dict[str, dict] = {}
         for group in spec.modules:
             group_node = self._resolve_path(root_id, group)
@@ -721,14 +750,16 @@ class DnfsSource:
                 title = child.get("title") or ""
                 if title:
                     index[title] = child
-        needed = self._needed_module_titles(index, structure_text)
-        if needed is None:
-            # A Daemon table or an unknown driver: the drivers are only known at
-            # run time, so the instance gets the same whole-group copy the main
-            # robot gets in that case.
-            for title, child in index.items():
-                self._write_indexed_module(modules_dir, title, child)
-            return
+        return index
+
+    def _fetch_closure(self, modules_dir: Path, index: dict[str, dict],
+                       needed: set[str]) -> None:
+        """Download ``needed`` plus its Lua ``require`` closure; a missing driver fails.
+
+        The main robot and every scene instance share this, so an incomplete
+        module set is reported here instead of surfacing later as an opaque Lua
+        ``require`` failure with no hint about which driver pulled it in.
+        """
         missing = sorted(title for title in needed if title not in index)
         if missing:
             raise SourceError(f"drivers not available in the configured modules: {', '.join(missing)}")
@@ -740,12 +771,25 @@ class DnfsSource:
             text = self._write_indexed_module(modules_dir, title, index[title])
             fetched.add(title)
             if title.endswith(".lua") and text is not None:
-                for target in _lua_requires(text):
-                    dep = _require_to_title(target)
-                    if dep and dep not in fetched and dep not in index:
+                for dep in _required_titles(text):
+                    if dep in fetched:
+                        continue
+                    if dep not in index:
                         raise SourceError(f"driver {dep!r} required by {title!r} is not available")
-                    if dep:
-                        queue.append(dep)
+                    queue.append(dep)
+
+    def _download_instance_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
+                                   structure_text: str, ident: str) -> None:
+        index = self._module_index(root_id, spec)
+        needed = self._needed_module_titles(index, structure_text)
+        if needed is None:
+            # A Daemon table or an unknown driver: the drivers are only known at
+            # run time, so the instance gets the same whole-group copy the main
+            # robot gets in that case.
+            for title, child in index.items():
+                self._write_indexed_module(modules_dir, title, child)
+            return
+        self._fetch_closure(modules_dir, index, needed)
 
     def _download_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
                           structure_text: str) -> None:
@@ -753,31 +797,13 @@ class DnfsSource:
         Lua ``require`` closure, instead of the whole modules group."""
         if not spec.modules:
             return
-        index: dict[str, dict] = {}
-        for group in spec.modules:
-            group_node = self._resolve_path(root_id, group)
-            for child in self.client.iter_children(int(group_node["id"])):
-                title = child.get("title") or ""
-                if title:
-                    index[title] = child  # metadata only (no content yet)
+        index = self._module_index(root_id, spec)
         needed = self._needed_module_titles(index, structure_text)
         if needed is None:  # static analysis unsure -> fetch everything (safe)
             for title, child in index.items():
                 self._write_indexed_module(modules_dir, title, child)
             return
-        fetched: set[str] = set()
-        queue = list(needed)
-        while queue:
-            title = queue.pop()
-            if title in fetched or title not in index:
-                continue
-            text = self._write_indexed_module(modules_dir, title, index[title])
-            fetched.add(title)
-            if title.endswith(".lua") and text is not None:
-                for target in _lua_requires(text):
-                    dep = _require_to_title(target)
-                    if dep and dep not in fetched and dep in index:
-                        queue.append(dep)
+        self._fetch_closure(modules_dir, index, needed)
 
     def _needed_module_titles(self, index: dict[str, dict], structure_text: str):
         """Set of module titles the structure needs, or None to fall back to all."""

@@ -750,3 +750,78 @@ def test_default_config_path_stays_at_home_for_init(monkeypatch, tmp_path):
 
     assert default_config_path() == home / "dnfs.toml"
 
+
+def _add_module(api, title, content):
+    """Add one node to the fake ``basic`` modules group."""
+    basic = next(node["id"] for node in api.nodes.values() if node["title"] == "basic")
+    return api._add(basic, title, content)
+
+
+def test_runtime_provided_lua_modules_are_not_missing_drivers(dnfs_server, tmp_path):
+    """``require("ffi")`` resolves in the host Lua build, not in the modules group.
+
+    The instance path used to treat it as a missing driver and refuse the
+    download outright; the main robot silently dropped it. Both now skip
+    runtime-provided modules and still follow real modules-group dependencies.
+    """
+    source, api = make_source(dnfs_server, tmp_path)
+    _add_module(api, "lib/HAL.lua",
+                'local ffi = require("ffi")\n'
+                'local bit = require("bit")\n'
+                'local mpath = require("mpath")\n'
+                'local bus = require("lib.bus_contract")\n')
+    _add_module(api, "lib/bus_contract.lua", "-- contract\n")
+
+    modules = source.prepare("demo").module_paths[0]
+    assert (modules / "lib" / "HAL.lua").is_file()
+    assert (modules / "lib" / "bus_contract.lua").is_file()
+
+
+def test_instance_download_skips_runtime_provided_lua_modules(dnfs_server, tmp_path):
+    """The instance path must not mistake ``require("ffi")`` for a missing driver.
+
+    It used to raise SourceError and refuse the whole download, which made any
+    instance whose modules group ships ``lib/HAL.lua`` unusable.
+    """
+    source, api = make_source(dnfs_server, tmp_path, refresh=True, world="A2/scene.toml")
+    add_actor_scene(api)
+    _add_module(api, "lib/HAL.lua",
+                'local ffi = require("ffi")\n'
+                'local bus = require("lib.bus_contract")\n')
+    _add_module(api, "lib/bus_contract.lua", "-- contract\n")
+
+    files = source.prepare("demo").instance_modules["actor"]
+    assert files["modules/lib/HAL.lua"].is_file()
+    assert files["modules/lib/bus_contract.lua"].is_file()
+
+
+def test_missing_lua_dependency_fails_the_download(dnfs_server, tmp_path):
+    """A ``require`` the modules group cannot satisfy is reported at download time.
+
+    The main robot used to skip it and fail later with an opaque Lua error; it
+    now fails here, naming the driver that pulled the dependency in.
+    """
+    source, api = make_source(dnfs_server, tmp_path)
+    _add_module(api, "lib/needs_missing.lua", 'local absent = require("lib.absent")\n')
+
+    with pytest.raises(SourceError) as excinfo:
+        source.prepare("demo")
+    message = str(excinfo.value)
+    assert "lib/absent.lua" in message
+    assert "lib/needs_missing.lua" in message
+
+
+def test_unknown_driver_falls_back_to_the_whole_group(dnfs_server, tmp_path):
+    """An unresolvable driver name keeps the safe whole-group fallback.
+
+    ``_needed_module_titles`` returns None when a table's driver is absent from
+    the index, so the download widens to the whole group instead of failing.
+    """
+    source, api = make_source(dnfs_server, tmp_path)
+    # Drop the only driver the structure declares, so its name resolves to nothing.
+    api.nodes = {nid: node for nid, node in api.nodes.items()
+                 if node["title"] != "LoopbackProbe.py"}
+
+    modules = source.prepare("demo").module_paths[0]
+    assert (modules / "lib" / "hal" / "i2c.lua").is_file()
+
