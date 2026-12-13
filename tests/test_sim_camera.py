@@ -109,6 +109,7 @@ def test_demo_camera_driver_reads_a_frame():
     assert result["format"] == "png"
     assert base64.b64decode(result["b64"]).startswith(b"\x89PNG")
 
+
 def test_render_holds_the_world_lock_only_to_sample():
     """A frame must not keep the clock lock through projection or encoding.
 
@@ -121,36 +122,34 @@ def test_render_holds_the_world_lock_only_to_sample():
     """
     from pymybot.sim import render_camera
 
-    rig = default_spider_rig()
-    world = rig.world
+    world = default_spider_rig().world
+    reached = threading.Event()
+    release = threading.Event()
+    original = world._objects
 
-    def slow_objects():
-        # Stand in for the work a full snapshot does under the lock.
-        import time
-        time.sleep(0.25)
+    def blocked_objects():
+        # Hold the renderer here long enough for the clock to be observed. A
+        # frame that never reaches this point is a frame that never took the
+        # snapshot path at all, which is itself a regression: assert on it.
+        reached.set()
+        release.wait(5)
         return []
 
-    original = world._objects
-    world._objects = slow_objects
+    world._objects = blocked_objects
     try:
-        started = threading.Event()
-        finished = threading.Event()
-
-        def draw():
-            started.set()
-            render_camera(world, 64, 48)
-            finished.set()
-
-        thread = threading.Thread(target=draw, daemon=True)
+        thread = threading.Thread(target=render_camera, args=(world, 64, 48), daemon=True)
         thread.start()
-        assert started.wait(2)
-        # While the frame is being drawn, the simulation clock must still turn.
+        # The renderer only reaches ``_objects`` if it built a snapshot. With the
+        # sample-then-draw split it must not: the camera reads scalars only.
+        assert not reached.wait(1.0), "the renderer still builds a full snapshot"
         before = world.t
         world.step(1.0 / 60.0)
         assert world.t > before, "the renderer blocked the simulation clock"
         thread.join(5)
-        assert finished.is_set()
+        assert not thread.is_alive()
     finally:
+        release.set()
+        thread.join(5)
         world._objects = original
 
 
