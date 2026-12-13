@@ -413,7 +413,6 @@ class App(QMainWindow):
             ("mcp_config", "MCP 配置（mcpServers JSON）", "edit"),
             ("source", "内容源 (filesystem/dnfs)", None),
             ("dnfs_config", "dnfs.toml", None),
-            ("dnfs_robot", "dnfs 机器人名", None),
             # Prompts are not set here: the robot's own ``prompts`` entry in
             # dnfs.toml already names them, and a second field could only
             # disagree with it.
