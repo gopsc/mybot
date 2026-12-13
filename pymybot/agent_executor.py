@@ -424,7 +424,10 @@ class RobotExecutor:
     def __init__(self, robot_path, *, module_paths=None, camera_src_root=None,
                  scripts_dir, allow_hardware=False, read_vars=(), camera_vars=(),
                  stop_event=None, robot_factory=Robot, skills=None, workspace_dir=None, enable_shell=False,
-                 vars=None, sim=None, sandbox="off", debug_tool_errors=False, structure_base=None):
+                 vars=None, sim=None, sandbox="off", debug_tool_errors=False, structure_base=None,
+                 start_streams=False, shared_owner=None):
+        self._start_streams = start_streams is True
+        self._shared_owner = shared_owner
         if enable_shell and workspace_dir is None:
             raise ValueError("Shell tools require a workspace directory")
         if sandbox not in SANDBOX_MODES:
@@ -449,7 +452,8 @@ class RobotExecutor:
         self._camera_vars = frozenset(camera_vars)
         self._stop = stop_event if stop_event is not None else threading.Event()
         self._factory = robot_factory
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="robot-owner")
+        self._pool = (shared_owner._pool if shared_owner is not None else
+                      ThreadPoolExecutor(max_workers=1, thread_name_prefix="robot-owner"))
         self._owner_thread_id = None
         self._faulted = False
         self._interrupted = False
@@ -589,6 +593,18 @@ class RobotExecutor:
                                             sandbox=self._sandbox, protected_paths=self._protected_paths)
         sql = _read_stable(self._robot_path, lambda: _no_links(self._robot_path))
         self._check(deadline)
+        if self._shared_owner is not None:
+            owner = self._shared_owner
+            owner._check(deadline)
+            if (not owner._active or owner._closing or owner._faulted or sql != owner._structure_sql
+                    or self._robot_path != owner._robot_path or self._allow_hardware != owner._allow_hardware
+                    or self._module_paths != owner._module_paths or self._vars != owner._vars
+                    or self._camera_src_root != owner._camera_src_root or self._sim is not owner._sim):
+                raise SecurityError("Active structure changed; reload the robot")
+            self._robot, self._rows, self._scripts = owner._robot, owner._rows, scripts
+            self._ready = self._active = True
+            return
+        self._structure_sql = sql
         # Keep even a partially validated robot available for owner-thread close.
         if self._robot is None:
             # Pin operator-declared libraries separately from model-selected actions.
@@ -627,7 +643,54 @@ class RobotExecutor:
                                        for i, col in enumerate(table.header) if col != "name"}})
         return {"hardware": items, "truncated": truncated}
 
+    async def activate_structure(self):
+        """GUI owner: start devices without constructing a model or listing scripts."""
+        def activate():
+            self._load(None)
+            hardware = self._hardware()
+            self._activate(None)
+            return hardware
+
+        return await self._wait(asyncio.wrap_future(self._pool.submit(activate)), propagate=True)
+
+    def _stream_requested(self):
+        # A camera and an unrelated daemon must not trigger full activation.
+        cameras, streams, targets = set(), set(), set()
+        for name, (table, row) in self._rows.items():
+            if table.name == "Camera" and "open_on_build" in table.header:
+                if table.inherited(row, table.header.index("open_on_build")) in (1, "1"):
+                    cameras.add(name)
+            elif table.name == "VideoStream":
+                streams.add(name)
+            elif table.name == "Daemon" and "target" in table.header:
+                targets.add(table.inherited(row, table.header.index("target")))
+        if not cameras or not streams:
+            return False
+        for target in targets - self._rows.keys():
+            reflex = self._robot.tables.reflexes.get(target)
+            if reflex is None:
+                continue
+            pending = [reflex]
+            devices = set()
+            while pending:
+                node = pending.pop()
+                pending.extend(node.children)
+                if node.name == "Action" and node.rows:
+                    devices.update(column.partition(".")[0] for column in node.rows[0])
+            if cameras & devices and streams & devices:
+                return True
+        return False
+
+    def _activate(self, deadline):
+        self._check(deadline)
+        if not self._active:
+            self._needs_cleanup = True
+            self._robot.active()
+            self._active = True
+        self._check(deadline)
+
     def _start(self, deadline=None):
+        activating = False
         try:
             self._check(deadline)
             if self._faulted:
@@ -642,9 +705,19 @@ class RobotExecutor:
                 context["workspace"] = {"root": str(self._workspace.path), "shell_enabled": self._enable_shell,
                                         "shell_sandboxed": False}
             self._check(deadline)
-            return _bounded(context)
+            result = _bounded(context)
+            if self._start_streams and not self._active and self._stream_requested():
+                activating = True
+                self._activate(deadline)
+            return result
         except Exception as exc:
-            return self._failure(exc)
+            if activating:
+                self._faulted = True
+                try:
+                    self._cleanup()
+                except Exception:
+                    pass  # close() retries cleanup; never retry activation.
+            return self._failure(exc, executed=activating)
 
     async def start(self, *, deadline=None) -> dict:
         if self._closing:
@@ -685,6 +758,8 @@ class RobotExecutor:
     def _abort(self):
         self._owner()
         self._stop.set()
+        if self._shared_owner is not None:
+            return self._shared_owner._abort()
         if self._robot is None:
             self._faulted = True
             return {"state": "Aborted", "aborted": True, "reason": "operator",
@@ -861,18 +936,13 @@ class RobotExecutor:
                         arguments["script"], lambda: self._check(deadline), bindings)
                 self._check(deadline)
                 executed = True  # active() may already have written before raising.
-                if not self._active:
-                    self._needs_cleanup = True
-                    # There is no hard deadline inside native activation. Do not
-                    # abandon this Future or allow another action to overtake it.
-                    self._robot.active()
-                    self._active = True
-                self._check(deadline)
+                self._activate(deadline)
                 if name == "run_action_script":
                     self._scripts.check()
                     outputs, images, omitted = _lift_images(self._robot.run(
                         script, base_dir=str(base), vars=bindings,
-                        timeout=self._remaining(deadline)))
+                        timeout=self._remaining(deadline),
+                        **({"cancel": self._stop} if self._shared_owner is not None else {})))
                     data = {"outputs": outputs}
                     if omitted:
                         data["images_omitted"] = omitted
@@ -902,6 +972,8 @@ class RobotExecutor:
                 self._interrupted = self._stop.is_set()
                 self._faulted = True
                 self.cancel()
+                if self._shared_owner is not None:
+                    self._shared_owner.cancel()
                 timed_out = deadline is not None and time.monotonic() >= deadline
                 try:
                     if self._robot is not None and (self._interrupted or timed_out):
@@ -963,6 +1035,10 @@ class RobotExecutor:
             raise RuntimeError("Owner cleanup failed; operator inspection is required (" + type(exc).__name__ + ").") from None
 
     async def close(self):
+        if self._shared_owner is not None:
+            # Conversation resources are separate; only the GUI owns the worker and devices.
+            self._closing = True
+            return
         if self._close_task is None:
             self._closing = True
             owner_cleanup = self._pool.submit(self._close_owner)

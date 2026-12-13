@@ -295,6 +295,74 @@ def test_one_capture_two_udp_destinations_no_base64(hal, monkeypatch):
     assert not robot.hal._frames and not robot.hal._handles
 
 
+def test_agent_stream_starts_without_photo_and_reuses_session(hal, tmp_path):
+    import asyncio
+    from pymybot.agent_executor import RobotExecutor
+
+    handle, port = open_endpoint(hal)
+    reader = JpegReceiver(hal, handle, "127.0.0.1")
+    sql = (DEMO / "stream.sql").read_text(encoding="utf-8").replace("9000", str(port))
+    path = tmp_path / "stream.sql"
+    path.write_text(sql, encoding="utf-8")
+    (tmp_path / "_stream.mt").write_bytes((DEMO / "_stream.mt").read_bytes())
+
+    async def run():
+        modules = [DEMO / "modules", ROOT / "demos/sim_spider/modules"]
+        preview = RobotExecutor(path, scripts_dir=tmp_path, module_paths=modules)
+        try:
+            await preview.start()
+            assert not preview.status()["active"]
+        finally:
+            await preview.close()
+        executor = RobotExecutor(path, scripts_dir=tmp_path, module_paths=modules, start_streams=True)
+        try:
+            context = await executor.start()
+            assert "hardware" in context and executor.status()["active"]
+            first = await asyncio.to_thread(reader.receive, 3000)
+            assert first is not None
+            await executor.start()
+            second = await asyncio.to_thread(reader.receive, 3000)
+            assert second is not None and first.session == second.session
+            assert second.sequence > first.sequence and not executor.records
+        finally:
+            await executor.close()
+        assert not executor._robot.hal._handles
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["ordinary", "unrelated", "denied"])
+def test_agent_stream_start_is_scoped_and_respects_permissions(tmp_path, case):
+    import asyncio
+    from pymybot.agent_executor import RobotExecutor
+
+    sql = (DEMO / "stream.sql").read_text(encoding="utf-8")
+    if case == "ordinary":
+        sql = sql.replace("480, 1)", "480, 0)")
+    elif case == "unrelated":
+        sql = sql.replace("'Stream', 100", "'spider_cam', 100")
+    else:
+        sql = sql.replace("sim://spider", "0")
+    path = tmp_path / "stream.sql"
+    path.write_text(sql, encoding="utf-8")
+    (tmp_path / "_stream.mt").write_bytes((DEMO / "_stream.mt").read_bytes())
+
+    async def run():
+        executor = RobotExecutor(path, scripts_dir=tmp_path, start_streams=True,
+                                 module_paths=[DEMO / "modules", ROOT / "demos/sim_spider/modules"])
+        try:
+            result = await executor.start()
+            assert not executor.status()["active"] and not executor._robot.hal._handles
+            if case == "denied":
+                assert result["ok"] is False and executor.faulted
+            else:
+                assert "hardware" in result and not executor.faulted
+        finally:
+            await executor.close()
+
+    asyncio.run(run())
+
+
 def test_daemon_stream_follows_active_multi_model_world(hal, monkeypatch):
     from pymybot import sim
     from pymybot.world_spec import load_world_spec

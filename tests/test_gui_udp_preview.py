@@ -219,6 +219,58 @@ def test_structure_daemon_feeds_gui_without_standalone_sender(qt):
     _assert_released(port)
 
 
+def test_gui_load_streams_before_chat_and_survives_reset(qt, tmp_path):
+    from pathlib import Path
+    import sys
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    root = Path(__file__).resolve().parents[1]
+    demo = root / "demos/udp"
+    port = _free_port()
+    path = tmp_path / "stream.sql"
+    path.write_text((demo / "stream.sql").read_text(encoding="utf-8").replace("9000", str(port)),
+                    encoding="utf-8")
+    (tmp_path / "_stream.mt").write_bytes((demo / "_stream.mt").read_bytes())
+    cfg = GuiConfig(workspace=str(root), robot=str(path), scripts_dir=str(tmp_path), python=sys.executable,
+                    module_paths=[str(demo / "modules"), str(root / "demos/sim_spider/modules")])
+    window = App(cfg, tmp_path / "config.toml")
+    preview = window.udp_preview
+    preview.settings = ReceiveSettings(bind_port=port)
+    loop = QEventLoop()
+    timer = QTimer(loop)
+    timer.setInterval(30)
+    timeout = QTimer(loop)
+    timeout.setSingleShot(True)
+    timeout.timeout.connect(loop.quit)
+    frames = []
+
+    def observe():
+        if preview.state != "live":
+            return
+        if not frames:
+            frames.append(preview._shown)
+            window.new_conversation()
+        elif "机器人保持运行" in window.chat.toPlainText() and preview._shown is not frames[0]:
+            frames.append(preview._shown)
+            loop.quit()
+
+    try:
+        window.show()
+        timer.timeout.connect(observe)
+        timer.start()
+        timeout.start(20000)
+        loop.exec()
+        timer.stop()
+        assert len(frames) == 2, (window.hardware_note.text(), window.serve_state, window.chat.toPlainText())
+        assert frames[0].peer == frames[1].peer and window._robot_active
+        assert "已激活" in window.hardware_note.text()
+    finally:
+        window.shutdown()
+        window.close()
+        window.wait_for_shutdown()
+    _assert_released(port)
+
+
 def test_video_surface_keeps_aspect_ratio(qt):
     from PySide6.QtGui import QImage
     from pymybot.gui.udp_preview import _VideoSurface

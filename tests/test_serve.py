@@ -149,6 +149,70 @@ def test_protocol_errors(workspace, client_factory):
     assert client.close() == 0
 
 
+def test_gui_robot_owned_across_agent_turns_and_structure_switch(tmp_path, monkeypatch):
+    pytest.importorskip("pydantic_ai")
+    from pymybot import agent
+
+    class ClientStub:
+        async def close(self):
+            pass
+
+    class Conversation:
+        def __init__(self, executor, *args, **kwargs):
+            self.executor, self.events = executor, []
+
+        async def ask(self, task):
+            context = await self.executor.start()
+            assert "hardware" in context, context
+            assert self.executor._robot is owner._robot
+            assert self.executor.owner_thread_id == owner.owner_thread_id
+            result = await self.executor.call("read_variables", {"names": ["heartbeat"]})
+            assert result["ok"], result
+            return {"answer": task}
+
+        async def close(self):
+            await self.executor.close()
+
+    monkeypatch.setattr(agent, "create_model", lambda cfg: (object(), ClientStub()))
+    monkeypatch.setattr(agent, "AgentSession", Conversation)
+    owner = None
+
+    async def run():
+        nonlocal owner
+        server = serve.Server(io.StringIO(), threading.Event(), enable_session_log=False)
+        demo = ROOT / "demos/daemon_reflex"
+        params = dict(robot=str(demo / "robot.sql"), modulePaths=[str(demo / "modules")],
+                      scriptsDir=str(demo), readVars=["heartbeat"], task="hello", model="test")
+        cancel = threading.Event()
+        server.requests[1] = {"hooks": [], "cancel": cancel}
+        try:
+            active = await server.m_gui_load(1, serve.Params(dict(params, generation=1)), cancel)
+            assert active["state"] == "Active"
+            owner = server.gui_executor
+            rig = server.active_rig
+            daemon = owner._robot.registry["heartbeat"]
+            for _ in range(2):
+                await server.m_agent_ask(1, serve.Params(params), cancel)
+                server.agent["session"].executor.cancel()
+                assert not owner.stop_event.is_set()
+                await server.m_agent_reset(1, serve.Params({}), cancel)
+                assert server.active_rig is rig and server.gui_executor is owner
+                assert not daemon._done.is_set() and server.status()["state"] == "Active"
+            with pytest.raises(serve.RpcError):
+                await server.m_agent_ask(1, serve.Params(dict(params, allowHardware=True)), cancel)
+            await server.m_gui_load(1, serve.Params(dict(params, generation=2)), cancel)
+            assert daemon._done.is_set() and server.gui_executor is not owner
+            with pytest.raises(serve.RpcError):
+                await server.m_gui_load(1, serve.Params(dict(params, generation=1)), cancel)
+            stopped = await server.m_abort(1, serve.Params({}), cancel)
+            assert stopped["aborted"] and server.gui_executor is None
+        finally:
+            server.requests.clear()
+            await server.shutdown()
+
+    asyncio.run(run())
+
+
 def test_session_public_reflex_and_target_daemon(tmp_path, client_factory):
     demo = ROOT / "demos" / "daemon_reflex"
     client = client_factory(tmp_path)

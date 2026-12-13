@@ -51,8 +51,11 @@ About dialog mark.
   chassis, link and finger transforms instead of joint-driven geometry; its
   first-person captures additionally need an offscreen OpenGL context, while
   the default light backend has no such requirement.
-- **Hardware tree** — variables, driver type and configured metadata, read from
-  the selected structure without activating devices.
+- **Hardware tree** — variables, driver type, configured metadata and activation status.
+  Selecting a trusted SQL structure or restoring the configured selection activates
+  it in the GUI backend, without a model or chat. F5 reloads it. Switching structures
+  closes the previous robot first. Physical hardware still requires explicit approval.
+  Discovery alone does not select a file. Only load trusted drivers: activation runs code.
 - **Permissions and budgets** — allow hardware, auto-approve actions, read
   variables, camera variables, timeout/model-request/tool-call/history budgets.
   设置 → 模型与预算 caps the model context window (64000 tokens by default)
@@ -81,7 +84,10 @@ python -m pymybot.udp_camera send --device sim://camera
 
 Alternatively, activate the `demos/udp/stream.sql` example with module roots
 `demos/udp/modules` and `demos/sim_spider/modules`. Its ordinary `video_task`
-Daemon invokes the imported `Stream` Reflex. For the current robot's view,
+Daemon invokes the imported `Stream` Reflex. On GUI load the backend activates the
+whole structure and starts its Daemons. A matching loopback VideoStream starts
+local reception automatically; LAN reception remains manual. No Agent, model,
+photo command or separate sender is needed. For the current robot's view,
 install those declarations in its own structure and use its camera variable;
 a separate sender process would create a separate simulation. The GUI's
 receive button does not start or stop a robot. See [the example](Introduce.md#udp-回环与摄像头图传).
@@ -173,7 +179,7 @@ selected role. The role name is a saved preference, never a permission grant.
 
 Each successful turn updates the role's resumable model history. Switching roles
 preserves both roles' histories. **新对话** clears the selected role's saved
-history and releases hardware; **清空对话** only clears the visible window. See
+history but leaves the GUI robot and Daemons running; **清空对话** only clears the visible window. See
 [roles.md](roles.md) for the format and CLI/JSON-RPC equivalents.
 
 ## Runtime prompt management

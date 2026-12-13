@@ -6,6 +6,17 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.1] – 2026-12-13
+
+### Fixed
+
+- The GUI backend activates the selected structure without waiting for an Agent
+  turn or a photo. Conversations reuse the running robot, so resetting a chat
+  does not interrupt video; switching structures or quitting releases devices.
+- `Camera.open_on_build=1` opens the camera before the capture daemon runs.
+  Physical devices still require hardware permission; ordinary photos retain
+  lazy device opening. Matching loopback video starts reception automatically.
+
 ## [0.11.0] – 2026-12-13
 
 ### Added

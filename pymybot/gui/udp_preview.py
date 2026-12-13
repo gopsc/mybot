@@ -241,6 +241,7 @@ class UdpPreview(QWidget):
         self._stopping = False
         self._closed = False
         self._shown = None
+        self._auto_receiver = False
         self._settings_dialog = None
 
         layout = QVBoxLayout(self)
@@ -312,7 +313,35 @@ class UdpPreview(QWidget):
         self.surface.set_image()
         self._set_metrics()
 
+    def receive_local_stream(self, items):
+        """Auto-listen only for an explicitly configured matching loopback sender."""
+        if self._worker is not None or self._closed or self.settings.allow_lan or self._settings_dialog:
+            return
+        if not any(item.get("type") == "Daemon" for item in items):
+            return
+        for item in items:
+            if item.get("type") != "VideoStream":
+                continue
+            metadata = item.get("metadata") or {}
+            if (metadata.get("peer_host", "127.0.0.1") == self.settings.bind_host
+                    and str(metadata.get("peer_port", 9000)) == str(self.settings.bind_port)):
+                self._toggle()
+                self._auto_receiver = self._worker is not None
+                return
+
+    def release_local_stream(self):
+        if self._auto_receiver and self._worker is not None:
+            self._timer.stop()
+            self._worker.stop()
+            self._worker.join(0.5)
+            self._stopping = True
+            self._poll()
+            if self._worker is not None:
+                self._timer.start()
+        self._auto_receiver = False
+
     def _toggle(self):
+        self._auto_receiver = False
         if self._closed:
             return
         if self._worker is not None:

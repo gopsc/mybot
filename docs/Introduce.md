@@ -346,7 +346,7 @@ python -m pymybot run --source filesystem --module-path demos/udp/modules --robo
 python -m pymybot sample --source filesystem --robot demos/udp/stream.sql --module-path demos/udp/modules --module-path demos/sim_spider/modules --name video_task --count 100 --timeout 60
 ```
 
-要让图传跟随正在控制的机器人，把 `demos/udp/stream.sql` 的 `INCLUDE`、`VideoStream` 和 `Daemon` 声明合入它自己的结构，把 `_stream.mt` 放在结构旁边，改用已有的摄像头变量名，**不要再起一个 sample 进程**。如有同名表，沿用已有表头并按列插入。模块根需包含支持 `frame=1` 的 `Camera.py` 和 `VideoStream.py`。激活该结构才会发包，仅打开 GUI 图传接收页或预览 World 不会激活设备。
+要让图传跟随正在控制的机器人，把 `demos/udp/stream.sql` 的 `INCLUDE`、`VideoStream` 和 `Daemon` 声明合入它自己的结构，把 `_stream.mt` 放在结构旁边，改用已有的摄像头变量名，**不要再起一个 sample 进程**。如有同名表，合并表头并按列插入。模块根需包含支持 `frame=1` 和 `open_on_build` 的 `Camera.py`，以及 `VideoStream.py`。为图传使用的 `Camera` 行设置 `open_on_build=1`：激活时先打开仿真或实体相机，再启动图传 Daemon；打开失败会中止激活。实体相机仍需显式允许硬件访问；普通拍照脚本不设置该列时仍按需打开设备。仅打开 GUI 图传接收页或预览 World 不会激活设备。
 
 `Stream` 每轮只采集一次：`spider_cam.frame` 传入 `1`，捕获 `$shot=frame_ref`，再将 `$(shot)` 传给 `preview.frame_ref`。可以将同一个引用传给多路发送驱动，各用不同端口。引用仅在当前机器人内有效，在此相机下次共享采集或关闭后失效；普通抓图仍返回原有 Base64。`VideoStream` 由自己的 UDP 句柄发送，读状态不采集、不发包；`last.status=sent` 只表示本机发送成功，不表示对方收到了。默认仅回环，局域网须显式配置本机 `bind_host`、接收端 `peer_host` / `peer_port` 并授权。
 
