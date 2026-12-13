@@ -187,7 +187,7 @@ def test_simulator_side_columns_collapse_independently(monkeypatch, tmp_path):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setenv("MYBOT_HOME", str(tmp_path))
     qapp = _app()
-    monkeypatch.setattr(App, "_refresh_hardware", lambda self: None)
+    monkeypatch.setattr(App, "_refresh_hardware", lambda self, *args, **kwargs: None)
     app = App(GuiConfig(workspace=str(tmp_path)), tmp_path / "config.toml")
     app._start_timer.stop()
     try:
