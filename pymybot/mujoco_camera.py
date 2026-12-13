@@ -83,7 +83,24 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     option = mj.MjvOption()
     option.geomgroup[3] = 0  # passive colliders are replaced by their visible parts
     option.sitegroup[:] = 0
-    with _GL, mj.Renderer(model, height=height, width=width, max_geom=count) as renderer:
+    renderer_type = getattr(mj, "Renderer", None)
+    if renderer_type is None:
+        # MuJoCo suppresses ImportError while exporting Renderer. Retain the
+        # underlying dependency error instead of reporting a missing attribute.
+        from importlib import import_module
+
+        for name in ("mujoco.rendering.classic.renderer", "mujoco.renderer"):
+            try:
+                renderer_type = import_module(name).Renderer
+                break
+            except ModuleNotFoundError as exc:
+                if not (name == exc.name or name.startswith(f"{exc.name}.")):
+                    raise RuntimeError(f"MuJoCo renderer dependency unavailable: {exc}") from exc
+            except ImportError as exc:
+                raise RuntimeError(f"MuJoCo renderer could not load: {exc}") from exc
+        if renderer_type is None:
+            raise RuntimeError("MuJoCo offscreen renderer is not installed")
+    with _GL, renderer_type(model, height=height, width=width, max_geom=count) as renderer:
         renderer.update_scene(data, scene_option=option)
         scene = renderer.scene
         _visuals(mj, scene, data, world, palette)

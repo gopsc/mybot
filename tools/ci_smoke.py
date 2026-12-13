@@ -69,6 +69,51 @@ def run(command, *, cwd, env, timeout=600):
     subprocess.run(command, cwd=cwd, env=env, check=True, timeout=timeout)
 
 
+def frozen_camera_smoke(cli, *, cwd):
+    """Exercise the frozen HAL with the external Camera driver and no hardware."""
+    import base64
+
+    driver = Path(__file__).resolve().parents[1] / "demos/sim_spider/modules/Camera.py"
+    modules = cwd / "modules"
+    modules.mkdir()
+    shutil.copy2(driver, modules / driver.name)
+    structure = cwd / "camera.sql"
+    structure.write_text(
+        "CREATE TABLE Camera (name String, path String, width Number, height Number, open_on_build Number);\n"
+        "INSERT INTO Camera (name, path, width, height, open_on_build) VALUES ('cam', 'sim://camera', 160, 120, 1);\n", encoding="utf-8")
+    action = cwd / "photo.mt"
+    action.write_text("@Action\ncam.capture;\n1;\n@\n", encoding="utf-8")
+    env = smoke_env()
+    env["MYBOT_HOME"] = str(cwd / "home")
+    common = [*cli, "run", "--source", "filesystem", "--robot", str(structure),
+              "--module-path", str(modules), "--input", str(action)]
+
+    def capture():
+        result = subprocess.run(common, cwd=cwd, env=env, capture_output=True,
+                                text=True, encoding="utf-8", timeout=60)
+        require(result.returncode == 0, f"Frozen camera failed: {result.stdout}\n{result.stderr}")
+        return json.loads(result.stdout)["outputs"][0]
+
+    photo = capture()
+    require(photo["format"] == "png" and base64.b64decode(photo["b64"]).startswith(b"\x89PNG\r\n\x1a\n"),
+            "Frozen camera did not return a PNG photo")
+    action.write_text("@Action\ncam.frame;\n1;\n@\n", encoding="utf-8")
+    frame = capture()
+    require(frame.get("format") == "png" and frame.get("frame_ref") and "b64" not in frame,
+            "Frozen camera did not publish a shared frame")
+    print("Frozen simulated camera: PNG capture and shared frame passed", flush=True)
+    if sys.platform == "win32":
+        config = cwd / "world.toml"
+        # No remote resources are required.
+        config.write_text('spec_version = 1\nname = "frozen-camera"\njoints = []\n[physics]\nbackend = "mujoco"\n',
+                          encoding="utf-8")
+        common.extend(("--world", str(config)))
+        action.write_text("@Action\ncam.capture;\n1;\n@\n", encoding="utf-8")
+        photo = capture()
+        require(photo.get("format") == "png" and photo.get("b64"), "Frozen MuJoCo camera did not render")
+        print("Frozen MuJoCo offscreen camera: PNG capture passed", flush=True)
+
+
 def prompt_smoke(cli, *, cwd, bundle=None):
     """Check bundled defaults and their first-use copy, never the real user home."""
     with tempfile.TemporaryDirectory(prefix="pymybot-prompts-") as temporary:
@@ -234,7 +279,9 @@ def main():
             parser.error("frozen requires --executable pointing to a built pymybot executable")
         with tempfile.TemporaryDirectory(prefix="pymybot-frozen-") as temporary:
             executable = args.executable.resolve()
-            prompt_smoke([str(executable)], cwd=Path(temporary), bundle=executable.parent)
+            cwd = Path(temporary)
+            frozen_camera_smoke([str(executable)], cwd=cwd)
+            prompt_smoke([str(executable)], cwd=cwd, bundle=executable.parent)
     elif args.mode == "installed":
         if args.manifest is None:
             parser.error("installed requires --manifest")
