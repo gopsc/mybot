@@ -52,7 +52,10 @@ class Driver:
             failure = self._open(options)
             if failure is not None:
                 return failure
-        result = self.context.call("camera_capture", self.handle, options)
+        # Only an explicit MT frame=1 call opts into sharing. read() and
+        # ordinary captures retain the historical b64/base64 image receipt.
+        operation = "camera_frame" if data.get("mode") == "call" and data.get("frame") == 1 else "camera_capture"
+        result = self.context.call(operation, self.handle, options)
         if isinstance(result, dict) and result.get("result") in ("OK", "ERR"):
             return result
         message = self.context.call("last_error")

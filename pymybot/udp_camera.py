@@ -166,18 +166,27 @@ class JpegPublisher:
         """Send a frame once. False means a local timeout, not remote delivery status."""
         sequence = self.sequence
         self.sequence += 1
-        deadline = time.monotonic() + 0.1
-        for packet in fragment_jpeg(jpeg, self.session, sequence):
-            remaining = math.ceil((deadline - time.monotonic()) * 1000)
-            if remaining <= 0:
-                return False
-            receipt = self.hal.call("udp_sendto", self.handle, self.host, self.port,
-                                    packet, remaining, udp_loopback_only=self.loopback_only)
-            if receipt["result"] != "OK":
-                raise OSError(receipt["message"])
-            if receipt["status"] != "sent":
-                return False
-        return True
+
+        def send_packet(packet, remaining):
+            return self.hal.call("udp_sendto", self.handle, self.host, self.port,
+                                 packet, remaining, udp_loopback_only=self.loopback_only)
+
+        return send_jpeg(jpeg, self.session, sequence, send_packet)
+
+
+def send_jpeg(jpeg, session, sequence, send_packet):
+    """Use the caller's datagram transport and its existing permission/owner context."""
+    deadline = time.monotonic() + 0.1
+    for packet in fragment_jpeg(jpeg, session, sequence):
+        remaining = math.ceil((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            return False
+        receipt = send_packet(packet, remaining)
+        if receipt["result"] != "OK":
+            raise OSError(receipt["message"])
+        if receipt["status"] != "sent":
+            return False
+    return True
 
 
 class JpegReceiver:
@@ -221,12 +230,16 @@ def camera_jpeg(capture: dict, *, quality=75) -> bytes:
     """Adapt a HAL camera receipt. Existing JPEG frames pass through as bytes."""
     if capture.get("result") != "OK":
         raise OSError(capture.get("message", "Camera capture failed"))
-    data = base64.b64decode(capture["b64"], validate=True)
-    if capture.get("format") == "jpeg":
+    return encoded_jpeg(base64.b64decode(capture["b64"], validate=True), capture.get("format"), quality=quality)
+
+
+def encoded_jpeg(data: bytes, fmt: str, *, quality=75) -> bytes:
+    """Convert an encoded image without passing its bytes through script values."""
+    if fmt == "jpeg":
         if not _looks_like_jpeg(data):
             raise ValueError("Camera JPEG exceeds the UDP frame budget or is incomplete")
         return data
-    if capture.get("format") != "png":
+    if fmt != "png":
         raise ValueError("Expected PNG or JPEG from the camera HAL")
     quality = HALManager._integer(quality, 1, 100)
     with Image.open(io.BytesIO(data), formats=["PNG"]) as image:

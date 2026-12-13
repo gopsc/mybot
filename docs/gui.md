@@ -75,6 +75,13 @@ for a local simulation smoke test:
 python -m pymybot.udp_camera send --device sim://camera
 ```
 
+Alternatively, activate the `demos/udp/stream.sql` example with module roots
+`demos/udp/modules` and `demos/sim_spider/modules`. Its ordinary `video_task`
+Daemon invokes the imported `Stream` Reflex. For the current robot's view,
+install those declarations in its own structure and use its camera variable;
+a separate sender process would create a separate simulation. The GUI's
+receive button does not start or stop a robot. See [the example](Introduce.md#udp-回环与摄像头图传).
+
 The picture is scaled to fit without cropping. The view shows the sender,
 resolution, frames received in the last second, and time since the latest
 complete frame. After two seconds without a new frame, the last frame is marked

@@ -35,6 +35,13 @@ class DriverContext:
     def check(self):
         self._runtime._check()
 
+    def frame(self, reference):
+        """Resolve a short-lived camera reference inside this robot, never into MT."""
+        if self._runtime._closed:
+            raise DriverError("Python driver context is closed")
+        self.check()
+        return self._runtime.hal.resolve_frame(reference)
+
 
 def _primitive(value, depth=0):
     if depth > 9:

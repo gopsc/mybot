@@ -8,7 +8,7 @@ from threading import Event
 import pytest
 from PIL import Image
 
-from pymybot.errors import BudgetExceeded
+from pymybot.errors import BudgetExceeded, DriverError
 from pymybot.hal import HALManager
 from pymybot.robot import Robot
 from pymybot.runtime import DriverRuntime
@@ -222,6 +222,112 @@ def test_simulated_jpeg_loopback_ignores_unconfigured_sender(hal):
         assert jpeg_writer.send(jpeg)
         frame = incoming.result()
     assert (frame.width, frame.height, frame.jpeg) == (160, 120, jpeg)
+
+
+def _stream_robot(port, *, rig=None, daemon=True, second=None):
+    sql = (DEMO / "stream.sql").read_text(encoding="utf-8").replace("9000", str(port))
+    if not daemon:
+        sql = sql.split("CREATE TABLE Daemon")[0]
+    if second is not None:
+        sql += ("INSERT INTO VideoStream(name,peer_host,peer_port,quality) "
+                f"VALUES('second','127.0.0.1',{second},75);")
+    return Robot(sql, base_dir=DEMO, sim=rig,
+                 module_paths=[DEMO / "modules", ROOT / "demos" / "sim_spider" / "modules"])
+
+
+def test_shared_frame_scope_expiry_and_capture_permissions(hal):
+    first = DriverRuntime([], hal, Event())
+    other = DriverRuntime([], hal, Event())
+    camera = first._hal_values("camera_open", "sim://camera", 160, 120)
+    physical = first._hal_values("camera_open", 0)
+    with pytest.raises(DriverError, match="allow-hardware"):
+        first._hal_values("camera_frame", physical)
+    assert other._hal_values("camera_frame", camera)["result"] == "ERR"
+    shot = first._hal_values("camera_frame", camera)
+    assert "b64" not in shot and "base64" not in shot
+    frame = hal.resolve_frame(shot["frame_ref"])
+    assert frame.size == (160, 120) and frame.format == "png"
+    other_hal = HALManager()
+    try:
+        with pytest.raises(LookupError):
+            other_hal.resolve_frame(shot["frame_ref"])
+    finally:
+        other_hal.close()
+    legacy = first._hal_values("camera_capture", camera)
+    assert legacy["b64"] == legacy["base64"] and "frame_ref" not in legacy
+    assert hal.resolve_frame(shot["frame_ref"]) is frame
+    new = first._hal_values("camera_frame", camera)
+    with pytest.raises(LookupError):
+        hal.resolve_frame(shot["frame_ref"])
+    assert len(hal._frames) == 1
+    hal.release_owner(first._owner)
+    with pytest.raises(LookupError):
+        hal.resolve_frame(new["frame_ref"])
+
+
+def test_one_capture_two_udp_destinations_no_base64(hal, monkeypatch):
+    a, port_a = open_endpoint(hal)
+    b, port_b = open_endpoint(hal)
+    readers = [JpegReceiver(hal, handle, "127.0.0.1") for handle in (a, b)]
+    robot = _stream_robot(port_a, daemon=False, second=port_b)
+    captures = []
+    original = robot.hal._capture_encoded
+
+    def capture(*args):
+        captures.append(original(*args))
+        return captures[-1]
+
+    monkeypatch.setattr(robot.hal, "_capture_encoded", capture)
+    monkeypatch.setattr(robot.hal, "_image_result", lambda *a, **kw: pytest.fail("unexpected base64"))
+    with robot:
+        assert robot.registry["preview"].read()["status"] == "idle"
+        assert not captures
+        receipts = robot.run("@Action\nspider_cam.frame spider_cam.capture;\n1 $shot=frame_ref;\n@\n"
+                             "@Action\npreview.frame_ref second.frame_ref;\n$(shot) $(shot);\n@",
+                             backend="interpreter")
+        assert len(captures) == 1 and len(receipts) == 3
+        assert all(r["status"] == "sent" for r in receipts[1:])
+        frames = [reader.receive(2000) for reader in readers]
+        assert frames[0].jpeg == frames[1].jpeg
+        assert frames[0].session != frames[1].session
+        assert robot.registry["preview"].play({"frame_ref": receipts[0]["frame_ref"]})["status"] == "duplicate"
+        assert readers[0].receive(20) is None
+    assert not robot.hal._frames and not robot.hal._handles
+
+
+def test_daemon_stream_follows_active_multi_model_world(hal, monkeypatch):
+    from pymybot import sim
+    from pymybot.world_spec import load_world_spec
+
+    spec = load_world_spec(ROOT / "demos" / "multi_model_world.toml")
+    structure = (ROOT / "demos" / "sim_spider" / "spider_sim.sql").read_text(encoding="utf-8")
+    rig = sim.build_rig_from_spec(spec, structure=structure)
+    seen = []
+    original = sim.render_camera
+
+    def render(world, *args, **kwargs):
+        seen.append(world)
+        return original(world, *args, **kwargs)
+
+    monkeypatch.setattr(sim, "render_camera", render)
+    handle, port = open_endpoint(hal)
+    reader = JpegReceiver(hal, handle, "127.0.0.1")
+    with _stream_robot(port, rig=rig) as robot:
+        first = reader.receive(3000)
+        assert first is not None and (first.width, first.height) == (640, 480)
+        worker = robot.registry["video_task"]
+        assert worker.wait_for_sample(timeout=2)["last"]["status"] == "sent"
+        with rig.world._lock:
+            rig.world.yaw += 0.75
+        for _ in range(6):
+            next_frame = reader.receive(2000)
+            if next_frame is not None and next_frame.jpeg != first.jpeg:
+                break
+        else:
+            pytest.fail("UDP camera did not follow a change to the active world")
+        assert next_frame.session == first.session and next_frame.sequence > first.sequence
+        assert len(seen) >= 2 and all(world is rig.world for world in seen)
+    assert worker._done.is_set() and not robot.hal._handles and not robot.hal._frames
 
 
 def test_cli_sim_world_to_jpeg(tmp_path):

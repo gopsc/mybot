@@ -177,6 +177,47 @@ def test_main_window_plays_simulated_stream_recovers_and_releases(qt, monkeypatc
         window.wait_for_shutdown()
 
 
+def test_structure_daemon_feeds_gui_without_standalone_sender(qt):
+    from pathlib import Path
+    from pymybot.robot import Robot
+
+    demos = Path(__file__).resolve().parents[1] / "demos"
+    demo = demos / "udp"
+    port = _free_port()
+    sql = (demo / "stream.sql").read_text(encoding="utf-8").replace("9000", str(port))
+    preview = UdpPreview()
+    try:
+        preview.settings = ReceiveSettings(bind_port=port)
+        preview.start_button.click()
+        _wait_for(lambda: preview.state == "waiting")
+        from PySide6.QtCore import QEventLoop, QTimer
+        # Exercise the real Qt event loop. Repeated qWait calls can hold the GIL
+        # across the sender's 100 ms datagram deadline on Windows.
+        loop = QEventLoop()
+        received = []
+
+        def observe():
+            if preview.state == "live" and (not received or preview._shown is not received[-1]):
+                received.append(preview._shown)
+                if len(received) == 2:
+                    loop.quit()
+
+        preview._timer.timeout.connect(observe)
+        timeout = QTimer(loop)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(loop.quit)
+        with Robot(sql, base_dir=demo, module_paths=[demo / "modules", demos / "sim_spider" / "modules"]) as robot:
+            timeout.start(5000)
+            loop.exec()
+            sent = robot.registry["video_task"].read()
+            assert len(received) == 2, (sent, preview.state, preview.status_label.text())
+            assert all((item.image.width(), item.image.height()) == (640, 480) for item in received)
+    finally:
+        preview.shutdown()
+        preview.close()
+    _assert_released(port)
+
+
 def test_video_surface_keeps_aspect_ratio(qt):
     from PySide6.QtGui import QImage
     from pymybot.gui.udp_preview import _VideoSurface

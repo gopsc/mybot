@@ -17,6 +17,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import select
 import socket
 import stat
@@ -25,7 +26,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Callable
+from typing import Callable, NamedTuple
 import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, urlsplit, urlunsplit
@@ -40,12 +41,22 @@ _AV_LOG_LOCK = threading.Lock()
 _DSHOW_VIDEO_GUID = "65e8773d-8f56-11d0-a3b9-00a0c9223196"
 
 
+class CameraFrame(NamedTuple):
+    """Immutable encoded frame. Only the opaque reference enters MT receipts."""
+    data: bytes
+    format: str
+    size: tuple[int, int]
+    source: str
+    note: str = ""
+
+
 class _Resource:
     def __init__(self, kind, key, backend, connection, **state):
         self.kind, self.key, self.backend, self.device = kind, key, backend, connection
         self.state = state
         self.lock = threading.RLock()
         self.refs = 0
+        self.frame_ref = None
         self.closed = False
 
 
@@ -153,7 +164,7 @@ class HALManager:
         "udp_open", "udp_endpoint", "udp_sendto", "udp_recvfrom",
         "http_open", "http_request",
         "shell_open", "shell_run",
-        "camera_open", "camera_capture", "close_handle", "sleep_ms", "last_error",
+        "camera_open", "camera_capture", "camera_frame", "close_handle", "sleep_ms", "last_error",
     }
 
     def __init__(self, camera_src_root: Path | None = None, *,
@@ -175,6 +186,7 @@ class HALManager:
         self._errors = threading.local()
         self._calls = threading.local()
         self._owners: dict[int, object] = {}
+        self._frames: dict[str, CameraFrame] = {}
         self._sim_rig = sim
         self._sim_init_lock = threading.Lock()
         self._sim_factory = sim_factory
@@ -237,7 +249,7 @@ class HALManager:
                 self._errors.message = message
                 if operation == "tcp_write":
                     return {"result": "ERR", "message": message, "sent": 0}
-                if operation in {"camera_capture", "http_request", "shell_run", "tcp_read",
+                if operation in {"camera_capture", "camera_frame", "http_request", "shell_run", "tcp_read",
                                  "udp_endpoint", "udp_sendto", "udp_recvfrom"}:
                     return {"result": "ERR", "message": message}
                 if operation in {"i2c_transfer", "spi_transfer", "uart_read"}:
@@ -1225,7 +1237,7 @@ class HALManager:
                 or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)):
             raise ValueError("camera source changed during capture")
         fmt, size = self._validate_image(data)
-        return self._image_result(data, fmt, size, "file", note=f"Simulated image: {path}")
+        return CameraFrame(data, fmt, size, "file", f"Simulated image: {path}")
 
     @staticmethod
     def _image_result(data, fmt, size, source, **extra):
@@ -1304,6 +1316,41 @@ class HALManager:
         return frames[-1]
 
     def _camera_capture(self, handle, options=None):
+        frame = self._capture_encoded(handle, options)
+        extra = {"note": frame.note} if frame.note else {}
+        return self._image_result(frame.data, frame.format, frame.size, frame.source, **extra)
+
+    def _camera_frame(self, handle, options=None):
+        """Publish only the newest shared frame per camera, without base64."""
+        resource = self._get(handle, "camera")
+        owner = self._current_owner()
+        with self._lock:
+            if owner is not None and self._owners.get(int(handle)) is not owner:
+                raise PermissionError("Camera frame must be published by its owning driver")
+        frame = self._capture_encoded(handle, options)
+        if len(frame.data) > self.MAX_IMAGE_BYTES:
+            raise ValueError("image exceeds byte ceiling")
+        self._tick_cancel()
+        reference = secrets.token_hex(16)
+        with self._lock:
+            self._live(resource)
+            self._frames.pop(resource.frame_ref, None)
+            resource.frame_ref = reference
+            self._frames[reference] = frame
+        return dict(result="OK", frame_ref=reference, format=frame.format, source=frame.source,
+                    width=frame.size[0], height=frame.size[1], bytes=len(frame.data))
+
+    def resolve_frame(self, reference: str) -> CameraFrame:
+        """Return immutable bytes to a trusted Python consumer in this HAL only."""
+        if not isinstance(reference, str) or len(reference) != 32:
+            raise ValueError("Expected a camera frame reference")
+        with self._lock:
+            frame = self._frames.get(reference)
+        if frame is None:
+            raise LookupError("Unknown or expired camera frame")
+        return frame
+
+    def _capture_encoded(self, handle, options):
         # Empty Lua tables can arrive as [] or {} depending on host conversion.
         options = {} if options is None or options == [] else options
         if not isinstance(options, dict):
@@ -1320,8 +1367,7 @@ class HALManager:
                 data = render_camera(self.sim.world, width, height, camera=self.sim.camera,
                                      device=r.state.get("device") or "sim://camera")
                 fmt, size = self._image_header(data)
-                return self._image_result(data, fmt, size, "sim",
-                                          note=f"Simulated camera: {r.state.get('device')}")
+                return CameraFrame(data, fmt, size, "sim", f"Simulated camera: {r.state.get('device')}")
             if os.environ.get("MYBOT_SIM_CAPTURE_SOCK"):
                 raise ValueError("simulator capture sockets are not supported by this backend; use explicit src")
             if ("width" in options) != ("height" in options):
@@ -1360,7 +1406,7 @@ class HALManager:
                 fmt, encoded_size = self._image_header(data)
                 if fmt != "jpeg" or size != encoded_size:
                     raise ValueError("invalid JPEG encoder output")
-                return self._image_result(data, "jpeg", size, "pyav")
+                return CameraFrame(data, "jpeg", size, "pyav")
             except Exception:
                 if r.device is not None:
                     r.device.close()
@@ -1381,6 +1427,8 @@ class HALManager:
             r.refs -= 1
             if r.refs:
                 return 0
+            if r.frame_ref is not None:
+                self._frames.pop(r.frame_ref, None)
             if r.key is not None:
                 self._buses.pop(r.key, None)
             with r.lock:

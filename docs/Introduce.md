@@ -340,7 +340,17 @@ python -m pymybot sample --source filesystem --module-path demos/daemon_reflex/m
 python -m pymybot run --source filesystem --module-path demos/udp/modules --robot demos/udp/loopback.sql --input demos/udp/loopback.mt
 ```
 
-摄像头图传不经过 MT。常用入口是 GUI 中间的「图传」页：点击「开始接收」后，从终端运行下方发送命令即可看到画面，详见 [GUI 图传](gui.md#udp-camera-preview)。命令行接收器仅用于联调；用两个终端（先接收后发送）可把模拟摄像头的首个完整 JPEG 保存到当前目录：
+**普通 Daemon 推流**：在 GUI 中间的「图传」页点击「开始接收」，默认回环端口 9000。在仓库根目录运行以下命令，单独启动一个演示机器人并接收 100 次调度回执：
+
+```sh
+python -m pymybot sample --source filesystem --robot demos/udp/stream.sql --module-path demos/udp/modules --module-path demos/sim_spider/modules --name video_task --count 100 --timeout 60
+```
+
+要让图传跟随正在控制的机器人，把 `demos/udp/stream.sql` 的 `INCLUDE`、`VideoStream` 和 `Daemon` 声明合入它自己的结构，把 `_stream.mt` 放在结构旁边，改用已有的摄像头变量名，**不要再起一个 sample 进程**。如有同名表，沿用已有表头并按列插入。模块根需包含支持 `frame=1` 的 `Camera.py` 和 `VideoStream.py`。激活该结构才会发包，仅打开 GUI 图传接收页或预览 World 不会激活设备。
+
+`Stream` 每轮只采集一次：`spider_cam.frame` 传入 `1`，捕获 `$shot=frame_ref`，再将 `$(shot)` 传给 `preview.frame_ref`。可以将同一个引用传给多路发送驱动，各用不同端口。引用仅在当前机器人内有效，在此相机下次共享采集或关闭后失效；普通抓图仍返回原有 Base64。`VideoStream` 由自己的 UDP 句柄发送，读状态不采集、不发包；`last.status=sent` 只表示本机发送成功，不表示对方收到了。默认仅回环，局域网须显式配置本机 `bind_host`、接收端 `peer_host` / `peer_port` 并授权。
+
+**独立命令行联调**：也可以不用 MT，使用两个终端（先接收后发送）把模拟摄像头的首个完整 JPEG 保存到当前目录，详见 [GUI 图传](gui.md#udp-camera-preview)：
 
 ```sh
 python -m pymybot.udp_camera receive --output received.jpg --frames 1
