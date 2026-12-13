@@ -14,15 +14,15 @@ def _vec(*values):
     return " ".join(map(str, values))
 
 
-def _collider(body, spec):
-    shape, size = spec["shape"], spec["size"]
+def _collider(body, spec, *, scale=1.0):
+    shape, size = spec["shape"], [v * scale for v in spec["size"]]
     attrs = {}
     if shape == "box":
         size = [x / 2 for x in size]
     elif shape == "cylinder":
         size = [size[0], size[1] / 2]
         attrs["zaxis"] = "0 1 0"
-    ET.SubElement(body, "geom", type=shape, pos=_vec(*spec["center"]), size=_vec(*size),
+    ET.SubElement(body, "geom", type=shape, pos=_vec(*(v * scale for v in spec["center"])), size=_vec(*size),
                   mass=str(spec["mass"]), contype="4", conaffinity="7", group="3",
                   friction=_vec(spec["friction"], 0.005, 0.0001), **attrs)
 
@@ -143,7 +143,7 @@ def _model(world):
                              axisangle=_vec(0, 1, 0, math.radians(item.yaw_deg)))
         if spec["motion"] == "dynamic":
             ET.SubElement(node, "freejoint")
-        _collider(node, spec)
+        _collider(node, spec, scale=item.scale)
         instances[item.id] = name
     return ET.tostring(root, encoding="unicode"), list(axes.values()), instances
 

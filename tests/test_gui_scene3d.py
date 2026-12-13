@@ -39,7 +39,7 @@ def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
     parts = {"pot": {"primitive": "cube", "position": [0.1, 0, 0]}}
     instances = _scene_instances([
         {"id": "a", "position": [0.5, 0, 0], "yawDeg": 0, "parts": parts},
-        {"id": "b", "position": [-0.5, 0, 0], "yawDeg": 90, "parts": parts},
+        {"id": "b", "position": [-0.5, 0, 0], "yawDeg": 90, "parts": parts, "scale": 0.25},
     ])
     assert root.setProperty("sceneInstances", instances)
     app.processEvents()
@@ -51,14 +51,66 @@ def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
     a_part = a.findChild(QObject, "pot").property("scenePosition")
     b_part = b.findChild(QObject, "pot").property("scenePosition")
     assert (a_part.x(), a_part.z()) == pytest.approx((600, 0), abs=0.01)
-    assert (b_part.x(), b_part.z()) == pytest.approx((-500, -100), abs=0.01)
-    assert root.setProperty("instancePoses", {"a": {"position": [0.3, 0.2, 0.1], "quat": [0, 0, 1, 0]}})
+    assert (b_part.x(), b_part.z()) == pytest.approx((-500, -25), abs=0.01)
+    assert b.findChild(QObject, "pot").property("sceneScale").x() == pytest.approx(0.25)
+    assert root.setProperty("instancePoses", {"b": {"position": [0.3, 0.2, 0.1], "quat": [0, 0, 1, 0]}})
     app.processEvents()
-    moved = a.findChild(QObject, "pot").property("scenePosition")
-    assert (moved.x(), moved.y(), moved.z()) == pytest.approx((200, 200, 100), abs=0.01)
+    moved = b.findChild(QObject, "pot").property("scenePosition")
+    assert (moved.x(), moved.y(), moved.z()) == pytest.approx((275, 200, 100), abs=0.01)
     assert root.setProperty("sceneInstances", [])
     app.processEvents()
     root.deleteLater()
+
+
+def test_fuxi_arm_pivots_follow_simulated_servos(monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    from pymybot.gui.scene3d import _QML, RobotScene3D
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import load_world_spec
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    demo = Path(__file__).resolve().parents[1] / "demos" / "sim_fuxi"
+    rig = build_rig_from_spec(load_world_spec(demo / "fuxi.toml"),
+                              structure=(demo / "fuxi.sql").read_text(encoding="utf-8"))
+    view = RobotScene3D()
+    monkeypatch.setattr(view, "_set", root.setProperty)
+
+    def xyz(name):
+        child = root.findChild(QObject, "articulated-" + name)
+        point = child.property("scenePosition")
+        return point.x(), point.y(), point.z()
+
+    try:
+        assert view.set_scene(rig.snapshot())
+        app.processEvents()
+        left, right, tail = map(xyz, ("left_hand", "right_hand", "coil_tip"))
+        left_node = root.findChild(QObject, "articulated-left_hand")
+        rig.world.set_joint(0, 135)
+        rig.world.set_joint(1, 125)
+        rig.world.set_joint(2, 103)
+        for _ in range(60):
+            rig.world.step(rig.world.dt)
+        assert view.set_scene(rig.snapshot())
+        app.processEvents()
+        moved = xyz("left_hand")
+        assert moved[1] > left[1] + 100
+        assert moved[2] > left[2] + 200
+        assert xyz("right_hand") == pytest.approx(right)
+        assert xyz("coil_tip") == pytest.approx(tail)
+        assert root.findChild(QObject, "articulated-left_hand") is left_node
+    finally:
+        view.close()
+        root.deleteLater()
 
 
 def test_simulator_side_columns_collapse_independently(monkeypatch, tmp_path):

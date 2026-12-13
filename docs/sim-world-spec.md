@@ -186,10 +186,11 @@ yaw_deg = 90
 ```
 
 - `id` 在世界内唯一；同一个模型可引用多次。`position = [x, y, z]` 必填，单位米，Y 向上。`yaw_deg` 默认为 0，按 Qt Quick 3D 的右手规则绕 Y 轴旋转。不会自动避让；位置相同会共享原点，位置不同但间距不足也可能穿插。
+- 附属实例可用 `scale` 绕实例原点等比缩放，默认 `1.0`，范围 `0.01`–`100`；不改变摆放位置、朝向或模型文件。已声明的 MuJoCo 刚体碰撞尺寸和中心偏移随之缩放，质量仍取模型声明值。主实例不支持非 `1.0` 的缩放。
 - `model` 相对入口世界所在目录，路径须与实际节点大小写一致（同一入口不能引用仅大小写不同的两个文件）；不允许 URL、绝对路径、`..` 或引用目录外的文件。DNFS 在入口节点所在目录下解析并下载依赖，保留相对路径；配置仍只需映射入口 world。
 - 可以直接引用完整的 `spec_version = 1` world：读取并校验整份配置，保留设备和绑定等声明，实例化 `[view]` 中除 `floor` 外的几何和可选的 `[physics.rigid_body]`，不注册附属设备、不启用实例相机，也不允许嵌套实例。
 - 纯几何文件仍支持 `model_version = 1` 和 `[parts.<id>]`，最多 64 个零件。`primitive` 支持 `cube`、`cylinder` 和 `sphere`；`position` 是模型局部坐标（米）；`scale` 以 0.1 米基本几何体为基准；`color` 沿用命名色板。
-- 有实例时，快照的 `scene.instances` 提供各实例的 `id`、`position`（米）、`yawDeg` 和局部 `parts`。MuJoCo 的 `instance_poses` 以实例 ID 给出当前 `position`（米）及 `quat`（w,x,y,z）；Qt 只更新变换，不重建场景。未声明刚体的附属实例只展示。MuJoCo 抓图按实例变换绘制外观并进行深度遮挡；轻量后端的第一人称抓图仍不渲染附属实例。
+- 有实例时，快照的 `scene.instances` 提供各实例的 `id`、`position`（米）、`yawDeg` 和局部 `parts`。MuJoCo 的 `instance_poses` 以实例 ID 给出当前 `position`（米）及 `quat`（w,x,y,z）；Qt 只更新变换，不重建场景。未声明刚体的附属实例只展示。MuJoCo 抓图按实例变换绘制外观（包括关节模型的静态姿势）并进行深度遮挡；轻量后端的第一人称抓图仍不渲染附属实例。
 
 **纯场景入口**：在顶层设置 `primary = "spider"`，指向一个 `[[instances]].id`。除 `spec_version`、`name`、`description`、`primary` 和 `instances` 外，还支持顶层 `dt` 与场景 `[physics]`（仅 `backend`、`gravity`、`friction`、`substep_hz`）。显式字段覆盖主模型同名值，未指定字段兼容旧入口继承规则，不允许在场景重定义物体质量、关节或布线。主实例必须引用完整机器人 spec：该 spec 供应关节、腿、设备、物理、道具和视图配置；实例的位置与朝向覆盖其初始位置和朝向（主实例的位置是机身初始位置）。结构 SQL 仍负责接线和校准。主实例走原有机器人渲染路径，不再重复画成静态模型。旧入口不写 `primary`，仍按原规则加载。
 

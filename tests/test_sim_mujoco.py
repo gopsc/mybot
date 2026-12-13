@@ -221,7 +221,8 @@ def scene(*, a="0.42, 0.0, 0.18", b="-0.42, 0.0, 0.18", height=0.12, extra="", s
     text = (DEMO.parent / "multi_model_world.toml").read_text(encoding="utf8")
     text = text.replace('backend = "kinematic"', 'backend = "mujoco"\n' + extra)
     text = text.replace("[0.42, 0.0, 0.18]", f"[{a}]").replace("[-0.42, 0.0, 0.18]", f"[{b}]")
-    text = text.replace("[0.0, 0.12, 0.0]", f"[0.0, {height}, 0.0]")
+    text = text.replace('position = [-0.45, 0.12, -0.65]\nyaw_deg = 180',
+                        f'position = [0.0, {height}, 0.0]\nyaw_deg = 0')
 
     def resolve(path):
         source = (DEMO.parent / path).read_text(encoding="utf8")
@@ -337,7 +338,7 @@ def test_camera_uses_solved_instances_and_depth():
     engine = w._engine
     # Hide a bright red pot behind the opaque near pot, then move it sideways.
     from dataclasses import replace
-    first, second = w.instances
+    first, second, _fuxi = w.instances
     w.instances = (first, replace(second, parts={name: dict(part, color="red")
                                                for name, part in second.parts.items()}))
 
@@ -362,6 +363,35 @@ def test_camera_uses_solved_instances_and_depth():
     assert visible[overlap].sum() > 100
     w.joints[12] = 150
     assert red(pixels()).sum() < visible.sum() / 2
+
+
+def test_spider_camera_sees_scaled_passive_fuxi():
+    import io
+    import os
+    import sys
+    from dataclasses import replace
+
+    pytest.importorskip("mujoco")
+    if sys.platform.startswith("linux") and not os.getenv("DISPLAY") and os.getenv("MUJOCO_GL") not in ("egl", "osmesa"):
+        pytest.skip("requires an offscreen GL provider")
+    from PIL import Image, ImageChops
+    from pymybot.sim import render_camera
+
+    entry = DEMO.parent / "multi_model_world.toml"
+    text = entry.read_text(encoding="utf-8").replace('backend = "kinematic"', 'backend = "mujoco"')
+    spec = parse_world_spec(text, model_resolver=lambda path: (entry.parent / path).read_bytes())
+    world = build_rig_from_spec(spec).world
+    # Pan toward the offset figure so the test does not rely on edge pixels.
+    world.joints[world.shape.joint_index("s9")] = 124
+    visible = Image.open(io.BytesIO(render_camera(world, 640, 480)))
+    hidden = build_rig_from_spec(replace(spec, instances=spec.instances[:-1])).world
+    hidden.joints[hidden.shape.joint_index("s9")] = 124
+    baseline = Image.open(io.BytesIO(render_camera(hidden, 640, 480)))
+    box = ImageChops.difference(visible, baseline).getbbox()
+    assert box is not None
+    left, top, right, bottom = box
+    assert 220 < left < right < 420
+    assert 60 < bottom - top < 160  # quarter-scale figure, not the full-sized model
 
 
 def test_chassis_lands_on_planter():

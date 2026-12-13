@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QMetaObject, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QQuaternion, QVector3D
 from PySide6.QtWidgets import QLabel, QStackedLayout, QVBoxLayout, QWidget
 
 from .jointmap import LEG_COUNT, scene_legs
@@ -78,11 +78,57 @@ def _scene_parts(parts, *, has_legs=False, skip_floor=True):
     return out
 
 
+_PART_AXES = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
+
+
+def _articulated_transforms(parts, state):
+    """Evaluate rigid parent transforms; visual scales never scale children."""
+    pose = state.get("pose") or {}
+    root = (QVector3D(*(1000 * pose.get(axis, 0) for axis in "xyz")),
+            QQuaternion.fromEulerAngles(math.degrees(pose.get("pitch", 0)),
+                                        -math.degrees(pose.get("yaw", 0)),
+                                        math.degrees(pose.get("roll", 0))))
+    joints = state.get("joints") or ()
+    transforms = {}
+    for part in parts:
+        position, rotation = transforms.get(part["parent"], root)
+        local = QVector3D(*(1000 * value for value in part["position"]))
+        rest = QQuaternion.fromEulerAngles(*part["rotation"])
+        index = part["jointIndex"]
+        if index is not None and 0 <= index < len(joints):
+            axis = part["axis"]
+            delta = (joints[index] - part["zero"]) * (-1 if axis.startswith("-") else 1)
+            rest *= QQuaternion.fromAxisAndAngle(*_PART_AXES[axis[-1]], delta)
+        transforms[part["id"]] = (position + rotation.rotatedVector(local), rotation * rest)
+    result = {}
+    for part in parts:
+        if part["primitive"]:
+            ident = part["id"]
+            p, q = transforms[ident]
+            result[ident] = {"position": [p.x(), p.y(), p.z()],
+                             "quat": [q.scalar(), q.x(), q.y(), q.z()]}
+    return result
+
+
 def _scene_instances(instances):
-    return [{"id": item["id"], "px": float(item["position"][0]),
-             "py": float(item["position"][1]), "pz": float(item["position"][2]),
-             "yaw": float(item["yawDeg"]), "parts": _scene_parts(item["parts"], skip_floor=False)}
-            for item in instances or ()]
+    out = []
+    for item in instances or ():
+        parts = _scene_parts(item["parts"], skip_floor=False)
+        rest = item.get("restParts") or ()
+        poses = _articulated_transforms(rest, {})
+        for part in rest:
+            if not part["primitive"]:
+                continue
+            pose = poses[part["id"]]
+            x, y, z = (axis / 1000.0 for axis in pose["position"])
+            sx, sy, sz = part["scale"]
+            parts.append({"id": part["id"], "primitive": part["primitive"], "color": part["color"],
+                          "px": x, "py": y, "pz": z, "sx": sx, "sy": sy, "sz": sz,
+                          "quat": pose["quat"]})
+        x, y, z = map(float, item["position"])
+        out.append({"id": item["id"], "px": x, "py": y, "pz": z,
+                    "yaw": float(item["yawDeg"]), "scale": item.get("scale", 1.0), "parts": parts})
+    return out
 
 
 def _scene_props(props):
@@ -345,10 +391,16 @@ class RobotScene3D(QWidget):
                 self._scene_key = key
         # Dynamic transforms are not scene descriptions: keep the orbit and nodes alive.
         ok = self._set("instancePoses", state.get("instance_poses") or {}) and ok
+        parts = scene.get("articulatedParts") or ()
+        ok = self._set("articulatedTransforms", _articulated_transforms(parts, state)) and ok
         return self._apply_scene_pose(state, values, ok and geometry_ok)
 
     def _describe_scene(self, scene, legs):
         ok = self._set("sceneLegs", legs)
+        parts = scene.get("articulatedParts") or ()
+        models = [{"id": part["id"], "primitive": part["primitive"], "color": part["color"],
+                   "scale": list(part["scale"])} for part in parts if part["primitive"]]
+        ok = self._set("articulatedModels", models) and ok
         ok = self._set("sceneProps", _scene_props(scene.get("props"))) and ok
         ok = self._set("sceneParts",
                            _scene_parts(scene.get("parts"), has_legs=bool(legs))) and ok

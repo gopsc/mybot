@@ -87,6 +87,17 @@ def test_rig_uses_declared_state_physics_and_joint_indexes():
     assert world.vx == pytest.approx(0.98, abs=0.001)
 
 
+@pytest.mark.parametrize(("part", "error"), [
+    ('parent = "root"', "earlier node"),
+    ('joint = "missing"', "unknown joint"),
+    ('axis = "z"', "requires a joint"),
+])
+def test_articulated_part_rejects_invalid_pivot(part, error):
+    text = f'spec_version = 1\nname = "puppet"\njoints = []\n[view.articulated_parts.root]\n{part}\n'
+    with pytest.raises(WorldSpecError, match=error):
+        parse_world_spec(text)
+
+
 def test_a_minimal_spec_parses():
     spec = parse_world_spec(MINIMAL)
     assert spec.name == "unit"

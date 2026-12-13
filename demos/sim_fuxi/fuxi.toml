@@ -1,0 +1,131 @@
+# Fuxi: articulated robot model. The matching SQL owns the six servo channels.
+# Local units: metres, Y up, +Z toward the face; rotations are degrees.
+# Parts: parent-first; scale 1 = 0.1 m primitive. Geometry scale is not inherited.
+# A joint rotates its node and all children around the node's local axis.
+spec_version = 1
+name = "fuxi"
+description = "Fuxi: dark robes, coiled serpent body and independently articulated arms"
+
+[state]
+y = 0.0
+
+[physics]
+backend = "kinematic"
+model = "static_support"
+ground_height = 0.0
+max_rate = 150.0
+
+[[joints]]
+id = "left_shoulder"
+index = 0
+role = "aux"
+neutral = 90.0
+
+[[joints]]
+id = "left_elbow"
+index = 1
+role = "aux"
+neutral = 90.0
+
+[[joints]]
+id = "left_wrist"
+index = 2
+role = "aux"
+neutral = 90.0
+
+[[joints]]
+id = "right_shoulder"
+index = 3
+role = "aux"
+neutral = 90.0
+
+[[joints]]
+id = "right_elbow"
+index = 4
+role = "aux"
+neutral = 90.0
+
+[[joints]]
+id = "right_wrist"
+index = 5
+role = "aux"
+neutral = 90.0
+
+[view]
+camera_distance = 3.1
+camera_height = 0.91
+camera_pitch = -8.0
+
+[view.articulated_parts]
+# Coil: overlapping ellipsoids form the fixed, tapering serpent silhouette.
+coil_01 = { primitive = "sphere", position = [0.01, 0.135, 0.30], scale = [4.6, 2.7, 2.9], color = "#35453d" }
+coil_02 = { primitive = "sphere", position = [-0.24, 0.135, 0.28], rotation = [0, -23, 0], scale = [4.4, 2.7, 2.8], color = "#35453d" }
+coil_03 = { primitive = "sphere", position = [-0.46, 0.132, 0.14], rotation = [0, -56, 0], scale = [4.2, 2.65, 2.65], color = "#35453d" }
+coil_04 = { primitive = "sphere", position = [-0.50, 0.128, -0.10], rotation = [0, 79, 0], scale = [4.0, 2.55, 2.48], color = "#35453d" }
+coil_05 = { primitive = "sphere", position = [-0.36, 0.122, -0.29], rotation = [0, 32, 0], scale = [4.1, 2.45, 2.42], color = "#35453d" }
+coil_06 = { primitive = "sphere", position = [-0.11, 0.111, -0.35], rotation = [0, 4, 0], scale = [4.1, 2.22, 2.18], color = "#35453d" }
+coil_07 = { primitive = "sphere", position = [0.14, 0.10, -0.33], rotation = [0, -13, 0], scale = [3.8, 2.0, 1.90], color = "#35453d" }
+coil_08 = { primitive = "sphere", position = [0.36, 0.09, -0.25], rotation = [0, -28, 0], scale = [3.4, 1.78, 1.62], color = "#35453d" }
+coil_09 = { primitive = "sphere", position = [0.53, 0.094, -0.12], rotation = [0, -55, 11], scale = [2.85, 1.48, 1.36], color = "#35453d" }
+coil_10 = { primitive = "sphere", position = [0.61, 0.142, 0.01], rotation = [0, -57, 46], scale = [2.55, 1.2, 1.08], color = "#35453d" }
+coil_11 = { primitive = "sphere", position = [0.62, 0.244, 0.07], rotation = [0, 0, 97], scale = [2.15, 0.91, 0.84], color = "#35453d" }
+coil_tip = { primitive = "sphere", position = [0.58, 0.33, 0.09], rotation = [0, 0, 123], scale = [1.6, 0.53, 0.53], color = "#35453d" }
+
+serpent_lower = { primitive = "sphere", position = [0.06, 0.28, 0.24], rotation = [-30, 0, -13], scale = [2.83, 5.05, 2.84], color = "#39483e" }
+serpent_upper = { primitive = "sphere", position = [0.045, 0.53, 0.10], rotation = [-24, 0, 5], scale = [2.65, 5.7, 2.65], color = "#39483e" }
+belly_01 = { primitive = "sphere", position = [0.036, 0.18, 0.423], rotation = [0, 0, 12], scale = [2.05, 0.54, 0.49], color = "#999183" }
+belly_02 = { primitive = "sphere", position = [0.054, 0.228, 0.406], rotation = [-22, 0, 10], scale = [2.19, 0.56, 0.54], color = "#a19886" }
+belly_03 = { primitive = "sphere", position = [0.067, 0.28, 0.381], rotation = [-26, 0, 7], scale = [2.20, 0.55, 0.54], color = "#999183" }
+belly_04 = { primitive = "sphere", position = [0.076, 0.332, 0.353], rotation = [-28, 0, 4], scale = [2.20, 0.56, 0.54], color = "#a19886" }
+belly_05 = { primitive = "sphere", position = [0.078, 0.385, 0.319], rotation = [-30, 0, 2], scale = [2.15, 0.56, 0.55], color = "#999183" }
+belly_06 = { primitive = "sphere", position = [0.074, 0.437, 0.282], rotation = [-26, 0, -1], scale = [2.11, 0.56, 0.55], color = "#a19886" }
+belly_07 = { primitive = "sphere", position = [0.067, 0.49, 0.255], rotation = [-22, 0, -4], scale = [2.10, 0.57, 0.55], color = "#999183" }
+belly_08 = { primitive = "sphere", position = [0.06, 0.545, 0.236], rotation = [-17, 0, -6], scale = [2.05, 0.58, 0.55], color = "#a19886" }
+belly_09 = { primitive = "sphere", position = [0.055, 0.60, 0.22], rotation = [-13, 0, -7], scale = [1.98, 0.57, 0.54], color = "#999183" }
+
+# Robe and head. Face and garment seams are modeled, not a projected image.
+torso = { primitive = "sphere", position = [0, 1.055, 0.008], scale = [4.5, 5.65, 2.55], color = "#253139" }
+waist = { primitive = "cylinder", position = [0, 0.836, 0.019], scale = [3.72, 0.70, 2.55], color = "#534633" }
+belt_edge = { primitive = "cylinder", position = [0, 0.872, 0.019], scale = [3.79, 0.16, 2.57], color = "#8a6c40" }
+belt_clasp = { primitive = "cylinder", position = [0, 0.846, 0.157], rotation = [90, 0, 0], scale = [0.60, 0.14, 0.60], color = "#a58049" }
+robe_back = { primitive = "sphere", position = [0, 0.60, -0.072], scale = [4.75, 5.8, 2.10], color = "#263038" }
+robe_left = { primitive = "sphere", position = [0.168, 0.62, 0.049], rotation = [0, -35, 18], scale = [1.25, 5.65, 2.27], color = "#343538" }
+robe_right = { primitive = "sphere", position = [-0.177, 0.60, 0.063], rotation = [0, 28, -18], scale = [1.35, 5.9, 2.28], color = "#303338" }
+robe_inner = { primitive = "sphere", position = [-0.105, 0.66, 0.138], rotation = [0, 0, -11], scale = [1.27, 4.3, 0.66], color = "#31514f" }
+collar_outer = { primitive = "cube", position = [0.011, 1.12, 0.128], rotation = [0, -4, -34], scale = [0.40, 2.72, 0.18], color = "#746044" }
+collar_inner = { primitive = "cube", position = [-0.015, 1.12, 0.14], rotation = [0, 5, 34], scale = [0.39, 2.61, 0.16], color = "#406162" }
+neck = { primitive = "cylinder", position = [0, 1.335, 0.016], scale = [0.86, 1.24, 0.87], color = "#ac795f" }
+hair_back = { primitive = "sphere", position = [0, 1.478, -0.065], scale = [1.63, 2.08, 1.45], color = "#181c24" }
+hair_tail = { primitive = "sphere", position = [0.002, 1.299, -0.119], rotation = [-13, 0, -7], scale = [1.35, 3.56, 0.81], color = "#191d24" }
+head = { primitive = "sphere", position = [0, 1.473, 0.037], scale = [1.43, 1.92, 1.44], color = "#c69a7c" }
+hair_cap = { primitive = "sphere", position = [0, 1.554, 0.012], rotation = [-14, 0, 0], scale = [1.53, 0.91, 1.67], color = "#171b22" }
+hair_bun = { primitive = "sphere", position = [0, 1.644, -0.026], scale = [0.77, 0.79, 0.81], color = "#171b22" }
+hair_pin = { primitive = "cylinder", position = [0, 1.638, -0.005], rotation = [0, 0, 80], scale = [0.10, 1.04, 0.10], color = "#8f734a" }
+hair_left = { primitive = "sphere", position = [0.061, 1.47, 0.019], rotation = [-20, 0, -11], scale = [0.26, 1.43, 0.81], color = "#1b2027" }
+hair_right = { primitive = "sphere", position = [-0.061, 1.47, 0.019], rotation = [-20, 0, 11], scale = [0.26, 1.43, 0.81], color = "#1b2027" }
+left_eye = { primitive = "sphere", position = [0.029, 1.482, 0.100], scale = [0.25, 0.066, 0.10], color = "#302826" }
+right_eye = { primitive = "sphere", position = [-0.029, 1.482, 0.100], scale = [0.25, 0.066, 0.10], color = "#302826" }
+left_brow = { primitive = "sphere", position = [0.029, 1.498, 0.099], rotation = [0, 0, 11], scale = [0.30, 0.055, 0.085], color = "#362d29" }
+right_brow = { primitive = "sphere", position = [-0.029, 1.498, 0.099], rotation = [0, 0, -11], scale = [0.30, 0.055, 0.085], color = "#362d29" }
+nose = { primitive = "sphere", position = [0, 1.465, 0.104], scale = [0.18, 0.33, 0.23], color = "#c69a7c" }
+mouth = { primitive = "sphere", position = [0, 1.431, 0.100], scale = [0.23, 0.048, 0.09], color = "#89594c" }
+
+# Anatomical left is +X in the model (right side of a front view).
+left_shoulder_pivot = { joint = "left_shoulder", axis = "-x", position = [0.172, 1.251, 0.016], rotation = [0, 0, 20] }
+left_pauldron = { parent = "left_shoulder_pivot", primitive = "sphere", position = [0, -0.041, 0], scale = [1.88, 1.63, 2.23], color = "#5e5140" }
+left_sleeve_top = { parent = "left_shoulder_pivot", primitive = "sphere", position = [0, -0.143, 0], scale = [1.63, 3.12, 1.68], color = "#313940" }
+left_elbow_pivot = { parent = "left_shoulder_pivot", joint = "left_elbow", axis = "-x", position = [0, -0.256, 0], rotation = [-12, 0, 0] }
+left_sleeve = { parent = "left_elbow_pivot", primitive = "sphere", position = [0, -0.106, 0], scale = [1.63, 2.98, 2.03], color = "#30383f" }
+left_cuff = { parent = "left_elbow_pivot", primitive = "cylinder", position = [0, -0.207, 0], scale = [1.36, 0.19, 1.60], color = "#806342" }
+left_wrist_pivot = { parent = "left_elbow_pivot", joint = "left_wrist", axis = "-x", position = [0, -0.218, 0] }
+left_hand = { parent = "left_wrist_pivot", primitive = "sphere", position = [0, -0.064, 0.018], scale = [0.70, 1.39, 0.33], color = "#c69a7c" }
+left_thumb = { parent = "left_wrist_pivot", primitive = "sphere", position = [-0.032, -0.062, 0.025], rotation = [0, 0, -26], scale = [0.22, 0.57, 0.21], color = "#bc8c70" }
+right_shoulder_pivot = { joint = "right_shoulder", axis = "-x", position = [-0.172, 1.251, 0.016], rotation = [0, 0, -20] }
+right_pauldron = { parent = "right_shoulder_pivot", primitive = "sphere", position = [0, -0.041, 0], scale = [1.88, 1.63, 2.23], color = "#5e5140" }
+right_sleeve_top = { parent = "right_shoulder_pivot", primitive = "sphere", position = [0, -0.143, 0], scale = [1.63, 3.12, 1.68], color = "#313940" }
+right_elbow_pivot = { parent = "right_shoulder_pivot", joint = "right_elbow", axis = "-x", position = [0, -0.256, 0], rotation = [-12, 0, 0] }
+right_sleeve = { parent = "right_elbow_pivot", primitive = "sphere", position = [0, -0.106, 0], scale = [1.63, 2.98, 2.03], color = "#30383f" }
+right_cuff = { parent = "right_elbow_pivot", primitive = "cylinder", position = [0, -0.207, 0], scale = [1.36, 0.19, 1.60], color = "#806342" }
+right_wrist_pivot = { parent = "right_elbow_pivot", joint = "right_wrist", axis = "-x", position = [0, -0.218, 0] }
+right_hand = { parent = "right_wrist_pivot", primitive = "sphere", position = [0, -0.064, 0.018], scale = [0.70, 1.39, 0.33], color = "#c69a7c" }
+right_thumb = { parent = "right_wrist_pivot", primitive = "sphere", position = [0.032, -0.062, 0.025], rotation = [0, 0, 26], scale = [0.22, 0.57, 0.21], color = "#bc8c70" }
