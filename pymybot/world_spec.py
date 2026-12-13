@@ -299,8 +299,9 @@ class ModelInstance:
     position: tuple[float, float, float]
     yaw_deg: float
     parts: dict
-    source_spec: WorldSpec | None = None  # metadata only; never attached to the parent rig
+    source_spec: WorldSpec | None = None
     scale: float = 1.0
+    structure: Path | None = None  # Explicit local opt-in to a separate Robot.
 
 
 @dataclass(frozen=True)
@@ -776,15 +777,15 @@ def _toml_document(text, where):
         raise WorldSpecError(f"{where} is not valid TOML: {exc}") from None
 
 
-def _model_path(value, where):
-    if isinstance(value, str) and len(value) <= 240 and value.endswith(".toml"):
+def _model_path(value, where, suffix=".toml"):
+    if isinstance(value, str) and len(value) <= 240 and value.endswith(suffix):
         segments = value.split("/")
         if (segments[0].lower() not in {"world.toml", "robots", "modules", "scripts"} and
                 all(_MODEL_PATH_SEGMENT.fullmatch(part) and not part.endswith(".")
                     and part.split(".", 1)[0].lower() not in _WINDOWS_DEVICE_NAMES
                     for part in segments)):
             return value
-    raise WorldSpecError(f"{where} must be a safe relative TOML path")
+    raise WorldSpecError(f"{where} must be a safe relative {suffix[1:].upper()} path")
 
 
 def _parse_model(text, where, *, active=False):
@@ -840,7 +841,7 @@ def _parse_model(text, where, *, active=False):
     return result, source_spec
 
 
-def _parse_instances(raw, resolver, *, primary=None):
+def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
     where = "world spec.instances"
     items = _require_list(raw, where)
     if len(items) > _MAX_INSTANCES:
@@ -850,7 +851,7 @@ def _parse_instances(raw, resolver, *, primary=None):
     for index, raw_instance in enumerate(items):
         label = f"{where}[{index}]"
         instance = _require_table(raw_instance, label)
-        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale"), label)
+        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure"), label)
         ident = _name(instance.get("id"), f"{label}.id")
         if ident in ids:
             raise WorldSpecError(f"{where} has duplicate id {ident!r}")
@@ -861,7 +862,14 @@ def _parse_instances(raw, resolver, *, primary=None):
         scale = _number(instance.get("scale", 1.0), f"{label}.scale", minimum=0.01, maximum=100)
         if ident == primary and scale != 1.0:
             raise WorldSpecError(f"{label}.scale is only supported for non-primary instances")
-        placements.append((ident, model, position, yaw, scale))
+        structure = None
+        if "structure" in instance:
+            if ident == primary:
+                raise WorldSpecError(f"{label}.structure: supply the primary robot structure at the entry point")
+            structure = _model_path(instance["structure"], f"{label}.structure", ".sql")
+            if structure_resolver is None:
+                raise WorldSpecError(f"{label}.structure requires a local filesystem world")
+        placements.append((ident, model, position, yaw, scale, structure))
     if primary is not None and primary not in ids:
         raise WorldSpecError(f"world spec.primary references unknown instance {primary!r}")
     if placements and resolver is None:
@@ -877,7 +885,7 @@ def _parse_instances(raw, resolver, *, primary=None):
             raise WorldSpecError(f"{where} has conflicting model paths")
     result = []
     raw_models = {}
-    for ident, model, position, yaw, scale in placements:
+    for ident, model, position, yaw, scale, structure in placements:
         active = ident == primary
         key = (model, active)
         if key not in models:
@@ -885,13 +893,23 @@ def _parse_instances(raw, resolver, *, primary=None):
                 raw_models[model] = resolver(model)
             models[key] = _parse_model(raw_models[model], f"model {model!r}", active=active)
         parts, source_spec = models[key]
-        result.append(ModelInstance(ident, position, yaw, parts, source_spec, scale))
+        if structure is not None:
+            if source_spec is None:
+                raise WorldSpecError(f"instance {ident!r}: structure requires a complete robot spec")
+            physics = source_spec.shape.physics
+            if (physics.backend != "kinematic" or physics.model != "static_support"
+                    or physics.rigid_body or source_spec.shape.legs):
+                raise WorldSpecError(f"instance {ident!r}: structure requires a fixed-base kinematic model without colliders")
+            # A resolver may materialise the structure elsewhere: keep the path it
+            # names, which is what _layout and the runtime then read.
+            structure = structure_resolver(structure)
+        result.append(ModelInstance(ident, position, yaw, parts, source_spec, scale, structure))
     return tuple(result)
 
 
-def parse_world_spec(text, *, model_resolver=None):
-    """Parse a world using an optional loader for its relative model files."""
-    return _build_spec(_toml_document(text, "world spec"), model_resolver)
+def parse_world_spec(text, *, model_resolver=None, structure_resolver=None):
+    """Parse a world; only a trusted local loader may resolve runtime structures."""
+    return _build_spec(_toml_document(text, "world spec"), model_resolver, structure_resolver)
 
 
 def _read_spec_bytes(target, kind):
@@ -905,24 +923,44 @@ def _read_spec_bytes(target, kind):
     return raw
 
 
-def load_world_spec(path):
-    """Load a world and its models, confining references to the world's directory."""
+def load_world_spec(path, *, allow_structures=True, model_root=None):
+    """Load a local world and confine all references to its directory.
+
+    ``model_root`` is for a world that was materialised away from the tree its
+    relative paths were written against: models stay confined to that root.
+    """
     target = Path(path).expanduser()
 
-    def read_model(relative):
+    def resolve(relative, kind):
         try:
-            root = target.parent.resolve()
-            model = (root / relative).resolve()
+            root = Path(model_root or target.parent).resolve()
+            candidate = (root / relative).resolve()
         except (OSError, RuntimeError) as exc:
-            raise WorldSpecError(f"cannot resolve model {relative!r}: {exc}") from None
-        if not model.is_relative_to(root) or not model.is_file():
-            raise WorldSpecError(f"model {relative!r} is missing or outside the world directory")
-        return _read_spec_bytes(model, "model spec")
+            raise WorldSpecError(f"cannot resolve {kind} {relative!r}: {exc}") from None
+        if not candidate.is_relative_to(root) or not candidate.is_file():
+            raise WorldSpecError(f"{kind} {relative!r} is missing or outside the world directory")
+        return candidate
 
-    return parse_world_spec(_read_spec_bytes(target, "world spec"), model_resolver=read_model)
+    def read_model(relative):
+        return _read_spec_bytes(resolve(relative, "model"), "model spec")
+
+    def resolve_structure(relative):
+        # An instance structure is cached under instances/<id>/, named after the
+        # remote path it came from, so its declared path does not exist locally.
+        if model_root is not None:
+            try:
+                found = sorted((Path(model_root) / "instances").glob(f"*/{Path(relative).name}"))
+            except (OSError, RuntimeError):
+                found = []
+            if len(found) == 1:
+                return found[0]
+        return resolve(relative, "structure")
+
+    return parse_world_spec(_read_spec_bytes(target, "world spec"), model_resolver=read_model,
+                            structure_resolver=resolve_structure if allow_structures else None)
 
 
-def _build_spec(document, model_resolver):
+def _build_spec(document, model_resolver, structure_resolver=None):
     _reject_unknown(document, _TOP_LEVEL_KEYS, "world spec")
     if "spec_version" not in document:
         raise WorldSpecError("world spec requires 'spec_version'")
@@ -939,7 +977,8 @@ def _build_spec(document, model_resolver):
     if "primary" in document:
         _reject_unknown(document, _SCENE_KEYS, "scene with primary")
         primary = _name(document["primary"], "world spec.primary")
-        instances = _parse_instances(document.get("instances", []), model_resolver, primary=primary)
+        instances = _parse_instances(document.get("instances", []), model_resolver, primary=primary,
+                                     structure_resolver=structure_resolver)
         active = next(instance for instance in instances if instance.id == primary)
         robot = active.source_spec
         x, y, z = active.position
@@ -1004,7 +1043,8 @@ def _build_spec(document, model_resolver):
     props = _parse_props(document.get("props", []), limits, "world spec.props")
     camera = _parse_camera(document.get("camera"), joints, "world spec.camera")
     view = _parse_view(document.get("view"), legs, joints, "world spec.view")
-    instances = _parse_instances(document.get("instances", []), model_resolver)
+    instances = _parse_instances(document.get("instances", []), model_resolver,
+                                 structure_resolver=structure_resolver)
 
     shape = BodyShape(joints=joints, legs=legs, physics=physics)
     return WorldSpec(name=name, seed=seed, description=description, dt=dt, limits=limits,

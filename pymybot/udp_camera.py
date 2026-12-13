@@ -337,7 +337,8 @@ def main(argv=None):
                 if len(content) > MAX_SCRIPT_BYTES:
                     raise ValueError("Structure script exceeds 8 MiB")
                 structure = content.decode("utf-8")
-            return build_rig_from_spec(load_world_spec(args.world), structure=structure)
+            return build_rig_from_spec(load_world_spec(args.world, model_root=Path(args.world).parent),
+                                       structure=structure)
     else:
         sim_factory = None
     hal = HALManager(realtime_sim=True, sim_factory=sim_factory)

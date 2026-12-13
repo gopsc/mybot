@@ -365,6 +365,34 @@ def test_camera_uses_solved_instances_and_depth():
     assert red(pixels()).sum() < visible.sum() / 2
 
 
+def test_active_fuxi_changes_visual_transforms_without_a_solver_collider():
+    from dataclasses import replace
+
+    pytest.importorskip("mujoco")
+    from pymybot.mujoco_camera import _part_transforms
+    from pymybot.world_spec import load_world_spec
+
+    spec = load_world_spec(DEMO.parent / "autonomous_fuxi_world.toml")
+    spec = replace(spec, shape=replace(spec.shape, physics=replace(spec.shape.physics, backend="mujoco")))
+    world = build_rig_from_spec(spec).world
+    passive = build_rig_from_spec(replace(spec, instances=tuple(replace(i, structure=None)
+                                                               for i in spec.instances))).world
+    actor = world.instance_worlds["fuxi-left"]
+
+    def hand_position():
+        transforms = _part_transforms(actor.articulated_parts(), world.instance_joints()["fuxi-left"])
+        return next(position for part, position, _ in transforms if part["id"] == "left_hand")
+
+    starting_hand = hand_position()
+    actor.set_joint(0, 135)
+    world.step(0.5)
+    passive.step(0.5)
+    assert hand_position()[2] > starting_hand[2] + 0.25
+    assert world._engine.model.ngeom == passive._engine.model.ngeom
+    assert set(world.snapshot()["instance_poses"]) == {"planter"}
+    assert world._engine.data.qpos == pytest.approx(passive._engine.data.qpos, abs=1e-12)
+
+
 def test_spider_camera_sees_scaled_passive_fuxi():
     import io
     import os

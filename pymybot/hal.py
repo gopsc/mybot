@@ -170,7 +170,7 @@ class HALManager:
 
     def __init__(self, camera_src_root: Path | None = None, *,
                  cancel_check: Callable[[], None] | None = None, sim=None,
-                 realtime_sim=False, sim_factory=None):
+                 realtime_sim=False, sim_factory=None, simulation_only=False):
         self.camera_src_root = (Path(camera_src_root).resolve(strict=True)
                                 if camera_src_root is not None else None)
         if self.camera_src_root is not None and not self.camera_src_root.is_dir():
@@ -192,6 +192,7 @@ class HALManager:
         self._sim_init_lock = threading.Lock()
         self._sim_factory = sim_factory
         self._realtime_sim = realtime_sim
+        self._simulation_only = simulation_only
         self._sim_running = False
 
     def _start_sim(self):
@@ -238,6 +239,14 @@ class HALManager:
             try:
                 if self._closed:
                     raise RuntimeError("HAL manager is closed")
+                if self._simulation_only:
+                    if operation.startswith(("tcp_", "udp_", "http_", "shell_")):
+                        raise PermissionError("scene instance HAL is simulation-only")
+                    if operation == "camera_open" and not self.is_sim_camera_device(args[0] if args else None):
+                        raise PermissionError("scene instance cameras require a simulation device")
+                    if operation in {"camera_capture", "camera_frame"} and len(args) > 1:
+                        if isinstance(args[1], dict) and args[1].get("src"):
+                            raise PermissionError("scene instance cameras cannot open local files")
                 if operation == "http_open":
                     return self._http_open(*args, loopback_addresses=loopback_addresses)
                 if udp_loopback_only and operation in {"udp_open", "udp_sendto", "udp_recvfrom"}:
@@ -426,6 +435,8 @@ class HALManager:
             if sys.platform != "linux":
                 raise ValueError("legacy /dev I2C/SPI paths are Linux-only; use ftdi://")
             backend, endpoint = "linux", path
+        if self._simulation_only and backend not in {"sim", "virtual"}:
+            raise PermissionError("scene instance buses require simulation or virtual devices")
         key = (kind, backend, endpoint)
         with self._lock:
             if self._closed:

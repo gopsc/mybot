@@ -13,7 +13,8 @@ include tools/bench_dsl_edge.c
 recursive-include tests *.py
 recursive-include demos/udp *.py *.sql *.mt
 recursive-include demos/daemon_reflex *.py *.sql *.mt
-include demos/multi_model_world.toml
+include demos/multi_model_world.toml demos/autonomous_fuxi_world.toml
+include demos/sim_fuxi/fuxi.toml demos/sim_fuxi/fuxi.sql demos/sim_fuxi/autonomous.sql demos/sim_fuxi/_wave.mt
 include demos/sim_planter/planter.toml
 include demos/sim_spider/spider_sim.sql demos/sim_spider/spider_world.toml
 include demos/sim_spider/modules/Camera.py

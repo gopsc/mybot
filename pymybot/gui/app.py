@@ -141,10 +141,12 @@ class ChatTranscript(QTextBrowser):
 class App(QMainWindow):
     closed = Signal()
 
-    def __init__(self, config: GuiConfig, config_path: Path):
+    def __init__(self, config: GuiConfig, config_path: Path, *, world=None):
         super().__init__()
         self.cfg = config
         self.config_path = Path(config_path)
+        workspace = config.workspace or default_workspace()
+        self._launch_world = (_absolute(config.robot, workspace), _absolute(world, workspace)) if world else None
         self.queue = queue.Queue()
         self.serve: ServeClient | None = None
         self.starting = False
@@ -1162,9 +1164,11 @@ class App(QMainWindow):
         return _absolute(self.cfg.robot, self.cfg.workspace or default_workspace())
 
     def _local_world(self, robot):
-        """An adjacent same-stem TOML supplies the world for a local SQL."""
+        """An explicit launch world wins for its robot, then a same-stem TOML."""
         if self._is_dnfs() or not robot or Path(robot).suffix.lower() != ".sql":
             return None
+        if self._launch_world is not None and robot == self._launch_world[0]:
+            return self._launch_world[1]
         world = Path(robot).with_suffix(".toml")
         return str(world) if world.is_file() else None
 
@@ -2522,11 +2526,14 @@ def run_gui(args):
     _check_display()
     path = Path(getattr(args, "config_path", "") or user_config_path())
     config = merge_args(GuiConfig.load(path), args).sanitized()
+    world = getattr(args, "world", None)
+    if world and (config.source != "filesystem" or not config.robot):
+        raise GuiUnavailable("--world requires a local robot; use --source filesystem --robot FILE")
     application = QApplication.instance()
     owns_application = application is None
     if owns_application:
         application = QApplication([sys.argv[0]])
-    window = App(config, path)
+    window = App(config, path, world=world) if world else App(config, path)
     if getattr(args, "send_task", False) and (config.task or "").strip():
         window.pending_task = config.task.strip()
     loop = application if owns_application else QEventLoop()
