@@ -1,6 +1,6 @@
-# World spec schema 草案（DRAFT）
+# World spec schema v1
 
-> 状态：**设计 + 分阶段实施**。P0（回归基线 + 统一装配入口）、Q2（一个世界）、Q3（设备绑定总线）、P1（spec 数据层 + 几何数据化 + snapshot v2）、P1.5（结构成为拓扑权威）、P2（spec 接入运行时）、P3（视图解耦）已实施；P4（通用物理）待办。
+> 状态：**已全部实施**。P0（回归基线 + 统一装配入口）、Q2（一个世界）、Q3（设备绑定总线）、P1（spec 数据层 + 几何数据化 + snapshot v2）、P1.5（结构成为拓扑权威）、P2（spec 接入运行时）、P3（视图解耦）、P4（通用物理）均已实施，各阶段记录见 §8；另有可选 MuJoCo 后端与双指物理爪夹（§4.2）。
 > 目的：把 `sim://` 仿真世界从「一只写死的四足蜘蛛」变成「由声明式数据描述的可扩展物品集合」，并为后续 dnfs 分发留出接口。
 > 日期：2026-12-11 · 关联：[P3 仿真设计](p3-simulation-design.md) · [架构](architecture.md) · [CLI](cli.md)
 
@@ -92,13 +92,13 @@
 | `physics.backend` | str | `kinematic` | `kinematic` 或 `mujoco`（可选依赖） |
 | `physics.model` | str | `quadruped_kinematic` | 轻量支撑算法；`static_support` 仅供 `kinematic` 使用 |
 | `physics.gravity/friction` | float | `9.81/2.5` | 对齐 `SimWorld` |
-| `physics.substep_hz` | float | `120` | 固定子步 |
+| `physics.substep_hz` | float | `120` | 固定子步。**MuJoCo 后端另设 500 Hz 数值稳定性下限**：实际步长取 `1 / max(500, substep_hz)`，不改变外层 `dt`（见 §4.2） |
 | `physics.max_rate` | float | `180.0` | 关节角速度上限（deg/s） |
 | `physics.stance_tolerance` | float | `0.003` | 落足判定 |
 | `physics.hip_arm/limb/body_drop` | float | `0.080/0.068/0.10` | 连杆尺寸（米） |
 | `physics.splay` | float | `10.0` | 中立姿态外倾角（deg） |
-| `physics.stand_height` | float | `0.12` | 站立高度基准（米） |
-| `physics.ground_height` | float | `0.02` | 无腿时身体贴地的高度（米） |
+| `physics.stand_height` | float | `0.12` | 站立高度基准（米）；仅对**有腿**世界生效 |
+| `physics.ground_height` | float | `0.02` | 无腿时身体贴地的高度（米），即无腿世界的支撑高度 |
 | `physics.support_groups` | table | — | `left/right/front/back` 各为 leg id 数组。**可选**：声明后按分组平均计算倾侧；不声明则按腿的安装位置做平面拟合 |
 
 #### 启用 MuJoCo（实验性）
@@ -315,7 +315,7 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 | **P1 数据化** | 实现 spec 解析 + 严格校验 + 组件类型注册表 + `build_rig()`；常量搬进数据；`snapshot` v2 | `tests/test_sim*.py` 全绿；新增 `test_world_spec.py` 覆盖非法键/悬空引用/越界/`(bus,address)` 冲突 |
 | **P2 dnfs** | `dnfs.toml` 加 `world`，复用缓存/指纹/离线回退；spec 与 structure SQL 同样过静态门禁 | `tests/test_dnfs_source.py` 扩展；断网时回退到上次缓存 |
 | **P3 视图解耦** | QML `Repeater3D` 动态实例；相机按 props 渲染；删除 `spider_joint_args` | `test_gui_scene3d.py` / `test_sim_camera.py` 全绿；加一个⑥腿世界能渲染且相机可见新道具 |
-| **P4 物理可插拔** | 通用连杆/约束或接 MuJoCo | 独立设计，不进第一版 |
+| **P4 物理可插拔** | 通用连杆/约束或接 MuJoCo | 已完成，见 §8.8 |
 
 回归基线文件（P0 前置）：`tests/test_sim.py`、`test_sim_physics.py`（8 项，含确定性）、`test_sim_camera.py`（4 项）、`test_sim_demo.py`（3 项）、`test_gui_scene3d.py`（2 项）、`test_gui_jointmap.py`（3 项）。建议新增 `tests/fixtures/sim_baseline.json` 保存中立姿态 + 一次 `step(1.0)` 后的 `snapshot()`，作为「一字节不变」的判定依据。
 
@@ -462,7 +462,7 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 
 | # | 问题 | 我的建议 |
 | --- | --- | --- |
-| Q1 | v1 物理是否仍限定四足运动学？ | **是**。`[physics].model` 只允许 `quadruped_kinematic`，通用物理留给 P4，避免第一版变成研究项目。 |
+| Q1 | v1 物理是否仍限定四足运动学？ | **已被 §4.2 与 §8.8 取代**：`[physics].backend` 可选 `kinematic` / `mujoco`，`[physics].model` 可选 `quadruped_kinematic` / `static_support`。当初限定四足是正确的起步选择，通用物理已按计划在 P4 落地。 |
 | Q2 | P0 是「保留两份 world spec」还是「统一成 spider 一份」？ | ✅ **已决定并实施**（见 §8.2）：一个 rig 同时挂通用设备与 `sim://spider` 专用 PCA9685，总线路径决定命中谁。CLI 与 GUI 共用同一世界；CLI `run` 现在真的驱动关节（行为变化，已在 CHANGELOG 明说）。 |
 | Q3 | 同一 `0x40` 地址冲突怎么解？ | ✅ **已决定并实施**（见 §8.3）：设备严格绑定到自己的总线，HAL 按 `(kind, path, identity)` 查找，`0x40` 在 `sim://spider` 与 `sim://imu` 上是不同设备。手工 `attach()` 的共享设备仍按地址回退。 |
 | Q4 | 呈现参数（颜色/尺寸）是否也放 dnfs？ | **放**。纯数据无执行风险，但 QML delegate 必须内置，`primitive` 与 `color` 走枚举白名单，禁止任意 QML / mesh 路径。 |
@@ -474,4 +474,12 @@ python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml
 
 ## 11. 下一步
 
-本草案评审通过后，建议从 **P0 的回归基线 + rig 统一入口** 开始，一次一个改动，配状态表与文件/行级变更摘要。在此之前不修改任何 `.py` / `.qml` / `.sql` 文件。
+P0–P4 均已落地。当前剩余事项与已知边界：
+
+| # | 事项 | 状态 |
+| --- | --- | --- |
+| 1 | 无腿世界的支撑高度 | 已修复：无腿时支撑高度取 `ground_height`，不再被 `stand_height` 顶起 |
+| 2 | MuJoCo 物理参数 | **未标定**。质量、伺服增益、扭矩与接触参数仍是演示假设，未按真机测量；现有测试断言这些假设下的站立与抓取稳定性边界，不构成真机精度声明 |
+| 3 | 爪夹自主抓取 | 未实现。现有回归只覆盖「预置物块 → 夹紧 → 移位 → 释放」，不含自主寻物与对准 |
+| 4 | MuJoCo 第一人称抓图 | 需要可用的离屏 OpenGL 上下文；纯软件渲染环境下不可用，轻量后端不受影响 |
+| 5 | 真机与仿真结构漂移 | 见 [拓扑推导分析](sim-world-topology-analysis.md) §5。目前靠 `apply_structure` 的交叉校验暴露矛盾，`--sim` 运行模式仍是独立提案 |
