@@ -1,57 +1,37 @@
-# Example dnfs.toml -- operator-owned map from a robot to its dnfs tree nodes.
+# dnfs.toml — operator-owned map from a robot to its qsont.me tree nodes.
 #
-# The pymybot controller can load a robot's structure SQL, drivers and action
-# scripts from the qsont.me tree-notes site ("dnfs") instead of the local
-# filesystem. This mapping is written by the OPERATOR, never by the remote
-# tree, so a hostile node title can never change which code runs as a driver.
-#
+# This mapping is written by the OPERATOR, never by the remote tree, so a hostile
+# node title can never change which code runs as a driver.
 # Default location: ~/.mybot/dnfs.toml
-#   override path with:  --dnfs-config PATH   or env MYBOT_DNFS_CONFIG
-#   override cache root: [server].cache_dir   (default <MYBOT_HOME>/cache/dnfs)
+#   override path with:  --dnfs-config PATH  or env MYBOT_DNFS_CONFIG
 #
-# Read public nodes need no [server] credentials; the whole [server] table is
-# optional. Login is only needed to read private nodes or to push changes:
-# set [server].username and export MYBOT_DNFS_PASSWORD (never store the secret).
+# Read-only loading needs no credentials; the whole [server] table is optional.
+# Login is only needed for private nodes or pushing changes.
 
 [server]
-base_url   = "https://qsont.me"       # site root (default https://qsont.me)
-target_url = "http://127.0.0.1:8006"  # Target-Url header for writes (unused for read-only loading)
-# username = "owner@example.com"      # optional; password comes from MYBOT_DNFS_PASSWORD
-# cache_dir = "~/.mybot/cache/dnfs"   # optional; default is <MYBOT_HOME>/cache/dnfs
+base_url   = "https://qsont.me"
+target_url = "http://127.0.0.1:8006"   # only used for writes; ignored when loading
 
-# --- One [robots.<name>] table per robot --------------------------------------
-# root      : the robot subtree root -- an integer pid, or a title resolved as a
-#             child of pid 0. Copy this from your own tree; this template does
-#             not pin a node id.
-# structure : a structure SQL node, located from root by "/"-separated child
-#             titles, e.g. "<subdir>/<structure>.sql".
-# modules   : driver groups. Each child node's TITLE is used as a module-
-#             relative path, so "<path>/<file>.lua" becomes
-#             <modules>/<path>/<file>.lua.
-# scripts   : action-script groups, written under <scripts>/<subdir>/<title>.
-#             A plain string means { group = <value>, subdir = <value> };
-#             use a table to reproduce an Include layout, e.g.
-#             { group = "<group-title>", subdir = "<subdir>" }.
+# `qing` (pid 869) is the robot subtree root. `Laptap` and `camera` are its
+# children, so paths below are relative to 869.
 #
-# All names below are placeholders. Replace them with nodes from your own
-# tree: this file is the operator-owned mapping, while remote content is
-# untrusted and may change independently of this checkout.
+#   structure : Laptap/camwin.sql  -> Windows PyAV/DirectShow camera (path "0")
+#   modules   : basic              -> built-in Camera.py + shared Lua/Python drivers
+#   scripts   : camera             -> qing/camera/Camera.mt, written to scripts/Camera.mt
 
-[robots.example]
-root      = "<root-title-or-pid>"
-structure = "<subdir>/<structure>.sql"
-modules   = ["<module-group-title>"]
-scripts   = ["<script-group-title>"]
-# Optional: the world spec of the simulated body -- the joints, the legs, the
-# physics, the devices and the scene. It is data, never code: the component
-# behaviour stays in the simulator, so a remote tree cannot introduce new
-# behaviour. The structure stays the authority for the topology; the world
-# adds what a structure cannot say. A malformed world or model is refused
-# before it reaches the cache. Static models referenced by [[instances]]
-# are resolved relative to the world node's directory, not the robot root.
-# world    = "<subdir>/<world>.toml"
-# Optional: Agent prompt layers for this robot (equivalent to --dnfs-prompts).
-# The node's numbered children compose in numeric order. Layer numbers and
-# their content are owned by the operator's dnfs tree, not by this repository;
-# no specific numbering or node path is assumed here.
-# prompts   = "<prompts-node-title-or-id>"
+[robots.sim-spider]
+root      = 1044
+structure = "qing/A2/spider_sim.sql"
+world     = "multi_model_world.toml"
+modules   = ["qing/basic"]
+scripts   = ["qing/spider", "qing/PTU_2", "qing/spider", {group="qing/ipGeo", subdir="ipGeo"}]
+prompts   = "qing/spider_prompts"
+
+[robots.sim-planter]
+root      = 1044
+structure = "qing/F1/famer2.sql"
+world     = "qing/F1/planter.toml"
+modules   = ["qing/basic"]
+scripts   = ["qing/famer"]
+prompts   = "Evelyn/F1_prompts"
+
