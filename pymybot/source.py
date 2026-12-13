@@ -159,6 +159,9 @@ class Layout:
     module_paths: tuple[Path, ...]
     scripts_dir: Path
     world: Path | None = None
+    # Event bindings downloaded for the primary robot, already validated against
+    # ``scripts_dir`` by the loader. None means this robot has no bindings node.
+    bindings: Path | None = None
     # Where relative model paths in ``world`` resolve; the world file names its
     # entries relative to its own dnfs node, cached beside it.
     model_root: Path | None = None
@@ -207,6 +210,8 @@ class RobotSpec:
     # One dnfs node path, or several to compose in the order listed.
     prompts: str | tuple[str, ...] | None = None
     world: str | None = None
+    # One dnfs node path for event bindings (keyboard/camera → local .mt files).
+    bindings: str | None = None
 
 
 @dataclass(frozen=True)
@@ -302,19 +307,23 @@ def _parse_robot(name, entry) -> RobotSpec:
     world = entry.get("world")
     if world is not None and (not isinstance(world, str) or not world.strip()):
         raise SourceError(f"robot {name!r} 'world' must be a non-empty dnfs node path")
+    bindings = entry.get("bindings")
+    if bindings is not None and (not isinstance(bindings, str) or not bindings.strip()):
+        raise SourceError(f"robot {name!r} 'bindings' must be a non-empty dnfs node path")
     return RobotSpec(name=name, root=root, structure=structure,
                      modules=tuple(raw_modules), scripts=scripts, prompts=prompts,
-                     world=world)
+                     world=world, bindings=bindings)
 
 
 class FilesystemSource:
     """The historical behaviour: consume paths exactly as given (no download)."""
 
-    def __init__(self, structure, module_paths=None, scripts_dir=None, world=None):
+    def __init__(self, structure, module_paths=None, scripts_dir=None, world=None, bindings=None):
         self._structure = Path(structure)
         self._module_paths = tuple(Path(p) for p in (module_paths or []))
         self._scripts_dir = Path(scripts_dir) if scripts_dir else self._structure.parent
         self._world = Path(world) if world else None
+        self._bindings = Path(bindings) if bindings else None
 
     def prepare(self, robot: str | None = None) -> Layout:
         if not self._structure.is_file():
@@ -324,10 +333,15 @@ class FilesystemSource:
             if not self._world.is_file():
                 raise SourceError(f"world spec not found: {self._world}")
             world = self._world.resolve()
+        bindings = None
+        if self._bindings is not None:
+            if not self._bindings.is_file():
+                raise SourceError(f"bindings file not found: {self._bindings}")
+            bindings = self._bindings.resolve()
         return Layout(structure=self._structure.resolve(),
                       module_paths=tuple(p.resolve() for p in self._module_paths),
                       scripts_dir=self._scripts_dir.resolve(),
-                      world=world)
+                      world=world, bindings=bindings)
 
 
 class DnfsSource:
@@ -376,6 +390,8 @@ class DnfsSource:
             fingerprint = self._fingerprint(root_id)
             if spec.world:
                 fingerprint = hashlib.sha256(f"{fingerprint}\nworld:{spec.world}".encode()).hexdigest()
+            if spec.bindings:
+                fingerprint = hashlib.sha256(f"{fingerprint}\nbindings:{spec.bindings}".encode()).hexdigest()
             if (not self.refresh and marker.is_file()
                     and marker.read_text(encoding="utf-8") == fingerprint):
                 try:
@@ -547,9 +563,19 @@ class DnfsSource:
                 for path in sorted(folder.rglob("*")):
                     if path.is_file() and not path.name.startswith("."):
                         files[path.relative_to(folder).as_posix()] = path
+        bindings = None
+        if spec.bindings:
+            from .bindings import BindingError, load_bindings
+            bindings = cache / "bindings.toml"
+            if not bindings.is_file():
+                raise SourceError(f"cached bindings missing: {bindings}")
+            try:
+                load_bindings(bindings, scripts_dir=cache / "scripts")
+            except BindingError as exc:
+                raise SourceError(f"cached bindings for robot {spec.name!r} are invalid: {exc}") from None
         return Layout(structure=structure,
                       module_paths=(modules,) if modules.is_dir() else (),
-                      scripts_dir=cache / "scripts", world=world,
+                      scripts_dir=cache / "scripts", world=world, bindings=bindings,
                       model_root=world.parent if world else None,
                       instance_modules=instance_modules)
 
@@ -604,6 +630,18 @@ class DnfsSource:
             group_node = self._resolve_path(root_id, script.group)
             target = scripts_dir / script.subdir if script.subdir else scripts_dir
             self._write_group(group_node, target, relative=False)
+        # bindings: validated against the downloaded scripts before they can
+        # enter the cache, so a remote node cannot point at an arbitrary file.
+        if spec.bindings:
+            from .bindings import BindingError, parse_bindings
+            node = self._resolve_path(root_id, spec.bindings)
+            raw = QsontNotesClient._content_to_bytes(
+                self.client.get_note_content(int(node["id"])), "bindings.toml")
+            try:
+                parse_bindings(raw, scripts_dir=scripts_dir)
+            except BindingError as exc:
+                raise SourceError(f"bindings for robot {spec.name!r} are invalid: {exc}") from exc
+            (build / "bindings.toml").write_bytes(raw)
 
     def _download_instances(self, root_id: int, spec: RobotSpec, world, build: Path) -> None:
         """Fetch each scene instance's structure and every driver it instantiates.

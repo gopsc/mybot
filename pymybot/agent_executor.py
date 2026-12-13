@@ -664,8 +664,14 @@ class RobotExecutor:
 
         return await self._wait(asyncio.wrap_future(self._pool.submit(activate)), propagate=True)
 
-    async def run_gui_script(self, path, *, structure=None, timeout, cancel, **schedule):
-        """Run a local operator-selected MT file on the active virtual robot's owner thread."""
+    async def run_gui_script(self, path, *, structure=None, timeout, cancel, vars=None, **schedule):
+        """Run a local operator-selected MT file on the active virtual robot's owner thread.
+
+        ``vars`` are one-shot bindings from a GUI event (for example the live
+        camera direction). They override the session's static vars for this
+        script only and are validated with the same identifier/text rules.
+        """
+        overrides = _session_vars(vars)
         def run():
             self._owner()
             if self._allow_hardware:
@@ -676,7 +682,8 @@ class RobotExecutor:
                 raise SecurityError("The edited SQL is not the active structure; select it in the toolbar first")
             if read_file(self._robot_path) != self._structure_sql:
                 raise SecurityError("The active structure was changed on disk; reload it before running")
-            return self._robot.run(read_file(path), base_dir=str(path.parent), vars=self._vars,
+            return self._robot.run(read_file(path), base_dir=str(path.parent),
+                                   vars={**self._vars, **overrides},
                                    timeout=timeout, cancel=cancel, **schedule)
 
         return await asyncio.wrap_future(self._pool.submit(run))

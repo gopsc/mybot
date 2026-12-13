@@ -151,8 +151,9 @@ def agent_available():
 def _resolve_dnfs(params, robot, module_paths):
     """Materialise a dnfs robot for an RPC request.
 
-    Returns (structure, mods, scripts, prompts, world, root). The root is
-    the robot's own dnfs node, which its prompt paths are relative to.
+    Returns (structure, mods, scripts, prompts, world, root, bindings). The
+    root is the robot's own dnfs node, which its prompt paths are relative to;
+    bindings is the validated event-binding file for this robot, if any.
     """
     from .source import DnfsSource, SourceError, load_dnfs_config
     robot_name = params.text("dnfsRobot") or robot
@@ -166,7 +167,8 @@ def _resolve_dnfs(params, robot, module_paths):
     prompts = spec.prompts if spec is not None else None
     return (str(layout.structure), [str(path) for path in layout.module_paths],
             str(layout.scripts_dir), prompts, str(layout.world) if layout.world else None,
-            spec.root if spec is not None else None)
+            spec.root if spec is not None else None,
+            str(layout.bindings) if layout.bindings else None)
 
 
 def _world_rig(world_path, structure_text):
@@ -426,8 +428,9 @@ class Server:
                            allowHardware=params.flag("allowHardware"), vars=params.bindings("vars"),
                            world=params.text("world"))
                 dnfs = params.text("source") == "dnfs"
+                bindings = None
                 if dnfs:
-                    path, mods, scripts, _, world, root = await asyncio.to_thread(
+                    path, mods, scripts, _, world, root, bindings = await asyncio.to_thread(
                         _resolve_dnfs, params, path, key["modulePaths"])
                     key.update(robot=path, modulePaths=mods, scriptsDir=scripts,
                                world=key["world"] or world, dnfsRoot=root)
@@ -447,7 +450,8 @@ class Server:
                 self.gui_executor, executor = executor, None
                 self.gui_key, self.active_rig = self._device_key(key), sim
                 self.notify("session", self.status())
-                return {**self.status(), **hardware}
+                return {**self.status(), **hardware,
+                        "bindings": bindings or "", "scriptsDir": key["scriptsDir"] or ""}
             finally:
                 try:
                     if executor is not None:
@@ -457,6 +461,7 @@ class Server:
 
     async def m_gui_run(self, ident, params, cancel):
         generation = params.integer("generation", 1, 2**53, required=True)
+        event_vars = params.bindings("vars")
         path = Path(params.text("input", required=True))
         structure = params.text("structure")
         if not path.is_absolute() or path.suffix.lower() != ".mt":
@@ -477,7 +482,8 @@ class Server:
             if executor is None or generation != self.gui_generation or self.active_rig is None:
                 raise RpcError(WRONG_STATE, "GUI simulator is inactive or changed; reload the structure first")
             outputs = await self.finish(asyncio.create_task(executor.run_gui_script(
-                path, structure=Path(structure) if structure else None, timeout=timeout, cancel=cancel, **schedule)),
+                path, structure=Path(structure) if structure else None, timeout=timeout, cancel=cancel,
+                vars=event_vars, **schedule)),
                 cancel.set)
             return {"outputs": outputs}
 
@@ -916,7 +922,7 @@ class Server:
             "debugToolErrors": params.flag("debugToolErrors"),
         }
         if is_dnfs:
-            structure, mods, scripts_dir, prompts, world, root = _resolve_dnfs(
+            structure, mods, scripts_dir, prompts, world, root, _bindings = _resolve_dnfs(
                 params, key["robot"], key["modulePaths"])
             key["robot"] = structure
             key["modulePaths"] = mods

@@ -148,6 +148,13 @@ View3D {
     // scale. set_scene() raises this; nothing lowers it.
     property bool sceneReady: false
     property real cameraPitch: -24
+    // Live view direction, mirrored from the orbit node for the GUI's event
+    // bindings. OrbitCameraController writes orbit.eulerRotation directly,
+    // breaking any binding on it, so these are assigned from its change signal.
+    // cameraYawDeg is Qt clockwise-from-above; the world convention is its
+    // negative (the same mirror set_pose applies to bodyYaw).
+    property real cameraYawDeg: 0
+    property real cameraPitchDeg: -24
     anchors.fill: parent
     environment: SceneEnvironment {
         clearColor: "#edf0f3"
@@ -166,10 +173,14 @@ View3D {
         x: view.cameraFollowX
         z: view.cameraFollowZ
         Node {
-            id: orbit
-            y: view.cameraHeight
-            eulerRotation.x: view.cameraPitch
-            PerspectiveCamera {
+        id: orbit
+        y: view.cameraHeight
+        eulerRotation.x: view.cameraPitch
+        onEulerRotationChanged: {
+            view.cameraYawDeg = orbit.eulerRotation.y
+            view.cameraPitchDeg = orbit.eulerRotation.x
+        }
+        PerspectiveCamera {
                 id: camera
                 position: Qt.vector3d(0, 0, view.cameraDistance)
             }
@@ -696,6 +707,8 @@ View3D {
         orbit.y = view.cameraHeight
         orbit.eulerRotation.x = view.cameraPitch
         orbit.eulerRotation.y = 0
+        view.cameraYawDeg = 0
+        view.cameraPitchDeg = view.cameraPitch
         camera.position = Qt.vector3d(0, 0, view.cameraDistance)
     }
 }

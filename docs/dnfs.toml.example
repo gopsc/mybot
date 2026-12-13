@@ -27,6 +27,11 @@ modules   = ["qing/basic"]
 scripts   = ["qing/spider", "qing/PTU_2", "qing/spider", {group="qing/ipGeo", subdir="ipGeo"}]
 prompts   = "qing/spider_prompts"
 
+# Optional event bindings delivered with this robot. The file is a dnfs node
+# containing bindings.toml (see docs/gui.md). It follows the current primary
+# robot; scripts must be inside one of the `scripts` groups above.
+#   bindings = "qing/spider_controls.toml"
+
 [robots.sim-planter]
 root      = 1044
 structure = "qing/F1/famer2.sql"

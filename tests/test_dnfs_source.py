@@ -40,6 +40,25 @@ DRIVER_PY = (
 I2C_LUA = "-- fake i2c hal\nfunction build(d) return {result='OK'} end\n"
 JUMP_MT = "@Action\nprobe.x;\n1;\n@\n"
 HEAD_MT = "@Action\nprobe.x;\n2;\n@\n"
+BINDINGS_TOML = (
+    'spec_version = 1\n'
+    '[[binding]]\n'
+    'event = "key"\n'
+    'key = "Ctrl+1"\n'
+    'script = "spider/jump.mt"\n'
+    '[[binding]]\n'
+    'event = "camera_orbit"\n'
+    'script = "spider/head-mv.mt"\n'
+    'yaw_var = "H"\n'
+    'pitch_var = "V"\n'
+)
+BINDINGS_BAD_TOML = (
+    'spec_version = 1\n'
+    '[[binding]]\n'
+    'event = "key"\n'
+    'key = "Ctrl+1"\n'
+    'script = "../evil.mt"\n'
+)
 WORLD_SPEC_TOML = (
     'spec_version = 1\n'
     'name = "unit"\n'
@@ -80,6 +99,8 @@ class FakeDnfs:
         self._add(spider, "jump.mt", JUMP_MT)
         ptu = self._add(mybot, "PTU_2", "# ptu scripts\n")
         self._add(ptu, "head-mv.mt", HEAD_MT)
+        self._add(mybot, "controls.toml", BINDINGS_TOML)
+        self._add(mybot, "bad-controls.toml", BINDINGS_BAD_TOML)
 
     def _children(self, pid):
         return sorted((n for n in self.nodes.values() if n["pid"] == pid), key=lambda n: n["id"])
@@ -155,8 +176,9 @@ def dnfs_server():
         thread.join(timeout=5)
 
 
-def write_config(path, base, cache_dir, *, world=None):
+def write_config(path, base, cache_dir, *, world=None, bindings=None):
     world_line = f'world = "{world}"\n' if world else ""
+    bindings_line = f'bindings = "{bindings}"\n' if bindings else ""
     path.write_text(
         f"""
 [server]
@@ -169,15 +191,15 @@ structure = "A2/spider1.sql"
 modules = ["basic"]
 scripts = ["spider", {{ group = "PTU_2", subdir = "spider" }}]
 prompts = "mybot/spider_prompts"
-{world_line}""",
+{world_line}{bindings_line}""",
         encoding="utf-8",
     )
 
 
-def make_source(dnfs_server, tmp_path, *, refresh=False, world=None):
+def make_source(dnfs_server, tmp_path, *, refresh=False, world=None, bindings=None):
     base, api = dnfs_server
     config_path = tmp_path / "dnfs.toml"
-    write_config(config_path, base, tmp_path / "cache", world=world)
+    write_config(config_path, base, tmp_path / "cache", world=world, bindings=bindings)
     config = load_dnfs_config(config_path)
     return DnfsSource(config, refresh=refresh), api
 
@@ -194,6 +216,34 @@ def test_prepare_materialises_layout(dnfs_server, tmp_path):
     assert (layout.scripts_dir / "spider" / "jump.mt").read_text(encoding="utf-8") == JUMP_MT
     assert (layout.scripts_dir / "spider" / "head-mv.mt").read_text(encoding="utf-8") == HEAD_MT
     assert layout.resolve_input("spider/jump.mt").is_file()
+
+
+def test_bindings_downloaded_and_validated(dnfs_server, tmp_path):
+    from pymybot.bindings import load_bindings
+    source, _ = make_source(dnfs_server, tmp_path, bindings="controls.toml")
+    layout = source.prepare("demo")
+    assert layout.bindings == layout.scripts_dir.parent / "bindings.toml"
+    rules = load_bindings(layout.bindings, scripts_dir=layout.scripts_dir)
+    assert [rule.event for rule in rules] == ["key", "camera_orbit"]
+    assert rules[1].yaw_var == "H" and rules[1].pitch_var == "V"
+
+
+def test_bad_bindings_reject_the_download(dnfs_server, tmp_path):
+    source, _ = make_source(dnfs_server, tmp_path, bindings="bad-controls.toml")
+    with pytest.raises(SourceError, match="bindings.*invalid"):
+        source.prepare("demo")
+
+
+def test_fingerprint_and_cached_only_include_bindings(dnfs_server, tmp_path):
+    source, api = make_source(dnfs_server, tmp_path, bindings="controls.toml")
+    source.prepare("demo")
+    config_path = tmp_path / "dnfs.toml"
+    write_config(config_path, dnfs_server[0], tmp_path / "cache", bindings="controls.toml")
+    cached = DnfsSource(load_dnfs_config(config_path), cached_only=True)
+    notes = api.notes_calls
+    layout = cached.prepare("demo")
+    assert layout.bindings.is_file()
+    assert api.notes_calls == notes
 
 
 def test_cache_hit_skips_redownload(dnfs_server, tmp_path):
@@ -364,7 +414,7 @@ def test_serve_resolve_dnfs_helper(dnfs_server, tmp_path):
     config_path = tmp_path / "dnfs.toml"
     write_config(config_path, base, tmp_path / "cache")
     params = _FakeParams({"dnfsConfig": str(config_path), "dnfsRobot": "demo", "refresh": True})
-    structure, mods, scripts, prompts, world, root = _resolve_dnfs(params, "demo", None)
+    structure, mods, scripts, prompts, world, root, _bindings = _resolve_dnfs(params, "demo", None)
     assert structure.endswith("spider1.sql")
     assert Path(mods[0]).name == "modules"
     assert Path(scripts).name == "scripts"

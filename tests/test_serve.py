@@ -262,6 +262,26 @@ def test_gui_run_moves_the_subscribed_simulator_and_cancel_keeps_it_active(tmp_p
     assert client.close() == 0
 
 
+def test_gui_run_accepts_one_shot_event_vars(tmp_path, client_factory):
+    """Camera/key bindings inject variables without changing the session's vars."""
+    demo = ROOT / "demos" / "sim_spider"
+    robot = tmp_path / "spider.sql"
+    shutil.copy(demo / "spider_sim.sql", robot)
+    script = tmp_path / "angle.mt"
+    script.write_text("@Vars\nname value;\nANGLE 0;\n@\n@Action\ns1.A;\n$(ANGLE);\n@\n", encoding="utf-8")
+    client = client_factory(tmp_path, "--no-agent")
+    load = {"robot": str(robot), "generation": 1, "modulePaths": [str(demo / "modules"),
+            str(ROOT / "tests" / "fixtures" / "basic")], "vars": {"ANGLE": "12"}}
+    client.call("gui.load", load)
+    args = {"input": str(script), "generation": 1, "timeout": 5}
+    result = client.call("gui.run", dict(args, vars={"ANGLE": "37"}))
+    assert result["outputs"] == [{"result": "OK"}]
+    assert client.call("gui.run", args)["outputs"] == [{"result": "OK"}]
+    bad = client.error("gui.run", dict(args, vars={"1bad": "37"}))
+    assert "Unsafe identifier" in bad["message"]
+    assert client.close() == 0
+
+
 def test_gui_scene_streams_autonomous_joint_motion_without_a_player_script(tmp_path, client_factory):
     demo = ROOT / "demos" / "sim_spider"
     client = client_factory(tmp_path, "--no-agent")

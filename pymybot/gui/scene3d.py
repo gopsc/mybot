@@ -283,6 +283,26 @@ class RobotScene3D(QWidget):
         root.setProperty(name, value)
         return True
 
+    def camera_direction(self):
+        """Current view orbit as ``(yaw, pitch)`` in degrees, or None.
+
+        The yaw is mirrored into the world convention (the same sign used for
+        the robot's ``pose.yaw``); pitch is the QML orbit pitch. The QML mirrors
+        the live ``orbit.eulerRotation`` because OrbitCameraController writes
+        that property directly and breaks a declarative binding.
+        """
+        if self.canvas is None:
+            return None
+        root = self.canvas.rootObject()
+        if root is None:
+            return None
+        try:
+            yaw = float(root.property("cameraYawDeg"))
+            pitch = float(root.property("cameraPitchDeg"))
+        except (TypeError, ValueError, RuntimeError):
+            return None
+        return (-yaw, pitch)
+
     def set_joints(self, angles):
         """Drive the four leg rotations from real robot state."""
         values = [float(value) for value in list(angles)[:LEG_COUNT]]

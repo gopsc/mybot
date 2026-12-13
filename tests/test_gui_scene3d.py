@@ -233,6 +233,30 @@ def test_scene3d_can_be_disabled_by_env(monkeypatch):
     assert _use_3d() is False
 
 
+def test_camera_direction_mirrors_qml_orbit(monkeypatch):
+    from pymybot.gui.scene3d import RobotScene3D
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    _app()
+    widget = RobotScene3D()
+    values = {"cameraYawDeg": 35.0, "cameraPitchDeg": -24.0}
+
+    class Root:
+        def property(self, name):
+            return values[name]
+
+    class Canvas:
+        def rootObject(self):
+            return Root()
+
+    widget.canvas = Canvas()
+    assert widget.camera_direction() == (-35.0, -24.0)
+    values["cameraYawDeg"] = -90.0
+    assert widget.camera_direction() == (90.0, -24.0)
+    widget.canvas = None
+    assert widget.camera_direction() is None
+
+
 class _Recorder:
     """Records the properties the scene pushes, without a real Qt canvas."""
 

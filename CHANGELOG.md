@@ -10,6 +10,9 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `--cached-only` (CLI, GUI argv, MCP) reuses a complete dnfs cache without
   contacting the server, and is mutually exclusive with `--refresh`.
+- Event bindings delivered by dnfs per robot: keyboard shortcuts and a
+  throttled 3D camera-orbit trigger run local `.mt` scripts through `gui.run`,
+  with the live camera yaw/pitch injected as one-shot script variables.
 
 ### Changed
 

@@ -109,6 +109,46 @@ its source port), and explicitly enable LAN reception. UDP video is not
 encrypted or authenticated. The listener never starts on its own, and these
 settings apply only to the current app session.
 
+## Event bindings
+
+A dnfs robot can ship a `bindings.toml` node (set `bindings = "<dnfs node path>"`
+on `[robots.<name>]` in `dnfs.toml`). The file follows the active primary
+robot and binds keyboard shortcuts or a throttled 3D camera-orbit trigger to
+local `.mt` scripts from the robot's `scripts` groups:
+
+```toml
+spec_version = 1
+name = "spider-controls"
+
+[[binding]]
+event = "key"
+key = "Ctrl+1"
+script = "spider/std.mt"
+vars = { SPEED = "30" }
+
+[[binding]]
+event = "camera_orbit"
+script = "PTU_2/head-mv.mt"
+throttle_ms = 100
+deadzone_deg = 1.0
+yaw_var = "H"
+pitch_var = "V"
+```
+
+- The script path is relative to the downloaded scripts directory; absolute
+  paths, `..`, URLs and executable content are rejected before caching.
+- At most one `camera_orbit` binding is allowed. It fires while the view is
+  rotating, no more often than `throttle_ms`, and injects the current orbit
+  yaw/pitch as one-shot variables (world yaw convention, degrees).
+- A key press is ignored while an input/editor control has focus, and any key
+  already used by the menu or composer is skipped.
+- Triggers are skipped unless the simulator robot is active and hardware
+  access is off. They never run concurrently with an agent turn or an editor
+  script; a skipped camera event is not queued.
+- Bindings are part of the dnfs fingerprint: use **同步 dnfs** to pick up
+  changes, then reload the structure (F5). Bad files disable bindings only
+  and are reported in the log.
+
 ## Management console
 
 The GUI exposes the backend surface described in [cli.md](cli.md) and

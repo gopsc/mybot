@@ -33,6 +33,7 @@ from ..config import ConfigError as UserConfigError, default_path as user_config
 from .config import GuiConfig, default_workspace, merge_args
 from .dialogs import (AboutDialog, CommandDialog, DoctorDialog, McpConfigDialog,
                       PromptPanel, ResourcePanel, SessionsDialog)
+from .bindings import BindingController
 from .editor import ParallelOptions, ScriptEditorPanel
 from .scene3d import RobotScene3D
 from ..sim import spider_joint_args
@@ -296,6 +297,7 @@ class App(QMainWindow):
         self.center_tabs.setObjectName("centerTabs")
         self.center_tabs.setMinimumWidth(260)
         self.scene3d = RobotScene3D()
+        self.bindings = BindingController(self, self.scene3d, self._fire_binding)
         self.udp_preview = UdpPreview()
         self.center_tabs.addTab(self.scene3d, "3D 场景")
         self.center_tabs.addTab(self.udp_preview, "图传")
@@ -629,6 +631,41 @@ class App(QMainWindow):
                                 robots_root=self._robots_root(), module_paths=self._module_paths(),
                                 camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace),
                                 cached_only=self._is_dnfs())
+
+    def _fire_binding(self, rule, vars):
+        """Dispatch a keyboard/camera binding on the active simulator robot.
+
+        Returns False (and silently skips) when the operator is busy, the
+        structure is not active, or physical hardware access is enabled.
+        """
+        client = self.serve
+        if (self._stopping or client is None or not self._gui_load
+                or self.busy or self._editor_run is not None
+                or self._loading_robot is not None or not self._robot_active
+                or self.hardware_toggle.isChecked() or not self.bindings.scripts_dir):
+            return False
+        script = Path(self.bindings.scripts_dir) / rule.script
+        if not script.is_file():
+            self._log(f"[binding] 脚本不存在：{script}\n")
+            return False
+        params = {"generation": self._preview_id, "input": str(script),
+                  "timeout": self.cfg.timeout, "vars": vars}
+        try:
+            _request_id, future = client.start_request("gui.run", params)
+        except RpcError as exc:
+            self._log(f"[binding] {rule.script}: {exc}\n")
+            return False
+
+        def done(value, error):
+            if error is not None:
+                self._log(f"[binding] {rule.script}: {error}\n")
+                if client is self.serve:
+                    self.scene3d.show_activity(f"绑定动作失败：{rule.script.name}", duration_ms=2500)
+            elif client is self.serve:
+                self.scene3d.show_activity(f"绑定动作完成：{rule.script.name}", duration_ms=2000)
+
+        self._background(lambda: future.result(), done)
+        return True
 
     def _editor_script_opened(self, path):
         if self._loading_robot is None and self._editor_run is None:
@@ -1077,7 +1114,9 @@ class App(QMainWindow):
                 self.scene3d.show_activity(f"结构未激活：{_last_line(reason, 160)}")
                 self._log(f"[gui] 未激活：{reason}\n")
                 self.pending_task = ""
+                self.bindings.shutdown()
                 return
+            self.bindings.configure(value.get("bindings"), value.get("scriptsDir"))
             items = value.get("hardware", [])
             for item in items:
                 QTreeWidgetItem(self.hardware_tree, [item["name"], item["type"], _brief(item["metadata"], 80)])
@@ -2166,6 +2205,7 @@ class App(QMainWindow):
         self._start_timer.stop()
         self._notice_timer.stop()
         self._pump_timer.stop()
+        self.bindings.shutdown()
         self.udp_preview.shutdown()
         for dialog in tuple(self._dialogs):
             dialog.reject()
