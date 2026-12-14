@@ -28,6 +28,9 @@ About dialog mark.
 
 ## What the window contains
 
+The left settings pane and right conversation pane start collapsed so the 3D
+scene has most of the window. Use **展开设置** or **展开对话** to open either pane.
+
 - **Menu bar** — 文件 (workspace, structure, refresh, settings, quit),
   工具 (MCP editor, sessions, diagnostics, resources, session folder, clear/copy
   chat) and 帮助 (docs, about). Most entries have a shortcut; MCP 配置, 会话管理,

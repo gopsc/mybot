@@ -293,7 +293,8 @@ class App(QMainWindow):
         side = QWidget()
         side_scroll.setWidget(side)
         self._build_side(side)
-        body.addWidget(self._collapsible_column("设置", side_scroll, body))
+        settings_column, _ = self._collapsible_column("设置", side_scroll, body, expanded_width=360)
+        body.addWidget(settings_column)
         self.center_tabs = QTabWidget()
         self.center_tabs.setObjectName("centerTabs")
         self.center_tabs.setMinimumWidth(260)
@@ -323,11 +324,12 @@ class App(QMainWindow):
         body.addWidget(self.center_tabs)
         right = QWidget()
         self._build_chat(right)
-        body.addWidget(self._collapsible_column("对话", right, body))
+        chat_column, self._chat_toggle = self._collapsible_column("对话", right, body, expanded_width=520)
+        body.addWidget(chat_column)
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
-        body.setStretchFactor(2, 1)
-        body.setSizes([360, 700, 520])
+        body.setStretchFactor(2, 0)
+        body.setSizes([body.widget(0).maximumWidth(), 1500, body.widget(2).maximumWidth()])
 
         self.status_state = _label()
         self.status_agent = _label()
@@ -353,17 +355,21 @@ class App(QMainWindow):
                   "starting": " · 启动中", "stopping": " · 停止中", "error": " · 异常"}
         self.center_tabs.setTabText(index, "图传" + suffix.get(state, ""))
 
-    def _collapsible_column(self, title, content, splitter):
+    def _collapsible_column(self, title, content, splitter, *, expanded_width):
         column = QWidget()
         layout = QVBoxLayout(column)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         toggle = QToolButton(column)
-        toggle.setText(f"折叠{title}")
+        toggle.setText(f"展开{title}")
         toggle.setCheckable(True)
+        toggle.setChecked(True)
         layout.addWidget(toggle, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(content, 1)
-        expanded_width = 0
+        content.hide()
+        toggle.ensurePolished()
+        collapsed_width = toggle.sizeHint().width()
+        column.setMaximumWidth(collapsed_width)
 
         def set_collapsed(collapsed):
             nonlocal expanded_width
@@ -374,7 +380,7 @@ class App(QMainWindow):
             toggle.setText(f"{'展开' if collapsed else '折叠'}{title}")
             content.setVisible(not collapsed)
             if collapsed:
-                width = toggle.sizeHint().width()
+                width = collapsed_width
                 column.setMaximumWidth(width)
             else:
                 column.setMaximumWidth(16777215)
@@ -387,7 +393,7 @@ class App(QMainWindow):
             splitter.setSizes(sizes)
 
         toggle.toggled.connect(set_collapsed)
-        return column
+        return column, toggle
 
     def _build_menu(self):
         def action(menu, text, slot, shortcut=None):
@@ -640,6 +646,7 @@ class App(QMainWindow):
         if roots != self._resource_roots:
             self._resource_roots = roots
             self.resources.set_roots(*roots)
+        self._chat_toggle.setChecked(False)
         self.notebook.setCurrentWidget(self.resources)
         self.resources.ensure_loaded()
 
@@ -812,6 +819,7 @@ class App(QMainWindow):
     def show_editor(self):
         if self._stopping:
             return
+        self._chat_toggle.setChecked(False)
         self.sync_editor()
         self.notebook.setCurrentWidget(self.editor)
 

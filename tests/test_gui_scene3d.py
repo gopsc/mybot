@@ -196,6 +196,11 @@ def test_simulator_side_columns_collapse_independently(monkeypatch, tmp_path):
         splitter = app.center_tabs.parentWidget()
         settings = splitter.widget(0).findChild(QToolButton)
         dialogue = splitter.widget(2).findChild(QToolButton)
+        assert settings.text() == "展开设置" and dialogue.text() == "展开对话"
+        assert not app.hardware_tree.isVisible() and not app.task_box.isVisible()
+        settings.click()
+        dialogue.click()
+        qapp.processEvents()
         initial_width = app.scene3d.width()
         app.task_box.setPlainText("保留草稿")
         settings.click()

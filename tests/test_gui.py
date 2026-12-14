@@ -1877,6 +1877,35 @@ def test_splash_can_be_disabled(monkeypatch):
     assert gui_app._splash_enabled(SimpleNamespace()) is False
 
 
+def test_sidebars_start_collapsed_and_expand_independently(ui, qapp):
+    from PySide6.QtWidgets import QToolButton
+
+    _gui, app = ui
+    splitter = app.center_tabs.parentWidget()
+    left, right = splitter.widget(0), splitter.widget(2)
+    settings, chat = (column.findChild(QToolButton) for column in (left, right))
+    assert (settings.text(), chat.text()) == ("展开设置", "展开对话")
+    assert settings.isChecked() and chat.isChecked()
+    assert not app.hardware_tree.isVisible() and not app.task_box.isVisible()
+    initial = splitter.sizes()
+    assert initial[1] > sum(initial[::2])
+
+    for index, toggle, content, other in ((0, settings, app.hardware_tree, app.task_box),
+                                         (2, chat, app.task_box, app.hardware_tree)):
+        toggle.click()
+        qapp.processEvents()
+        assert content.isVisible() and not other.isVisible()
+        assert splitter.sizes()[index] > initial[index]
+        assert splitter.sizes()[1] < initial[1]
+        toggle.click()
+        qapp.processEvents()
+        assert not content.isVisible()
+        assert splitter.sizes() == initial
+
+    app.show_editor()
+    assert app.editor.isVisible() and not app.hardware_tree.isVisible()
+
+
 def test_bindings_menu_tracks_configure(ui, tmp_path, interact):
     """The Tools action opens a live report of the current robot's bindings."""
     _gui, app = ui
