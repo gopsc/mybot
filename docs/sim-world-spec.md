@@ -165,7 +165,7 @@ v1 注册表：
 
 `[view]`：只描述**部件类型 + 位姿 + 尺寸 + 命名色**，QML delegate 仍内置。v1 不做逐颗螺丝建模——gimbal 的层次结构由内置 delegate 固定，参数来自 spec。`view.order` 显式列出腿的渲染顺序，**取代 `spider_joint_args()` 的隐式重排**。
 
-> **现状事实核查**：`render_camera` 的四根柱子在**米**制坐标 `(±2.2, 4.5/8.0)`；`robot_scene.qml:378-407` 的地面标记在**毫米**制坐标 `(±600, ±600)`（即 ±0.6 m），色值也不同。二者是**两组独立物品**，不能假设等价。v1 如实保留两组 `props`，P3 再决定是否统一。
+指定 `primary` 的场景可在入口显式声明 `[[props]]`；坐标是世界坐标，列表替换主模型的道具（`props = []` 可明确清空）。省略时保留主模型原有的地面标记，但不继承 `camera_pillar`。相机标定请使用 [`camera_calibration_world.toml`](../demos/camera_calibration_world.toml)，该入口独立声明四根柱子。单文件世界仍可声明自己的道具。
 
 ---
 

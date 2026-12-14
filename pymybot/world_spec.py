@@ -328,7 +328,8 @@ class WorldSpec:
 _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
                    "limits", "state", "physics", "joints", "legs", "devices",
                    "bindings", "props", "camera", "view", "instances", "primary")
-_SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt", "physics", "view")
+_SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt",
+               "physics", "view", "props")
 _ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
 _BODY_SCALARS = ("chassis_mass", "hip_mass", "thigh_mass", "hip_radius", "thigh_radius",
                  "servo_kp", "servo_kv", "max_torque")
@@ -1004,7 +1005,10 @@ def _build_spec(document, model_resolver, structure_resolver=None):
         framing = ("camera_distance", "camera_height", "camera_pitch")
         _reject_unknown(view, framing, "scene.view")
         validated_view = _parse_view(view, (), (), "scene.view")
-        return replace(robot, name=name, description=description, state=state, dt=dt,
+        # Keep legacy floor markers, but never inherit camera targets from a model.
+        props = (_parse_props(document["props"], robot.limits, "scene.props")
+                 if "props" in document else tuple(p for p in robot.props if p.kind != "camera_pillar"))
+        return replace(robot, name=name, description=description, state=state, dt=dt, props=props,
                        view=replace(robot.view, **{key: getattr(validated_view, key) for key in view}),
                        shape=replace(robot.shape, physics=physics),
                        instances=tuple(instance for instance in instances if instance.id != primary))

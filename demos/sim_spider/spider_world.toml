@@ -199,35 +199,6 @@ kv = 0.009
 #   pose-0 (0x40, sim://imu) · servo-0 (0x20, sim://servo)
 #   pca9685-0 (0x40, sim://spider) + 14 路通道 -> s1..s14
 
-# 4 根相机标定柱：前后各两根，颜色两两不同，转一圈能看出视差。
-[[props]]
-id = "pillar_ne_near"
-kind = "camera_pillar"
-position = [2.2, 0.0, 4.5]
-height = 1.4
-color = "amber"
-
-[[props]]
-id = "pillar_nw_near"
-kind = "camera_pillar"
-position = [-2.2, 0.0, 4.5]
-height = 1.4
-color = "sky"
-
-[[props]]
-id = "pillar_ne_far"
-kind = "camera_pillar"
-position = [2.2, 0.0, 8.0]
-height = 1.4
-color = "green"
-
-[[props]]
-id = "pillar_nw_far"
-kind = "camera_pillar"
-position = [-2.2, 0.0, 8.0]
-height = 1.4
-color = "red"
-
 # 4 个地面标记：贴着机身四角，公转时能看出地面在动。
 [[props]]
 id = "marker_ne"

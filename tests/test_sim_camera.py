@@ -12,6 +12,13 @@ DEMO = Path(__file__).resolve().parents[1] / "demos" / "sim_spider"
 BASIC = Path(__file__).resolve().parent / "fixtures" / "basic"
 
 
+def _calibration_targets(rig):
+    from pymybot.world_spec import load_world_spec
+
+    rig.world.props = load_world_spec(DEMO.parent / "camera_calibration_world.toml").props
+    return rig
+
+
 def test_hal_sim_camera_renders_png():
     hal = HALManager(sim=default_spider_rig())
     handle = hal.call("camera_open", "sim://spider", 320, 240)
@@ -32,7 +39,7 @@ def test_hal_uses_camera_spec_and_joint_id_even_without_gimbal_object():
 
     spec = _spider_spec()
     camera = replace(spec.camera, yaw_joint="s1", width=48, height=32)
-    rig = build_rig_from_spec(replace(spec, camera=camera, limits={"max_objects": 1}))
+    rig = _calibration_targets(build_rig_from_spec(replace(spec, camera=camera, limits={"max_objects": 1})))
     hal = HALManager(sim=rig)
     handle = hal.call("camera_open", "sim://spider")
     first = hal.call("camera_capture", handle)
@@ -50,7 +57,7 @@ def test_camera_combines_body_radians_with_servo_degrees(monkeypatch):
 
     from pymybot.sim import render_camera
 
-    rig = default_spider_rig()
+    rig = _calibration_targets(default_spider_rig())
     world = rig.world
     real_sample = world._calm_state_locked
     lock = world._lock

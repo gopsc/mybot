@@ -181,6 +181,35 @@ def test_scene_primary_owns_joints_physics_and_spawn():
         parse_world_spec(scene, model_resolver=lambda _: MODEL)
 
 
+def test_scene_props_are_explicit_and_do_not_inherit_old_camera_targets():
+    scene = 'spec_version = 1\nname = "scene"\nprimary = "pot-a"\n'
+    old_target = ('\n[[props]]\nid = "old-pillar"\nkind = "camera_pillar"\n'
+                  'position = [0, 0, 2]\nheight = 1.4\n')
+    old_marker = ('\n[[props]]\nid = "marker"\nkind = "floor_marker"\n'
+                  'position = [0.6, 0.001, 0.6]\n')
+    source = MINIMAL + old_target + old_marker
+
+    def parse(props=""):
+        return parse_world_spec(scene + props + PLACEMENT, model_resolver=lambda _: source)
+
+    assert [prop.id for prop in parse_world_spec(source).props] == ["old-pillar", "marker"]
+    assert [prop.id for prop in parse().props] == ["marker"]
+    assert parse("props = []\n").props == ()
+    explicit = parse(old_target.replace("old-pillar", "scene-pillar"))
+    assert [(prop.id, prop.position) for prop in explicit.props] == [("scene-pillar", (0, 0, 2))]
+    with pytest.raises(WorldSpecError, match=r"scene\.props.*duplicates"):
+        parse(old_target * 2)
+
+
+@pytest.mark.parametrize("entry", ["multi_model_world.toml", "autonomous_fuxi_world.toml",
+                                  "claw_world.toml", "sim_spider/spider_world.toml"])
+def test_ordinary_spider_scenes_keep_floor_markers_but_no_camera_pillars(entry):
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    spec = load_world_spec(demo / entry)
+    assert [prop.kind for prop in spec.props] == ["floor_marker"] * 4
+    assert [prop.kind for prop in _spider_spec().props] == ["floor_marker"] * 4
+
+
 def test_instance_structures_require_explicit_local_resolution():
     demo = Path(__file__).resolve().parents[1] / "demos"
     entry = demo / "autonomous_fuxi_world.toml"

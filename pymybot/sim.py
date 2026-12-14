@@ -113,15 +113,7 @@ _LEG_ORDER = ("rb", "lb", "lf", "rf")
 _LEG_ROLES = ("hip", "thigh", "claw")
 _GIMBAL_JOINTS = (("gimbal.yaw", "gimbal_yaw"), ("gimbal.pitch", "gimbal_pitch"))
 
-# Scene props, in metres: the four pillars the camera draws and the four floor
-# markers the 3D scene draws. They were separate hard-coded lists; the camera
-# uses metres and the scene used millimetres, so both are metres here.
-_CAMERA_PILLARS = (
-    ("pillar_ne_near", (2.2, 0.0, 4.5), 1.4, "amber"),
-    ("pillar_nw_near", (-2.2, 0.0, 4.5), 1.4, "sky"),
-    ("pillar_ne_far", (2.2, 0.0, 8.0), 1.4, "green"),
-    ("pillar_nw_far", (-2.2, 0.0, 8.0), 1.4, "red"),
-)
+# Legacy demo floor markers, in metres. Camera targets belong to a calibration scene.
 _FLOOR_MARKERS = (
     ("marker_ne", (0.6, 0.001, 0.6), None, "amber"),
     ("marker_nw", (-0.6, 0.001, 0.6), None, "sky"),
@@ -185,12 +177,9 @@ def _spider_spec():
     )
     bindings = tuple(BindingSpec(device="pca9685-0", channel=channel, joint=servo)
                       for servo, channel in SPIDER_SERVO_CHANNELS)
-    props = tuple(PropSpec(id=name, kind="camera_pillar", position=position,
-                            height=height, color=color)
-                  for name, position, height, color in _CAMERA_PILLARS)
-    props += tuple(PropSpec(id=name, kind="floor_marker", position=position,
-                             height=height, color=color)
-                   for name, position, height, color in _FLOOR_MARKERS)
+    props = tuple(PropSpec(id=name, kind="floor_marker", position=position,
+                           height=height, color=color)
+                  for name, position, height, color in _FLOOR_MARKERS)
     index_to_servo = {joint.index: joint.id for joint in shape.joints}
     camera = CameraSpec(id="spider_cam", yaw_joint=index_to_servo[12],
                         pitch_joint=index_to_servo[13], width=640, height=480)

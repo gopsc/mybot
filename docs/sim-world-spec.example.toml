@@ -277,39 +277,7 @@ device = "pca9685-0"
 channel = 2
 joint = "s10"
 
-# ---- 静态物品: 相机与 3D 场景共用。position 一律米 ----
-# camera_pillar 对应 render_camera() 的四根彩色立柱（线段，height = 1.4 m）。
-# floor_marker 对应 robot_scene.qml:378-407 的地面标记（原 ±600 mm，此处 ±0.6 m）。
-# 两组物品在现状中坐标/色值都不同，v1 如实保留，不假设等价。
-
-[[props]]
-id = "pillar_ne_near"
-kind = "camera_pillar"
-position = [2.2, 0.0, 4.5]
-height = 1.4
-color = "amber"
-
-[[props]]
-id = "pillar_nw_near"
-kind = "camera_pillar"
-position = [-2.2, 0.0, 4.5]
-height = 1.4
-color = "sky"
-
-[[props]]
-id = "pillar_ne_far"
-kind = "camera_pillar"
-position = [2.2, 0.0, 8.0]
-height = 1.4
-color = "green"
-
-[[props]]
-id = "pillar_nw_far"
-kind = "camera_pillar"
-position = [-2.2, 0.0, 8.0]
-height = 1.4
-color = "red"
-
+# ---- 地面标记：position 一律米。相机标定柱见 demos/camera_calibration_world.toml ----
 [[props]]
 id = "marker_ne"
 kind = "floor_marker"
