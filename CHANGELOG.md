@@ -17,6 +17,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   script, injected variables and the camera throttle/dead zone, plus every rule
   dropped at load time with its reason. The rule list was previously invisible —
   the log only counted how many had loaded.
+- `mode = "keep"` for key bindings: holding the key repeats the script, but
+  only after the previous run ended, so a slow action never queues runs. The
+  optional `final` script runs once when the key is released, after whatever
+  is in flight ends.
 
 ### Changed
 
@@ -30,8 +34,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Camera-orbit bindings inject the view angles in the orbit frame the 3D
   gimbal already uses, so a head PTU turns the way the view turns; previously
   only the yaw was mirrored and it came out reversed.
-- Holding a bound key runs its script once: auto-repeat presses are consumed
-  instead of starting runs the busy gate would drop one by one.
+- Holding a bound `press` key runs its script once: auto-repeat presses are
+  consumed instead of starting runs the busy gate would drop one by one.
 - Rules dropped at load time (invalid key, key owned by a menu action or a
   widget shortcut, duplicate camera binding) are logged, and clearing a
   robot's bindings releases the old rules instead of keeping them installed.

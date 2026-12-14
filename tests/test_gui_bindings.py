@@ -2,7 +2,7 @@ import pytest
 
 pytest.importorskip("PySide6.QtWidgets")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QKeyEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit  # noqa: E402
 
@@ -152,6 +152,180 @@ def test_held_key_fires_once(app, tmp_path, monkeypatch):
     assert fired == [{}]
     assert controller.eventFilter(window, press) is True
     assert len(fired) == 2
+
+
+class Runner:
+    """A fire callback handing out unique tokens, so completions are testable."""
+
+    def __init__(self):
+        self.runs = []
+        self.accept = True
+        self.token = 0
+
+    def __call__(self, rule, vars):
+        if not self.accept:
+            return False
+        self.token += 1
+        self.runs.append((self.token, rule.script, dict(vars)))
+        return self.token
+
+    def scripts(self):
+        return [script for _token, script, _vars in self.runs]
+
+    def last_token(self):
+        return self.runs[-1][0]
+
+
+def keep_config(tmp_path, extra=""):
+    """A hold-to-repeat rule on Ctrl+1 that ends with a.mt / b.mt."""
+    for name in ("a.mt", "b.mt"):
+        (tmp_path / name).write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    (tmp_path / "bindings.toml").write_text(
+        'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n'
+        'mode = "keep"\nvars = {SPEED = "30"}\n' + extra, encoding="utf-8")
+    return tmp_path / "bindings.toml"
+
+
+def key_event(kind, key=Qt.Key.Key_1, modifier=Qt.KeyboardModifier.ControlModifier, repeat=False):
+    return QKeyEvent(kind, key, modifier, "", repeat)
+
+
+def test_keep_repeats_only_after_the_run_ends(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress)) is True
+    assert runner.scripts() == ["a.mt"]
+    assert runner.runs[0][2] == {"SPEED": "30"}
+
+    # Holding produces auto-repeat, and pressing again while the run is in
+    # flight must not queue a second one.
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress, repeat=True))
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    assert runner.scripts() == ["a.mt"]
+
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "a.mt"]
+
+    # Releasing mid-run waits for the repetition to end, then runs the final.
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease)) is True
+    assert runner.scripts() == ["a.mt", "a.mt"]
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "a.mt", "b.mt"]
+    # The final run is not itself a repetition.
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "a.mt", "b.mt"]
+
+
+def test_keep_runs_final_once_when_nothing_is_in_flight(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    # The press was dropped by the busy gate, so the release has nothing to
+    # wait for and the final action runs straight away.
+    runner.accept = False
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    assert runner.scripts() == []
+    runner.accept = True
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease))
+    assert runner.scripts() == ["b.mt"]
+
+
+def test_keep_press_during_final_resumes_the_loop(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease))
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "b.mt"]
+    # Pressed again while the final action runs: no queue, then the loop
+    # continues as soon as that action ends.
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    assert runner.scripts() == ["a.mt", "b.mt"]
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "b.mt", "a.mt"]
+
+
+def test_keep_without_final_just_stops(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease))
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt"]
+
+
+def test_release_is_recognised_when_a_modifier_goes_up_first(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    # Ctrl released before 1: the bare Ctrl release matches nothing, and the
+    # following bare "1" still has to end the hold.
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease, Qt.Key.Key_Control,
+                                             Qt.KeyboardModifier.NoModifier))
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease, Qt.Key.Key_1,
+                                                   Qt.KeyboardModifier.NoModifier)) is True
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "b.mt"]
+
+
+def test_losing_focus_drops_the_hold_without_a_final_run(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    # Qt never delivers the release for a key held across an alt-tab, so the
+    # hold has to be dropped without running a motion script behind the
+    # operator's back.
+    assert controller.eventFilter(window, QEvent(QEvent.Type.ApplicationDeactivate)) is False
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt"]
+
+
+def test_completion_of_a_forgotten_run_is_ignored(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    token = runner.last_token()
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    controller.completed(token)  # a run that outlived its rules
+    assert runner.scripts() == ["a.mt"]
+
+
+def test_panel_shows_the_hold_and_its_final_action(app, tmp_path):
+    from pymybot.gui.bindings import BindingPanel
+    from pymybot.bindings import parse_bindings
+    rules = parse_bindings('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\n'
+                           'script = "a.mt"\nmode = "keep"\nfinal = "b.mt"\nvars = {SPEED = "30"}')
+    panel = BindingPanel()
+    panel.set_rules(rules, (), tmp_path / "bindings.toml")
+    assert panel.list.item(0).text() == "Ctrl+1 → a.mt · 按住重复 · 松开后 b.mt · SPEED=30"
+    assert panel.note.text() == "按键 1 条、其中按住 1 条"
 
 
 def test_camera_binding_merges_rule_vars_with_direction(app, tmp_path, monkeypatch):

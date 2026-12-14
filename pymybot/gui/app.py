@@ -646,8 +646,10 @@ class App(QMainWindow):
     def _fire_binding(self, rule, vars):
         """Dispatch a keyboard/camera binding on the active simulator robot.
 
-        Returns False (and silently skips) when the operator is busy, the
-        structure is not active, or physical hardware access is enabled.
+        Returns the request id — the token a ``keep`` rule needs to know when
+        its run ended — or False when the trigger was dropped because the
+        operator is busy, the structure is not active, or hardware access is
+        enabled.
         """
         client = self.serve
         if (self._stopping or client is None or not self._gui_load
@@ -662,21 +664,26 @@ class App(QMainWindow):
         params = {"generation": self._preview_id, "input": str(script),
                   "timeout": self.cfg.timeout, "vars": vars}
         try:
-            _request_id, future = client.start_request("gui.run", params)
+            request_id, future = client.start_request("gui.run", params)
         except RpcError as exc:
             self._log(f"[binding] {rule.script}: {exc}\n")
             return False
 
         def done(value, error):
+            # Advance a held rule before reporting: a keep rule's next run is
+            # driven by this completion, not by the key repeating.
+            self.bindings.completed(request_id)
+            # ``rule.script`` is the normalized relative path text, not a Path.
+            name = Path(rule.script).name
             if error is not None:
                 self._log(f"[binding] {rule.script}: {error}\n")
                 if client is self.serve:
-                    self.scene3d.show_activity(f"绑定动作失败：{rule.script.name}", duration_ms=2500)
+                    self.scene3d.show_activity(f"绑定动作失败：{name}", duration_ms=2500)
             elif client is self.serve:
-                self.scene3d.show_activity(f"绑定动作完成：{rule.script.name}", duration_ms=2000)
+                self.scene3d.show_activity(f"绑定动作完成：{name}", duration_ms=2000)
 
         self._background(lambda: future.result(), done)
-        return True
+        return request_id
 
     def _editor_script_opened(self, path):
         if self._loading_robot is None and self._editor_run is None:

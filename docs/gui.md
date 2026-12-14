@@ -127,6 +127,14 @@ script = "spider/std.mt"
 vars = { SPEED = "30" }
 
 [[binding]]
+event = "key"
+key = "Ctrl+2"
+script = "spider/walk.mt"
+mode = "keep"
+final = "spider/stand.mt"
+vars = { SPEED = "30" }
+
+[[binding]]
 event = "camera_orbit"
 script = "PTU_2/head-mv.mt"
 throttle_ms = 100
@@ -143,8 +151,17 @@ pitch_var = "V"
   gimbal uses, so a head PTU script can pass them on unchanged).
 - A key press is ignored while an input/editor control has focus, and any key
   already used by a menu action, a widget shortcut or the composer is skipped.
-- A held key fires once: auto-repeat presses are consumed without starting
-  another run.
+- `mode = "press"` (the default) runs the script once per press: auto-repeat
+  presses are consumed without starting another run, and a press that arrives
+  while the script is still running is not queued.
+- `mode = "keep"` repeats the script for as long as the key is held, but the
+  next run only starts once the previous one finished, so a slow action never
+  accumulates a backlog. Releasing the key runs the optional `final` script
+  once whatever is in flight ends; if nothing is running, `final` runs
+  immediately. `final` requires `mode = "keep"`.
+- A hold that outlives the window's focus is dropped without running `final`:
+  Qt never delivers the release for a key held across an alt-tab, and starting
+  a motion script behind the operator's back is worse than stopping in place.
 - Triggers are skipped unless the simulator robot is active and hardware
   access is off. They never run concurrently with an agent turn or an editor
   script; a skipped camera event is not queued, and the first skipped run of a
@@ -153,9 +170,10 @@ pitch_var = "V"
   changes, then reload the structure (F5). Bad files disable bindings only
   and are reported in the log; every rule dropped at load time is logged too.
 - The **事件绑定** panel under the hardware tree lists the rules that actually
-  took effect — trigger, script, injected variables, throttle and dead zone —
-  plus every rule dropped at load time with its reason. **复制路径** puts the
-  `bindings.toml` path on the clipboard so the file can be edited in place.
+  took effect — trigger, script, hold mode and its final action, injected
+  variables, throttle and dead zone — plus every rule dropped at load time with
+  its reason. **复制路径** puts the `bindings.toml` path on the clipboard so the
+  file can be edited in place.
 
 ## Management console
 

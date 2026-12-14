@@ -4,6 +4,12 @@ The config is remote content (dnfs), so it is data only: no code, no paths
 outside the robot's scripts directory, no URL/exec fields. The GUI turns a
 parsed rule into a QShortcut or a throttled camera poll, and passes the rule's
 variables plus the live camera direction to ``gui.run`` as one-shot vars.
+
+A key rule runs in one of two modes. ``press`` (the default) is one run per
+press: the action runs to completion on its own. ``keep`` repeats the action
+for as long as the key is held, but only after the previous run finished, and
+optionally runs one ``final`` action once the key is released. The rule is
+still data — the state machine lives in the GUI dispatcher.
 """
 from __future__ import annotations
 
@@ -20,6 +26,9 @@ MAX_VARS = 16
 MAX_SCRIPT = 240
 MAX_KEY = 64
 MAX_NAME = 64
+
+#: Key modes: one run per press, or repeat while held with an optional final run.
+KEY_MODES = ("press", "keep")
 
 _KEY_PART = re.compile(r"(?:Ctrl|Control|Shift|Alt|Meta|[A-Za-z0-9]|F(?:[1-9]|1[0-9]|2[0-9]|3[0-5])|"
                        r"Return|Enter|Space|Tab|Esc|Escape|Backspace|Delete|Del|Insert|Home|End|"
@@ -40,12 +49,14 @@ class BindingRule:
     deadzone_deg: float = 1.0
     yaw_var: str = "CAM_YAW"
     pitch_var: str = "CAM_PITCH"
+    mode: str = "press"
+    final: str = ""
 
     def as_dict(self):
         return {"event": self.event, "script": self.script, "key": self.key,
                 "vars": dict(self.vars), "throttle_ms": self.throttle_ms,
                 "deadzone_deg": self.deadzone_deg, "yaw_var": self.yaw_var,
-                "pitch_var": self.pitch_var}
+                "pitch_var": self.pitch_var, "mode": self.mode, "final": self.final}
 
 
 def _table(value, where):
@@ -150,7 +161,8 @@ def parse_bindings(text, *, scripts_dir=None):
         where = f"bindings.binding[{index}]"
         item = _table(item, where)
         _reject_unknown(item, ("event", "key", "script", "vars", "throttle_ms",
-                               "deadzone_deg", "yaw_var", "pitch_var"), where)
+                               "deadzone_deg", "yaw_var", "pitch_var", "mode",
+                               "final"), where)
         event = item.get("event")
         if event not in {"key", "camera_orbit"}:
             raise BindingError(f"{where}.event must be 'key' or 'camera_orbit'")
@@ -162,11 +174,22 @@ def parse_bindings(text, *, scripts_dir=None):
             key = _key(item.get("key"), f"{where}.key")
             if key in seen_keys:
                 raise BindingError(f"{where}.key duplicates another key binding: {key}")
+            mode = item.get("mode", "press")
+            if mode not in KEY_MODES:
+                raise BindingError(f"{where}.mode must be one of: {', '.join(KEY_MODES)}")
+            final = ""
+            if "final" in item:
+                if mode != "keep":
+                    raise BindingError(f"{where}.final requires mode = 'keep'")
+                final = _script(item["final"], f"{where}.final", scripts_dir)
             seen_keys.add(key)
-            rules.append(BindingRule(event=event, script=script, key=key, vars=static))
+            rules.append(BindingRule(event=event, script=script, key=key, vars=static,
+                                     mode=mode, final=final))
             continue
         if "key" in item:
             raise BindingError(f"{where}: key is not allowed on camera_orbit bindings")
+        if "mode" in item or "final" in item:
+            raise BindingError(f"{where}: mode and final are not allowed on camera_orbit bindings")
         seen_camera += 1
         if seen_camera > 1:
             raise BindingError("bindings allows at most one camera_orbit binding")

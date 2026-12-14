@@ -1892,3 +1892,39 @@ def test_bindings_panel_tracks_configure(ui, tmp_path):
     # Clearing the robot's bindings empties the panel instead of keeping stale rules.
     app.bindings.shutdown()
     assert app.bindings_panel.list.count() == 0
+
+
+def test_keep_binding_refires_only_after_its_run_completes(ui, tmp_path, monkeypatch):
+    """A keep rule is driven by run completion, so the app must return its token."""
+    _gui, app = ui
+    for name in ("a.mt", "b.mt"):
+        (tmp_path / name).write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    path = tmp_path / "bindings.toml"
+    path.write_text('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+Alt+Shift+9"\n'
+                    'script = "a.mt"\nmode = "keep"\nfinal = "b.mt"\nvars = {SPEED = "30"}\n',
+                    encoding="utf-8")
+    client = FakeClient()
+    monkeypatch.setattr(app, "serve", client)
+    monkeypatch.setattr(app, "_gui_load", True)
+    monkeypatch.setattr(app, "_robot_active", True)
+    monkeypatch.setattr(app, "busy", False)
+    completions = []
+    # Keep the run's completion under test control instead of a background thread.
+    monkeypatch.setattr(app, "_background", lambda fn, done=None, **kw: completions.append(done))
+    app.bindings.configure(path, tmp_path)
+    rule = app.bindings.rules[0]
+
+    def started():
+        return [Path(params["input"]).name for _method, params in client.requests]
+
+    app.bindings._press("Ctrl+Alt+Shift+9", rule)
+    assert started() == ["a.mt"]
+    assert client.requests[0][1]["vars"] == {"SPEED": "30"}
+    completions.pop()(None, None)  # the run ended, the key is still held
+    assert started() == ["a.mt", "a.mt"]
+    app.bindings._release("Ctrl+Alt+Shift+9")
+    assert started() == ["a.mt", "a.mt"]
+    completions.pop()(None, None)  # the last repetition ended, so the final runs
+    assert started() == ["a.mt", "a.mt", "b.mt"]
+    completions.pop()(None, None)
+    assert started() == ["a.mt", "a.mt", "b.mt"]

@@ -4,9 +4,19 @@ The controller is a thin dispatcher: it reads the validated rules from
 ``pymybot.bindings``, matches key presses through an application event filter
 and polls the 3D scene's orbit angle. Every trigger goes through the caller's
 ``fire(rule, vars)`` callback, which owns the RPC and the busy/permission
-checks. Keys pressed in text/edit controls are never stolen, and a held key
-fires exactly once: auto-repeat presses are swallowed instead of starting
-runs that the busy gate would drop one by one.
+checks. Keys pressed in text/edit controls are never stolen.
+
+Two key modes are dispatched here, because both need the run's lifetime:
+
+``press``
+    A run per press. Auto-repeat presses are swallowed instead of starting
+    runs that the busy gate would drop one by one.
+``keep``
+    The action repeats for as long as the key is held, but the next run only
+    starts once the previous one finished — the hold never queues runs. When
+    the key is released, one optional ``final`` action runs after whatever is
+    in flight ends. A run is therefore a token the controller tracks, and the
+    caller hands it back through :meth:`BindingController.completed`.
 
 ``BindingPanel`` is the read-only report of what the controller installed. The
 rule list is otherwise invisible: the log only prints how many rules loaded.
@@ -14,6 +24,7 @@ rule list is otherwise invisible: the log only prints how many rules loaded.
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QKeyEvent, QShortcut
@@ -29,6 +40,16 @@ ROLE_KIND = Qt.ItemDataRole.UserRole + 1
 
 _SKIPPED_COLOR = QColor("#b42318")
 _CAMERA_LABEL = "视角转动"
+
+
+@dataclass
+class _Hold:
+    """The live state of one ``keep`` rule, from press through release."""
+
+    rule: object
+    held: bool = False
+    running: bool = False
+    want_final: bool = False
 
 
 def _typing(widget):
@@ -52,13 +73,20 @@ def _target_text(rule):
         detail = f"{rule.yaw_var},{rule.pitch_var} · {rule.throttle_ms}ms · {rule.deadzone_deg:g}°"
         literal = _var_text(rule.vars)
         return f"{rule.script} · {detail}" + (f" · {literal}" if literal else "")
+    parts = [rule.script]
+    if rule.mode == "keep":
+        parts.append("按住重复")
+        if rule.final:
+            parts.append(f"松开后 {rule.final}")
     literal = _var_text(rule.vars)
-    return f"{rule.script} · {literal}" if literal else rule.script
+    if literal:
+        parts.append(literal)
+    return " · ".join(parts)
 
 
-def _sequence(event):
-    """The portable shortcut text for a key press, or an empty string."""
-    if not isinstance(event, QKeyEvent) or event.type() != QEvent.Type.KeyPress:
+def _shortcut_text(event):
+    """The portable shortcut text for a key event, or an empty string."""
+    if not isinstance(event, QKeyEvent):
         return ""
     modifiers = int(event.modifiers().value) if hasattr(event.modifiers(), "value") else int(event.modifiers())
     return QKeySequence(modifiers | int(event.key())).toString(
@@ -79,6 +107,8 @@ class BindingController(QObject):
         self.scripts_dir = None
         self.path = None
         self._keys = {}
+        self._holds = {}
+        self._inflight = {}
         self._camera = None
         self._last_camera = None
         self._last_fired = 0.0
@@ -105,16 +135,98 @@ class BindingController(QObject):
             self.log(f"[binding] {text}\n")
 
     def eventFilter(self, obj, event):
-        sequence = _sequence(event)
+        if event.type() == QEvent.Type.ApplicationDeactivate:
+            self._release_all()
+            return False
+        if event.type() not in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            return False
+        sequence = _shortcut_text(event)
         if not sequence:
             return False
+        if event.type() == QEvent.Type.KeyRelease:
+            return self._release(sequence)
         rule = self._keys.get(sequence)
         if rule is None or _typing(QApplication.focusWidget()):
             return False  # let the text control eat it; never dispatch
         if event.isAutoRepeat():
-            return True  # swallow the repeat so holding a key runs the script once
-        self._dispatch(rule, {})
+            return True  # the run's own completion drives a keep rule, not the OS
+        self._press(sequence, rule)
         return True  # consume the shortcut so it does not reach the widget
+
+    def _press(self, sequence, rule):
+        """Start a press-mode rule, or arm the hold of a keep-mode rule."""
+        if rule.mode != "keep":
+            self._dispatch(rule, {})
+            return
+        hold = self._holds[sequence]
+        hold.held = True
+        hold.want_final = False
+        if not hold.running:
+            # A press while a run is in flight is not queued: the run's
+            # completion is the only thing that starts the next one.
+            self._start(hold, rule.script)
+
+    def _release(self, sequence):
+        """End a hold, then run its final action once nothing is in flight."""
+        hold = self._holds.get(sequence) or self._carried_hold(sequence)
+        if hold is None or not (hold.held or hold.want_final):
+            return False
+        hold.held = False
+        if hold.running:
+            hold.want_final = bool(hold.rule.final)
+        elif hold.rule.final:
+            self._start(hold, hold.rule.final)
+        else:
+            hold.want_final = False
+        return True
+
+    def _carried_hold(self, sequence):
+        """Find the hold a release belongs to when a modifier was let go first.
+
+        Releasing Ctrl before 1 arrives as a bare "1", which would otherwise
+        leave the rule held forever. Only an unambiguous match counts.
+        """
+        pressed = sequence.split("+")[-1]
+        matches = [hold for text, hold in self._holds.items()
+                   if text.split("+")[-1] == pressed and (hold.held or hold.want_final)]
+        return matches[0] if len(matches) == 1 else None
+
+    def _start(self, hold, script):
+        """Run ``script`` for a hold and track its token; False when dropped."""
+        rule = hold.rule
+        target = rule if script == rule.script else replace(rule, script=script)
+        token = self._dispatch(target, {})
+        if not token:
+            return False
+        hold.running = True
+        self._inflight[token] = hold
+        return True
+
+    def completed(self, token):
+        """The run identified by ``token`` finished; advance its hold machine.
+
+        Called by the caller that owns the RPC once the script ended, with the
+        token ``fire`` returned. Unknown tokens are ignored, so a run that
+        outlives a reload cannot restart a rule that is no longer installed.
+        """
+        hold = self._inflight.pop(token, None)
+        if hold is None:
+            return
+        hold.running = False
+        if hold.held:
+            hold.want_final = False
+            self._start(hold, hold.rule.script)  # still held: next repetition
+        elif hold.want_final:
+            hold.want_final = False
+            self._start(hold, hold.rule.final)
+
+    def _release_all(self):
+        """Drop every hold when the window loses focus, without a final run."""
+        for hold in self._holds.values():
+            if hold.held or hold.want_final:
+                hold.held = False
+                hold.want_final = False
+                self._note(f"{hold.rule.script}：窗口失去焦点，按住状态已清除")
 
     def _clear(self):
         app = QApplication.instance()
@@ -122,6 +234,8 @@ class BindingController(QObject):
             app.removeEventFilter(self)
         self._filter_installed = False
         self._keys = {}
+        self._holds = {}
+        self._inflight = {}
         self.rules = ()
         self.path = None
         self._skipped = []
@@ -147,7 +261,7 @@ class BindingController(QObject):
             return
         reserved = self._reserved_sequences()
         self._skipped = []
-        installed, keys, camera = [], {}, None
+        installed, keys, holds, camera = [], {}, {}, None
         for rule in rules:
             if rule.event == "key":
                 sequence = QKeySequence(rule.key).toString(QKeySequence.SequenceFormat.PortableText)
@@ -155,6 +269,8 @@ class BindingController(QObject):
                     self._skipped.append(f"key {rule.key}: already used or invalid")
                     continue
                 keys[sequence] = rule
+                if rule.mode == "keep":
+                    holds[sequence] = _Hold(rule=rule)
                 installed.append(rule)
             elif camera is None:
                 camera = rule
@@ -162,6 +278,7 @@ class BindingController(QObject):
                 self._skipped.append("camera_orbit: only one camera binding is supported")
         self.rules = tuple(installed)
         self._keys = keys
+        self._holds = holds
         self._camera = camera
         for reason in self._skipped:
             self._note(f"已跳过绑定：{reason}")
@@ -213,14 +330,21 @@ class BindingController(QObject):
             self._last_fired = now
 
     def _dispatch(self, rule, event_vars):
+        """Fire one rule; returns the run token, or False when it was dropped.
+
+        The token is what the caller hands back to :meth:`completed`. A caller
+        that returns a plain ``True`` still works: the run is simply never
+        tracked, which is what press-mode and camera rules need.
+        """
         vars = {**rule.vars, **event_vars}
-        accepted = self.fire(rule, vars)
-        if not accepted:
+        token = self.fire(rule, vars)
+        if not token:
             note = f"{rule.script}: skipped while busy"
             if note not in self._notes:
                 self._notes.append(note)
                 self._note(f"{rule.script}：机器人忙或结构未激活，本次触发已跳过")
-        return bool(accepted)
+            return False
+        return token
 
     def shutdown(self):
         self._clear()
@@ -274,7 +398,7 @@ class BindingPanel(QGroupBox):
         """Render the installed rules, then every rule the loader dropped."""
         self.list.clear()
         self.bindings_path = str(path) if path else None
-        keys = cameras = 0
+        keys = cameras = holds = 0
         for rule in rules:
             if rule.event == "camera_orbit":
                 cameras += 1
@@ -282,6 +406,8 @@ class BindingPanel(QGroupBox):
                 item.setData(ROLE_KIND, "camera")
             else:
                 keys += 1
+                if rule.mode == "keep":
+                    holds += 1
                 item = QListWidgetItem(f"{rule.key} → {_target_text(rule)}")
                 item.setData(ROLE_KIND, "key")
             item.setToolTip(item.text())
@@ -292,11 +418,11 @@ class BindingPanel(QGroupBox):
             item.setForeground(QBrush(_SKIPPED_COLOR))
             item.setToolTip(str(reason))
             self.list.addItem(item)
-        self.note.setText(self._summary(keys, cameras, len(skipped)))
+        self.note.setText(self._summary(keys, cameras, len(skipped), holds))
         self.copy_button.setEnabled(self.bindings_path is not None)
         self.copy_button.setToolTip(self.bindings_path or "这个机器人没有 bindings.toml")
 
-    def _summary(self, keys, cameras, dropped):
+    def _summary(self, keys, cameras, dropped, holds=0):
         if not keys and not cameras and not dropped:
             if self.bindings_path is None:
                 return "没有事件绑定：dnfs 机器人在 dnfs.toml 里用 bindings 指定节点"
@@ -304,6 +430,8 @@ class BindingPanel(QGroupBox):
         parts = []
         if keys:
             parts.append(f"按键 {keys} 条")
+            if holds:
+                parts.append(f"其中按住 {holds} 条")
         if cameras:
             parts.append(f"视角 {cameras} 条")
         if dropped:
