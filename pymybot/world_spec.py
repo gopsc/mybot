@@ -295,6 +295,7 @@ class ViewSpec:
     parts: dict = field(default_factory=dict)
     articulated_parts: dict = field(default_factory=dict)
     textures: dict = field(default_factory=dict)
+    background_color: str | None = None
 
 
 @dataclass(frozen=True)
@@ -404,9 +405,10 @@ _VIEW_SCALARS = ("order", "clear_color", "camera_distance", "camera_height",
 _VIEW_PART_NAMES = ("body", "sensor_pod", "gimbal", "floor", "pot", "pot_rim",
                     "soil", "leaf_a", "leaf_b", "leaf_c", "sensor_bme",
                     "sensor_bh1750")
-_VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES + ("articulated_parts", "textures")
+_VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES + ("articulated_parts", "textures", "background_color")
 _VIEW_PART_KEYS = ("primitive", "position", "scale", "color", "texture")
-_VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step")
+_FLOOR_SURFACE = ("texture", "tile_size")
+_VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step") + _FLOOR_SURFACE
 
 
 def _dimensions(raw, where, length):
@@ -773,6 +775,9 @@ def _parse_view(raw, legs, joints, where):
         if leg_id not in known:
             raise WorldSpecError(f"{where}.order[{position}] references unknown leg {leg_id!r}")
     clear_color = _enum(table.get("clear_color", "slate_950"), COLOR_NAMES, f"{where}.clear_color")
+    background = table.get("background_color")
+    if background is not None and not (isinstance(background, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", background)):
+        _enum(background, COLOR_NAMES, f"{where}.background_color")
     camera_distance = _number(table.get("camera_distance", 1.1),
                               f"{where}.camera_distance", minimum=0.05, maximum=100.0)
     camera_height = _number(table.get("camera_height", 0.15),
@@ -795,6 +800,10 @@ def _parse_view(raw, legs, joints, where):
             entry["scale"] = _vector(part["scale"], f"{where}.{key}.scale", length=3)
         if "color" in part:
             entry["color"] = _enum(part["color"], COLOR_NAMES, f"{where}.{key}.color")
+        if "tile_size" in part:
+            if "texture" not in part:
+                raise WorldSpecError(f"{where}.floor.tile_size requires texture")
+            entry["tile_size"] = _number(part["tile_size"], f"{where}.floor.tile_size", minimum=0.01, maximum=100)
         for numeric in ("extent", "grid_step"):
             if numeric in part:
                 entry[numeric] = _number(part[numeric], f"{where}.{key}.{numeric}")
@@ -805,7 +814,7 @@ def _parse_view(raw, legs, joints, where):
     textures = _require_table(table.get("textures", {}), f"{where}.textures")
     links = tuple(f"{leg.id}.{role}" for leg in legs for role in ("hip", "thigh", "palm", "left", "right"))
     _reject_unknown(textures, (*links, "body", "sensor_pod", "gimbal") if legs else (), f"{where}.textures")
-    return ViewSpec(order=tuple(items), clear_color=clear_color,
+    return ViewSpec(order=tuple(items), clear_color=clear_color, background_color=background,
                     textures={name: _texture_path(path, f"{where}.textures.{name}")
                               for name, path in textures.items()},
                     camera_distance=camera_distance, camera_height=camera_height,
@@ -874,6 +883,8 @@ def _parse_model(text, where, *, active=False):
             raise WorldSpecError(f"{where} cannot contain nested instances or a primary reference")
         try:
             source_spec = _build_spec(document, None)
+            if source_spec.view.background_color or "texture" in source_spec.view.parts.get("floor", {}):
+                raise WorldSpecError("floor texture and background_color belong to the world, not a model")
             validate_topology(source_spec)
         except WorldSpecError as exc:
             raise WorldSpecError(f"{where}: {exc}") from None
@@ -1148,14 +1159,23 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
             raise WorldSpecError("scene.physics: incompatible kinematic support settings")
         dt = _number(document.get("dt", robot.dt), "scene.dt", minimum=1e-6, maximum=0.1)
         view = _require_table(document.get("view", {}), "scene.view")
-        visual_overrides = ("camera_distance", "camera_height", "camera_pitch", "light_intensity")
-        _reject_unknown(view, visual_overrides, "scene.view")
+        visual_overrides = ("camera_distance", "camera_height", "camera_pitch", "light_intensity", "background_color")
+        _reject_unknown(view, (*visual_overrides, "floor"), "scene.view")
+        floor = _require_table(view.get("floor", {}), "scene.view.floor")
+        _reject_unknown(floor, _FLOOR_SURFACE, "scene.view.floor")
         validated_view = _parse_view(view, (), (), "scene.view")
+        # Resolve only the scene's own assets: robot parts are already model-relative.
+        parts = robot.view.parts
+        if floor:
+            if texture_resolver is not None:
+                validated_view = _map_view_textures(validated_view, texture_resolver)
+            parts = {**parts, "floor": {**parts.get("floor", {}), **validated_view.parts["floor"]}}
+        overrides = {key: getattr(validated_view, key) for key in visual_overrides if key in view}
         # Keep legacy floor markers, but never inherit camera targets from a model.
         props = (_parse_props(document["props"], robot.limits, "scene.props")
                  if "props" in document else tuple(p for p in robot.props if p.kind != "camera_pillar"))
         return replace(robot, name=name, description=description, state=state, dt=dt, props=props,
-                       view=replace(robot.view, **{key: getattr(validated_view, key) for key in view}),
+                       view=replace(robot.view, parts=parts, **overrides),
                        shape=replace(robot.shape, physics=physics),
                        primary=primary, weather=weather,
                        instances=tuple(instance for instance in instances if instance.id != primary))

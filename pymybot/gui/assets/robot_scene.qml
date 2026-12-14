@@ -52,11 +52,17 @@ View3D {
             ctx.stroke()
         }
     }
-    Rectangle {
-        anchors.fill: parent
-        color: "white"
-        opacity: 0.55 * view.lightning
-        visible: opacity > 0
+    DirectionalLight {
+        objectName: "lightningLight"
+        castsShadow: view.lightning > 0
+        shadowMapQuality: Light.ShadowMapQualityHigh
+        shadowMapFar: Math.max(6000, view.cameraDistance + view.floorSpan * 100)
+        shadowFactor: 90
+        eulerRotation.x: -60
+        eulerRotation.y: -35
+        color: "#d8e8ff"
+        brightness: 3.2 * view.lightning
+        ambientColor: Qt.rgba(0.12 * view.lightning, 0.15 * view.lightning, 0.2 * view.lightning, 1)
     }
 
     component PartMaterial: PrincipledMaterial {
@@ -216,7 +222,7 @@ View3D {
     property real cameraPitchDeg: -24
     anchors.fill: parent
     environment: SceneEnvironment {
-        clearColor: "#edf0f3"
+        clearColor: view.backgroundColor
         backgroundMode: SceneEnvironment.Color
         antialiasingMode: SceneEnvironment.MSAA
     }
@@ -642,22 +648,45 @@ View3D {
         }
     }
 
-    // White tiles, with narrow black joints independent of scene scale.
+    property color backgroundColor: "#edf0f3"
+    property string floorTexture: ""
+    property real tileSize: 1.0
+    // White tiles remain the fallback; textured floors supply their own seams.
     readonly property real floorSpan: Math.max(1, gridLines - 1) * gridStep / 100
     readonly property real seam: Math.max(0.008, Math.min(0.03, gridStep * 0.00012))
     Model {
         source: "#Rectangle"
         y: 0
+        objectName: "worldFloor"
+        castsShadows: false
+        receivesShadows: true
         scale: Qt.vector3d(view.floorSpan, view.floorSpan, 1)
         eulerRotation.x: -90
         materials: PrincipledMaterial {
+            objectName: "floorMaterial"
             baseColor: "#ffffff"
-            lighting: PrincipledMaterial.NoLighting
+            baseColorMap: view.floorTexture ? groundMap : null
+            lighting: PrincipledMaterial.FragmentLighting
+            Texture {
+                id: groundMap
+                objectName: "groundMap"
+                source: view.floorTexture
+                tilingModeHorizontal: Texture.Repeat
+                tilingModeVertical: Texture.Repeat
+                scaleU: view.floorSpan * 0.1 / view.tileSize
+                scaleV: scaleU
+                positionU: -scaleU / 2
+                positionV: -scaleV / 2
+                generateMipmaps: true
+                mipFilter: Texture.Linear
+            }
             roughness: 0.95
             cullMode: Material.NoCulling
         }
     }
     Node {
+        objectName: "floorSeams"
+        visible: !view.floorTexture
         y: 1
         Repeater3D {
             model: view.gridLines
@@ -665,6 +694,7 @@ View3D {
                 source: "#Cube"
                 position: Qt.vector3d(0, 0, (index - view.gridHalf) * view.gridStep)
                 scale: Qt.vector3d(view.floorSpan, 0.004, view.seam)
+                castsShadows: false
                 materials: PrincipledMaterial { baseColor: "#090909"; lighting: PrincipledMaterial.NoLighting }
             }
         }
@@ -674,6 +704,7 @@ View3D {
                 source: "#Cube"
                 position: Qt.vector3d((index - view.gridHalf) * view.gridStep, 0, 0)
                 scale: Qt.vector3d(view.seam, 0.004, view.floorSpan)
+                castsShadows: false
                 materials: PrincipledMaterial { baseColor: "#090909"; lighting: PrincipledMaterial.NoLighting }
             }
         }

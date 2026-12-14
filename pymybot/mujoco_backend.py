@@ -87,9 +87,20 @@ def _model(world):
     ET.SubElement(root, "compiler", angle="radian", eulerseq="ZXY")
     ET.SubElement(root, "option", gravity=_vec(0, -world.gravity, 0), integrator="implicitfast")
     assets = ET.SubElement(root, "asset")
+    sky = "0.93 0.94 0.95"
+    if world.view and world.view.background_color:
+        from .sim import palette_rgb
+        sky = _vec(*(c / 255 for c in palette_rgb(world.view.background_color)))
     ET.SubElement(assets, "texture", type="skybox", builtin="flat", width="64", height="64",
-                  rgb1="0.93 0.94 0.95", rgb2="0.93 0.94 0.95")
-    ET.SubElement(assets, "material", name="tile", rgba="1 1 1 1", emission="0.35", specular="0")
+                  rgb1=sky, rgb2=sky)
+    floor = world.view.parts.get("floor", {}) if world.view else {}
+    tile = ET.SubElement(assets, "material", name="tile", rgba="1 1 1 1", specular="0")
+    if floor.get("texture"):
+        repeat = 1 / floor.get("tile_size", 1.0)
+        tile.attrib.update(texture=texture_material(floor["texture"]), texuniform="true",
+                           texrepeat=_vec(repeat, repeat))
+    elif not world.weather.thunder_mean_s and (not world.view or world.view.light_intensity == 1):
+        tile.set("emission", "0.35")
     files = {}
     for path in _texture_paths(world):
         name = texture_material(path)
@@ -105,6 +116,10 @@ def _model(world):
         ET.SubElement(assets, "texture", name=name, type="2d", file=filename)
         ET.SubElement(assets, "material", name=name, texture=name, rgba="1 1 1 1")
     bodies = ET.SubElement(root, "worldbody")
+    if world.weather.thunder_mean_s:
+        ET.SubElement(bodies, "light", name="lightning", directional="true", pos="-3 9 4",
+                      dir="0.287 -0.866 -0.410", castshadow="false",
+                      diffuse="0 0 0", ambient="0 0 0", specular="0 0 0")
     # Collision bits: floor 1, articulated robot 2, passive rigid bodies 4.
     ET.SubElement(bodies, "geom", type="plane", material="tile", size="0 0 0.1", zaxis="0 1 0",
                   contype="1", conaffinity="0", solref="0.008 1",

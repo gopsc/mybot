@@ -491,7 +491,8 @@ def test_dnfs_downloads_relative_models_once_and_repairs_incomplete_cache(dnfs_s
         f'\n[[instances]]\nid = "plant-{x}"\nmodel = "models/planter.toml"\nposition = [{x}, 0, 0]\n'
         for x in (1, 2)
     )
-    api._add(parent, "multi.toml", entry)
+    api._add(parent, "ground.jpg", json.dumps({"_sp": "file", "data": b64encode(buffer.getvalue()).decode()}))
+    api._add(parent, "multi.toml", entry + '\n[view.floor]\ntexture = "ground.jpg"\n')
     fetched = []
     original = source.client.get_note_content
 
@@ -511,6 +512,8 @@ def test_dnfs_downloads_relative_models_once_and_repairs_incomplete_cache(dnfs_s
     assert image_path.read_bytes() == buffer.getvalue()
     assert all(item.parts["pot"]["texture"] == str(image_path) for item in instances)
     assert fetched.count("pot.jpg") == 1
+    assert fetched.count("ground.jpg") == 1
+    assert spec.view.parts["floor"]["texture"] == str(layout.world.parent / "ground.jpg")
     assert {device.type for device in instances[0].source_spec.devices} == {"bme280", "bh1750"}
     assert fetched.count("planter.toml") == 1
     source.prepare("demo")

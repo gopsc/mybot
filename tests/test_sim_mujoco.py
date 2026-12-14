@@ -402,18 +402,24 @@ id = "display"
 model = "parts.toml"
 position = [0, 0, -0.58]
 ''', model_resolver=lambda path: model, texture_resolver=lambda path: str(tmp_path / path))
-    world = build_rig_from_spec(spec).world
+    from dataclasses import replace
+    from pymybot.world_spec import WeatherSpec
+    world = build_rig_from_spec(replace(spec, weather=WeatherSpec(thunder_mean_s=8))).world
     assert world._engine.model.ngeom == 2  # only floor and base; no visual colliders
     rgb = np.asarray(Image.open(io.BytesIO(render_camera(world, 320, 240))), dtype=float)
     r, g, b = rgb.transpose(2, 0, 1)
     assert np.count_nonzero((r > g + 60) & (r > b + 60)) > 100
     green = (g > r + 60) & (g > b + 60)
     assert np.count_nonzero(green) > 100
-    from dataclasses import replace
 
     world.view = replace(world.view, light_intensity=0.2)
     dim = np.asarray(Image.open(io.BytesIO(render_camera(world, 320, 240))), dtype=float)
     assert dim[:, :, 1][green].mean() < g[green].mean() / 2
+    world._last_strike = world.t
+    lit = np.asarray(Image.open(io.BytesIO(render_camera(world, 320, 240))), dtype=float)
+    assert lit[:, :, 1][green].mean() > dim[:, :, 1][green].mean() + 30
+    assert np.array_equal(lit[:20], dim[:20])
+    assert not world._engine.model.light("lightning").diffuse.any()
 
 
 def test_camera_uses_solved_instances_and_depth():

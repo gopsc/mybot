@@ -289,6 +289,10 @@ class SimWorld:
         if self.targets is None:
             self.targets = list(self.joints)
         self._engine = None
+        self._floor_atlas = None
+        floor = self.view.parts.get("floor", {}) if self.view else {}
+        if floor.get("texture") and self.shape.physics.backend == "kinematic":
+            self._floor_atlas = _floor_atlas(floor["texture"])
         if self.shape.physics.backend == "mujoco":
             from .mujoco_backend import MujocoBackend
             self._engine = MujocoBackend(self)
@@ -660,6 +664,8 @@ class SimWorld:
                  "cameraDistance": view.camera_distance,
                  "cameraHeight": view.camera_height,
                  "cameraPitch": view.camera_pitch}
+        if view.background_color:
+            scene["backgroundColor"] = "#%02x%02x%02x" % palette_rgb(view.background_color)
         if view.light_intensity != 1.0:
             scene["lightIntensity"] = view.light_intensity
         if view.textures:
@@ -1268,11 +1274,56 @@ def palette_rgb(name, fallback=(148, 163, 184)):
     return PALETTE.get(name, fallback)
 
 
+def _floor_atlas(path):
+    """Bound the software camera texture footprint independently of world size."""
+    from PIL import Image
+    with Image.open(path, formats=["PNG", "JPEG"]) as source:
+        tile = source.convert("RGB").resize((128, 128), Image.Resampling.LANCZOS)
+    atlas = Image.new("RGB", (2048, 2048))
+    for z in range(0, atlas.height, tile.height):
+        for x in range(0, atlas.width, tile.width):
+            atlas.paste(tile, (x, z))
+    return atlas, tile.resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+
+
+def _project_floor(image, world, top, camera, focal, yaw, pitch, flash):
+    """Inverse-project rays onto Y=0; unresolved distant tiles use their mean colour."""
+    from PIL import Image
+    w, h = image.size
+    if top >= h:
+        return
+    atlas, mean = world._floor_atlas
+    size = world.view.parts["floor"].get("tile_size", 1.0)
+    x, y, z = camera
+    c, s = math.cos(yaw), math.sin(yaw)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    # Use a local origin just above the horizon, so the homography denominator
+    # can be normalised even for a level camera. Anchor the pattern in world space.
+    y0 = top - h / 2
+    d = y0 * cp - focal * sp
+    if abs(d) < 1e-8:
+        d = 1e-8
+    f = focal * cp + y0 * sp
+    k = 128 * y / size
+    u = atlas.width / 2 + 128 * ((x / size) % 1)
+    v = atlas.height / 2 + 128 * ((z / size) % 1)
+    coeff = (k * c / d, (u * cp + k * s * sp) / d, u + k * (s * f - c * w / 2) / d,
+             -k * s / d, (v * cp + k * c * sp) / d, v + k * (c * f + s * w / 2) / d,
+             0, cp / d)
+    patch = atlas.transform((w, h - top), Image.Transform.PERSPECTIVE, coeff,
+                            resample=Image.Resampling.BILINEAR, fillcolor=mean)
+    light = world.view.light_intensity
+    if light != 1 or flash:
+        patch = patch.point([min(255, round(value * (light + gain * flash)))
+                             for gain in (1.3, 1.5, 1.8) for value in range(256)])
+    image.paste(patch, (0, top))
+
+
 def _camera_weather(image, weather, t):
     """Screen-space precipitation for either camera; no simulation side effects."""
     if not weather:
         return image
-    from PIL import Image, ImageDraw
+    from PIL import ImageDraw
     w, h = image.size
     if weather["rain_mm_h"]:
         draw = ImageDraw.Draw(image, "RGBA")
@@ -1285,8 +1336,6 @@ def _camera_weather(image, weather, t):
             length = max(2, h * speed * 0.025)
             draw.line((x, y, x - length * 0.12, y + length), (61, 111, 156, 110),
                       width=max(1, round(h / 720)))
-    if weather["flash"]:
-        image = Image.blend(image, Image.new("RGB", image.size, "white"), 0.55 * weather["flash"])
     return image
 
 
@@ -1339,10 +1388,11 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
         settings.pitch_limit,
         math.radians(gimbal_angle(settings.pitch_joint, "gimbal_pitch", settings.pitch_neutral)
                      - settings.pitch_neutral) * settings.pitch_scale + settings.pitch_offset))
+    flash = weather["flash"] if weather else 0.0
     if engine is not None:
         from .mujoco_camera import capture
         image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb,
-                        instance_joints, state["joints"])
+                        instance_joints, state["joints"], flash=flash)
         buffer = io.BytesIO()
         _camera_weather(Image.fromarray(image), weather, t).save(buffer, format="PNG")
         return buffer.getvalue()
@@ -1383,24 +1433,33 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
             draw.line([a, b], fill=color, width=width)
 
     horizon = cy + focal * math.tan(pitch)
-    image = Image.new("RGB", (w, h), (237, 240, 243))
+    view = world.view or ViewSpec()
+    image = Image.new("RGB", (w, h), palette_rgb(view.background_color, (237, 240, 243)))
     draw = ImageDraw.Draw(image)
     top = max(0, min(h, int(horizon)))
-    draw.rectangle([0, top, w, h], fill=(255, 255, 255))
-
-    grid = (10, 10, 10)
-    extent = settings.grid_extent
-    for offset in range(-extent, extent + 1):
-        segment((offset, 0, -extent), (offset, 0, extent), grid, 1)
-        segment((-extent, 0, offset), (extent, 0, offset), grid, 1)
-    if 0 <= horizon <= h:
-        draw.line([(0, horizon), (w, horizon)], fill=(205, 210, 214), width=1)
+    if world._floor_atlas is not None:
+        _project_floor(image, world, max(0, math.ceil(horizon)), (cam_x, cam_y, cam_z), focal, yaw, pitch, flash)
+    else:
+        # Preserve headroom for the flash on otherwise pure white tiles.
+        white = (220 if world.weather.thunder_mean_s else 255) * view.light_intensity
+        surface = tuple(min(255, round(white + gain * flash)) for gain in (195, 220, 255))
+        draw.rectangle([0, top, w, h], fill=surface)
+        grid = (10, 10, 10)
+        extent = settings.grid_extent
+        for offset in range(-extent, extent + 1):
+            segment((offset, 0, -extent), (offset, 0, extent), grid, 1)
+            segment((-extent, 0, offset), (extent, 0, offset), grid, 1)
+        if 0 <= horizon <= h:
+            draw.line([(0, horizon), (w, horizon)], fill=(205, 210, 214), width=1)
 
     # Props come from the world, so the operator decides what the camera sees.
     for prop in world.props:
         if prop.height is None:
             continue
         color = palette_rgb(prop.color)
+        if flash:
+            color = tuple(min(255, round(v * (1 + gain * flash)))
+                          for v, gain in zip(color, (0.6, 0.75, 1)))
         prop_x, _, prop_z = prop.position
         base = project(to_camera(prop_x, 0.0, prop_z))
         tip = project(to_camera(prop_x, prop.height, prop_z))

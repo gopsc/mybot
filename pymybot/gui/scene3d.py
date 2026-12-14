@@ -402,7 +402,8 @@ class RobotScene3D(QWidget):
         floor = parts.get("floor") or {}
         step = floor.get("grid_step")
         lines = floor.get("grid_lines")
-        ok = True
+        ok = self._set("floorTexture", _texture_url(floor.get("texture")))
+        ok = self._set("tileSize", floor.get("tile_size", 1.0)) and ok
         ok = self._set("gridStep", float(step) * 1000.0 if step is not None else 200.0) and ok
         ok = self._set("gridLines", int(lines) if lines is not None else 21) and ok
         return ok
@@ -583,8 +584,9 @@ class RobotScene3D(QWidget):
     def _describe_scene(self, scene, legs):
         ok = self._set("sceneLegs", legs)
         ok = self._set("lightIntensity", scene.get("lightIntensity", 1.0)) and ok
+        ok = self._set("backgroundColor", scene.get("backgroundColor", "#edf0f3")) and ok
         textures = {name: part["texture"] for name, part in (scene.get("parts") or {}).items()
-                    if part.get("texture")}
+                    if name != "floor" and part.get("texture")}
         textures.update(scene.get("textures") or {})
         ok = self._set("robotTextures", {name: _texture_url(path) for name, path in textures.items()}) and ok
         parts = scene.get("articulatedParts") or ()
