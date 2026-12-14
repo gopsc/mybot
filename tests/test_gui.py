@@ -1877,8 +1877,8 @@ def test_splash_can_be_disabled(monkeypatch):
     assert gui_app._splash_enabled(SimpleNamespace()) is False
 
 
-def test_bindings_panel_tracks_configure(ui, tmp_path):
-    """The event-binding panel is the only place a rule list is visible."""
+def test_bindings_menu_tracks_configure(ui, tmp_path, interact):
+    """The Tools action opens a live report of the current robot's bindings."""
     _gui, app = ui
     (tmp_path / "a.mt").write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
     path = tmp_path / "bindings.toml"
@@ -1886,16 +1886,45 @@ def test_bindings_panel_tracks_configure(ui, tmp_path):
                     'script = "a.mt"\nvars = {SPEED = "30"}\n'
                     '[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\n'
                     'throttle_ms = 120\nyaw_var = "H"\npitch_var = "V"\n', encoding="utf-8")
-    assert app.bindings_panel.list.count() == 0
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    tools = next(action.menu() for action in app.menuBar().actions() if action.text() == "工具")
+    open_bindings = next(action for action in tools.actions() if action.text() == "事件绑定…")
+    assert app.bindings_panel is None
     app.bindings.configure(path, tmp_path)
-    assert app.bindings_panel.list.count() == 2
-    assert app.bindings_panel.list.item(0).text() == "Ctrl+Alt+Shift+9 → a.mt · SPEED=30"
-    assert app.bindings_panel.list.item(1).text() == "视角转动 → a.mt · H,V · 120ms · 1°"
-    assert app.bindings_panel.note.text() == "按键 1 条、视角 1 条"
-    assert app.bindings_panel.bindings_path == str(path)
-    # Clearing the robot's bindings empties the panel instead of keeping stale rules.
-    app.bindings.shutdown()
-    assert app.bindings_panel.list.count() == 0
+
+    def check_rules(dialog, _qtest):
+        assert dialog.windowTitle() == "事件绑定"
+        panel = app.bindings_panel
+        assert panel.isVisible()
+        assert panel.list.count() == 2
+        assert panel.list.item(0).text() == "Ctrl+Alt+Shift+9 → a.mt · SPEED=30"
+        assert panel.list.item(1).text() == "视角转动 → a.mt · H,V · 120ms · 1°"
+        assert panel.note.text() == "按键 1 条、视角 1 条"
+        assert panel.bindings_path == str(path)
+        assert panel.copy_button.isEnabled()
+        key = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_9,
+                        Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+                        | Qt.KeyboardModifier.ShiftModifier)
+        assert not app.bindings.eventFilter(dialog, key)
+        app.bindings.shutdown()
+        assert panel.list.count() == 0
+        assert not panel.copy_button.isEnabled()
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Close).click()
+
+    interact(check_rules)
+    open_bindings.trigger()
+    assert app.bindings_panel is None
+
+    def check_empty(dialog, _qtest):
+        assert "没有事件绑定" in app.bindings_panel.note.text()
+        dialog.reject()
+
+    interact(check_empty)
+    open_bindings.trigger()
+    assert app.bindings_panel is None
 
 
 def test_keep_binding_refires_only_after_its_run_completes(ui, tmp_path, monkeypatch):

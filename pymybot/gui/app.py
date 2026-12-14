@@ -298,6 +298,7 @@ class App(QMainWindow):
         self.center_tabs.setMinimumWidth(260)
         self.scene3d = RobotScene3D()
         self.bindings = BindingController(self, self.scene3d, self._fire_binding, log=self._log)
+        self.bindings_panel = None
         self.bindings.changed.connect(self._refresh_bindings_panel)
         self.udp_preview = UdpPreview()
         self.center_tabs.addTab(self.scene3d, "3D 场景")
@@ -394,6 +395,7 @@ class App(QMainWindow):
         tools = bar.addMenu("工具")
         action(tools, "命令面板…", self.open_console, "Ctrl+Shift+P")
         action(tools, "脚本编辑器", self.show_editor, "Ctrl+E")
+        action(tools, "事件绑定…", self.open_bindings)
         action(tools, "MCP 配置…", self.open_mcp)
         action(tools, "会话管理…", self.open_sessions)
         action(tools, "环境诊断…", self.open_doctor)
@@ -485,11 +487,6 @@ class App(QMainWindow):
         self.hardware_note = _label("选择结构后自动读取", secondary=True)
         hw_layout.addWidget(self.hardware_note)
         layout.addWidget(hardware)
-
-        # The rule list lives here because nothing else reports it: the log
-        # only counts how many rules loaded, never which key runs what.
-        self.bindings_panel = BindingPanel()
-        layout.addWidget(self.bindings_panel)
 
         guard = QGroupBox("权限与预算（每次启动重新确认）")
         form = QFormLayout(guard)
@@ -638,10 +635,29 @@ class App(QMainWindow):
                                 camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace),
                                 cached_only=self._is_dnfs())
 
+    def open_bindings(self):
+        if self._stopping or self.bindings_panel is not None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("事件绑定")
+        dialog.resize(560, 300)
+        layout = QVBoxLayout(dialog)
+        self.bindings_panel = BindingPanel(dialog)
+        layout.addWidget(self.bindings_panel)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        self._refresh_bindings_panel()
+        try:
+            self._exec_dialog(dialog)
+        finally:
+            self.bindings_panel = None
+
     def _refresh_bindings_panel(self):
-        """Mirror the installed rules into the side panel after every reload."""
-        self.bindings_panel.set_rules(self.bindings.rules, self.bindings.skipped,
-                                      self.bindings.path)
+        """Mirror the installed rules into the open dialog after every reload."""
+        if self.bindings_panel is not None:
+            self.bindings_panel.set_rules(self.bindings.rules, self.bindings.skipped,
+                                          self.bindings.path)
 
     def _fire_binding(self, rule, vars):
         """Dispatch a keyboard/camera binding on the active simulator robot.
@@ -653,7 +669,7 @@ class App(QMainWindow):
         """
         client = self.serve
         if (self._stopping or client is None or not self._gui_load
-                or self.busy or self._editor_run is not None
+                or self.busy or self._editor_run is not None or self.bindings_panel is not None
                 or self._loading_robot is not None or not self._robot_active
                 or self.hardware_toggle.isChecked() or not self.bindings.scripts_dir):
             return False

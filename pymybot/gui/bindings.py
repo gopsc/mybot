@@ -146,8 +146,9 @@ class BindingController(QObject):
         if event.type() == QEvent.Type.KeyRelease:
             return self._release(sequence, auto_repeat=event.isAutoRepeat())
         rule = self._keys.get(sequence)
-        if rule is None or _typing(QApplication.focusWidget()):
-            return False  # let the text control eat it; never dispatch
+        if (rule is None or QApplication.activeModalWidget() is not None
+                or _typing(QApplication.focusWidget())):
+            return False  # let the dialog or text control handle it
         if event.isAutoRepeat():
             return True  # the run's own completion drives a keep rule, not the OS
         self._press(sequence, rule)

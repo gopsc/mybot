@@ -85,7 +85,7 @@ def pytest_collection_modifyitems(config, items):
     # never read the example robots/scripts, so a missing assets tree is irrelevant.
     self_contained = {
         "test_editor_run_targets_live_scene_and_stop_cancels_request",
-        "test_bindings_panel_tracks_configure",
+        "test_bindings_menu_tracks_configure",
         "test_keep_binding_refires_only_after_its_run_completes",
     }
     for item in items:
