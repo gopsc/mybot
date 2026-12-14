@@ -42,6 +42,12 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   robot's bindings releases the old rules instead of keeping them installed.
 - The source distribution includes the operator config, dnfs mapping and
   simulation world templates linked from the documentation index.
+- `config.toml` keys that previously reached only one entry point now behave
+  the same everywhere: `agent.enable_file_tools`/`agent.enable_shell` turn
+  `paths.workspace` into the file-tools directory for the CLI (a config that
+  names no directory is a usage error instead of a silently ignored switch),
+  `agent.dnfs_prompts` seeds `--dnfs-prompts`, and `agent.debug_tool_errors`
+  is settable and persisted by the GUI.
 
 ## [0.11.2] – 2026-12-13
 

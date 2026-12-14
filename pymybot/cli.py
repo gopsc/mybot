@@ -572,12 +572,24 @@ def _seed_defaults(settings, command, preset, agent_options=True):
                  "max_context_tokens", "context_reserve_tokens", "summarize_context",
                  "summary_target_tokens", "summary_keep_recent_turns", "prompt_file",
                  "context_bytes", "intent", "sandbox", "web", "search_endpoint",
-                 "enable_dnfs", "debug_tool_errors"):
+                 "enable_dnfs", "dnfs_prompts", "debug_tool_errors"):
         if dest in agent:
             seed[dest] = agent[dest]
-    for dest in ("workspace_dir",):
-        if agent.get(dest):
-            seed[dest] = settings.resolve(agent[dest])
+    # File tools and the shell both need a workspace. [agent].workspace_dir names
+    # one directly; otherwise enable_file_tools/enable_shell are a switch over
+    # [paths].workspace, mirroring the GUI's single file-tools toggle.
+    if agent.get("workspace_dir"):
+        seed["workspace_dir"] = settings.resolve(agent["workspace_dir"])
+    elif agent.get("enable_file_tools") or agent.get("enable_shell"):
+        workspace = paths.get("workspace")
+        if not workspace:
+            raise UsageError(
+                "[agent] enable_file_tools/enable_shell need a directory: set "
+                f"[paths].workspace or [agent].workspace_dir in {settings.path}")
+        # [paths].workspace is the base for every other relative path here, so it
+        # must anchor at the config directory instead of re-anchoring at itself.
+        base = Path(workspace).expanduser()
+        seed["workspace_dir"] = str(base if base.is_absolute() else settings.path.parent / base)
     if agent.get("enable_shell"):
         seed["enable_shell"] = True
     if not agent.get("auto_stats", True):
@@ -1319,7 +1331,7 @@ def execute(args, stop):
         from .world_spec import WorldSpecError, load_world_spec
         try:
             world_spec = load_world_spec(world_path, model_root=Path(world_path).parent,
-                                         instance_structures=getattr(args, "cached_world", False))
+                                         instance_structures=getattr(args, "cached_world", None))
         except WorldSpecError as exc:
             raise UsageError(str(exc)) from None
     robot = Robot(read_file(args.robot), module_paths=args.module_path,

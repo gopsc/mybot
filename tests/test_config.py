@@ -476,3 +476,64 @@ def test_cli_expands_tilde_in_explicit_paths():
     args = cli.parse_args(["check", "--robot", "~/r.sql", "--module-path", "~/m"])
     assert args.robot == str(Path("~/r.sql").expanduser())
     assert args.module_path == [str(Path("~/m").expanduser())]
+
+
+# -- agent tool gates supplied by the file -----------------------------------
+@pytest.mark.parametrize("flag", ["enable_file_tools", "enable_shell"])
+def test_config_file_tools_use_the_declared_workspace(tmp_path, flag):
+    (tmp_path / "work").mkdir()
+    (tmp_path / "r.sql").write_text("", encoding="utf-8")
+    path = write(tmp_path, f'[paths]\nworkspace = "work"\n[agent]\n{flag} = true\n')
+    args = cli.parse_args(["agent", "--config", str(path), "--robot", str(tmp_path / "r.sql"),
+                           "--task", "hi"])
+    assert args.workspace_dir == str(tmp_path / "work")
+    assert args.enable_shell is (flag == "enable_shell")
+
+
+def test_agent_workspace_dir_beats_paths_workspace(tmp_path):
+    (tmp_path / "files").mkdir()
+    (tmp_path / "r.sql").write_text("", encoding="utf-8")
+    path = write(tmp_path, '[paths]\nworkspace = "work"\n'
+                           '[agent]\nenable_file_tools = true\nworkspace_dir = "files"\n')
+    args = cli.parse_args(["agent", "--config", str(path), "--robot", str(tmp_path / "r.sql"),
+                           "--task", "hi"])
+    # A relative agent.workspace_dir follows the same rule as every other path.
+    assert args.workspace_dir == str(tmp_path / "work" / "files")
+
+
+def test_explicit_workspace_dir_beats_the_file(tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (tmp_path / "r.sql").write_text("", encoding="utf-8")
+    path = write(tmp_path, '[paths]\nworkspace = "work"\n[agent]\nenable_file_tools = true\n')
+    args = cli.parse_args(["agent", "--config", str(path), "--robot", str(tmp_path / "r.sql"),
+                           "--task", "hi", "--workspace-dir", str(other)])
+    assert args.workspace_dir == str(other)
+
+
+def test_file_tools_without_any_directory_are_rejected(tmp_path):
+    (tmp_path / "r.sql").write_text("", encoding="utf-8")
+    path = write(tmp_path, "[agent]\nenable_file_tools = true\n")
+    with pytest.raises(cli.UsageError, match="enable_file_tools"):
+        cli.parse_args(["agent", "--config", str(path), "--robot", str(tmp_path / "r.sql"),
+                        "--task", "hi"])
+
+
+def test_dnfs_prompt_node_comes_from_the_file_for_the_cli(tmp_path):
+    (tmp_path / "r.sql").write_text("", encoding="utf-8")
+    path = write(tmp_path, '[agent]\ndnfs_prompts = "mybot/spider_prompts"\n')
+    base = ["agent", "--config", str(path), "--robot", str(tmp_path / "r.sql"), "--task", "hi"]
+    assert cli.parse_args(base).dnfs_prompts == "mybot/spider_prompts"
+    assert cli.parse_args([*base, "--dnfs-prompts", "other/node"]).dnfs_prompts == "other/node"
+
+
+def test_tool_error_receipts_switch_reaches_both_entry_points(tmp_path):
+    from pymybot.gui.config import GuiConfig
+    (tmp_path / "r.sql").write_text("", encoding="utf-8")
+    path = tmp_path / "config.toml"
+    GuiConfig(debug_tool_errors=True).store(path)
+    assert "debug_tool_errors = true" in path.read_text(encoding="utf-8")
+    assert GuiConfig.load(path).debug_tool_errors is True
+    args = cli.parse_args(["agent", "--config", str(path), "--robot", str(tmp_path / "r.sql"),
+                           "--task", "hi"])
+    assert args.debug_tool_errors is True

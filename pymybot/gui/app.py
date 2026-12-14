@@ -1768,6 +1768,7 @@ class App(QMainWindow):
             "world": self._local_world(self._robot_path()),
             "source": self.cfg.source, "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
             "dnfsRobot": self.cfg.dnfs_robot, "enableDnfs": self.cfg.enable_dnfs,
+            "debugToolErrors": self.cfg.debug_tool_errors,
             "cameraSrcDir": _absolute(self.cfg.camera_src_dir, workspace),
             "skillsDir": "" if self.cfg.role else self._skills_root(),
             "mcpConfig": "" if self.cfg.role else self._mcp_root(),
@@ -2521,6 +2522,9 @@ class SettingsDialog(QDialog):
                     browse_file=True, caption="选择操作者指导文件",
                     file_filter="Markdown/文本 (*.md *.txt);;所有文件 (*)")
         self._field(advanced_form, cfg, "search_endpoint", "SearXNG 搜索端点（留空仅抓取）")
+        self.debug_tool_errors = QCheckBox("工具错误回执附带驱动原因（可能暴露驱动文本）")
+        self.debug_tool_errors.setChecked(bool(cfg.debug_tool_errors))
+        advanced_form.addRow(self.debug_tool_errors)
         self._field(advanced_form, cfg, "vars", "变量覆盖（NAME=VALUE，每行一个，仅本次运行）", kind="lines")
         advanced_form.addRow(_label(f"配置文件：{config_path or '（默认位置）'}", secondary=True))
         add_page(advanced, "高级 / MCP")
@@ -2678,6 +2682,7 @@ class SettingsDialog(QDialog):
                       auto_stats=self.prompts.auto_stats.isChecked(),
                       enable_file_tools=self.file_tools.isChecked(),
                       enable_shell=self.shell_tools.isChecked(),
+                      debug_tool_errors=self.debug_tool_errors.isChecked(),
                       enable_web=self.web_tools.isChecked(),
                       allow_file_writes=self.file_writes.isChecked(),
                       allow_shell=self.shell_grant.isChecked(),

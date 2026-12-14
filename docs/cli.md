@@ -298,6 +298,18 @@ given (same rule as the flag), and `paths.*` fill the corresponding options for
 every command that has them. A preset's `read_var`/`camera_var` merge with
 repeated flags; `vars` behave like `--var` and lose to an explicit binding.
 
+`[agent].enable_file_tools` and `[agent].enable_shell` are switches over
+`[paths].workspace`: the workspace becomes `--workspace-dir`, so a config file
+enables the file and shell tools without repeating the flag (the GUI's 文件工具
+toggle means the same thing). `[agent].workspace_dir` names the directory
+directly and wins over `[paths].workspace`; with neither set, turning a tool on
+is a usage error rather than a silently ignored setting. `[agent].dnfs_prompts`
+is the CLI's prompt node (`--dnfs-prompts` still wins); the GUI keeps taking that
+node from the robot's `prompts` entry in `dnfs.toml`, and sends the same value to
+`serve` as `dnfsPrompts` only from a frontend that sets it.
+`[agent].debug_tool_errors` applies to both entry points and is the same
+opt-in as `--debug-tool-errors`.
+
 Device bindings become session aliases (`Alias`/`Vars` rows, `$name` in SQL), so
 a port that moves between machines can be overridden without editing the file or
 the SQL:
