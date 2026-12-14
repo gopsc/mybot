@@ -302,6 +302,13 @@ class ModelInstance:
     source_spec: WorldSpec | None = None
     scale: float = 1.0
     structure: Path | None = None  # Explicit local opt-in to a separate Robot.
+    rigid_body_override: dict | None = None
+
+    @property
+    def rigid_body(self):
+        if self.rigid_body_override is not None:
+            return self.rigid_body_override
+        return self.source_spec.shape.physics.rigid_body if self.source_spec else None
 
 
 @dataclass(frozen=True)
@@ -859,7 +866,8 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
     for index, raw_instance in enumerate(items):
         label = f"{where}[{index}]"
         instance = _require_table(raw_instance, label)
-        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure"), label)
+        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure",
+                                   "rigid_body"), label)
         ident = _name(instance.get("id"), f"{label}.id")
         if ident in ids:
             raise WorldSpecError(f"{where} has duplicate id {ident!r}")
@@ -877,7 +885,14 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
             structure = _model_path(instance["structure"], f"{label}.structure", ".sql")
             if structure_resolver is None:
                 raise WorldSpecError(f"{label}.structure requires a local filesystem world")
-        placements.append((ident, model, position, yaw, scale, structure))
+        rigid_body = None
+        if "rigid_body" in instance:
+            if ident == primary:
+                raise WorldSpecError(f"{label}.rigid_body: declare the primary collider in its model")
+            rigid_body = _rigid_body(instance["rigid_body"], f"{label}.rigid_body")
+            if rigid_body["motion"] != "static":
+                raise WorldSpecError(f"{label}.rigid_body: instance overrides must be static")
+        placements.append((ident, model, position, yaw, scale, structure, rigid_body))
     if primary is not None and primary not in ids:
         raise WorldSpecError(f"world spec.primary references unknown instance {primary!r}")
     if placements and resolver is None:
@@ -893,7 +908,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
             raise WorldSpecError(f"{where} has conflicting model paths")
     result = []
     raw_models = {}
-    for ident, model, position, yaw, scale, structure in placements:
+    for ident, model, position, yaw, scale, structure, rigid_body in placements:
         active = ident == primary
         key = (model, active)
         if key not in models:
@@ -901,17 +916,20 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
                 raw_models[model] = resolver(model)
             models[key] = _parse_model(raw_models[model], f"model {model!r}", active=active)
         parts, source_spec = models[key]
+        item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure,
+                             rigid_body_override=rigid_body)
         if structure is not None:
             if source_spec is None:
                 raise WorldSpecError(f"instance {ident!r}: structure requires a complete robot spec")
             physics = source_spec.shape.physics
-            if (physics.backend != "kinematic" or physics.model != "static_support"
-                    or physics.rigid_body or source_spec.shape.legs):
-                raise WorldSpecError(f"instance {ident!r}: structure requires a fixed-base kinematic model without colliders")
+            if (physics.backend != "kinematic" or physics.model != "static_support" or source_spec.shape.legs
+                    or (item.rigid_body is not None and item.rigid_body["motion"] != "static")):
+                raise WorldSpecError(f"instance {ident!r}: structure requires a fixed-base kinematic model "
+                                     "with at most a static collider")
             # A resolver may materialise the structure elsewhere: keep the path it
             # names, which is what _layout and the runtime then read.
-            structure = structure_resolver(structure)
-        result.append(ModelInstance(ident, position, yaw, parts, source_spec, scale, structure))
+            item = replace(item, structure=structure_resolver(structure))
+        result.append(item)
     return tuple(result)
 
 

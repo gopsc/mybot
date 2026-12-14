@@ -1,0 +1,39 @@
+# 独立碰撞演示：蜘蛛可推花盆，伏羲固定在地上并沿用自主挥手脚本。
+# 加载后运行 collision_push.mt 可看到右前腿推移花盆。
+spec_version = 1
+name = "mujoco-collision-demo"
+primary = "spider"
+
+[physics]
+backend = "mujoco"
+substep_hz = 240
+
+[view]
+camera_distance = 1.9
+camera_height = 0.24
+camera_pitch = -25.0
+
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [0.0, 0.12, 0.0]
+
+[[instances]]
+id = "push-pot"
+model = "sim_planter/planter.toml"
+position = [0.22, 0.0, -0.20]
+
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+structure = "sim_fuxi/autonomous.sql"
+position = [-0.08, 0.0, -0.46]
+scale = 0.35
+
+# 只给固定的盘身加一个近似外壳；位置与尺寸先按模型米制声明，再乘实例 scale。
+[instances.rigid_body]
+motion = "static"
+shape = "box"
+size = [1.35, 0.40, 0.85]
+center = [0.02, 0.20, 0.035]
+friction = 0.8

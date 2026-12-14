@@ -225,6 +225,28 @@ def test_instance_structures_require_explicit_local_resolution():
     assert world.instances[2].structure is None
 
 
+def test_collision_demo_has_an_instance_local_static_collider():
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    entry = demo / "mujoco_collision_world.toml"
+    text = entry.read_text(encoding="utf-8")
+    spec = load_world_spec(entry)
+    pot, fuxi = spec.instances
+    assert pot.rigid_body["motion"] == "dynamic"
+    assert fuxi.rigid_body["motion"] == "static"
+    assert fuxi.source_spec.shape.physics.rigid_body is None
+    assert load_world_spec(demo / "autonomous_fuxi_world.toml").instances[0].rigid_body is None
+
+    def parse(content):
+        return parse_world_spec(content, model_resolver=lambda name: (demo / name).read_bytes(),
+                                structure_resolver=lambda name: demo / name)
+
+    with pytest.raises(WorldSpecError, match="instance overrides must be static"):
+        parse(text.replace('motion = "static"', 'motion = "dynamic"\nmass = 1'))
+    primary_collider = ('[instances.rigid_body]\nshape = "box"\nsize = [1, 1, 1]\n\n')
+    with pytest.raises(WorldSpecError, match="declare the primary collider in its model"):
+        parse(text.replace('[[instances]]\nid = "push-pot"', primary_collider + '[[instances]]\nid = "push-pot"'))
+
+
 def test_world_can_use_different_model_files():
     placements = PLACEMENT + PLACEMENT.replace("pot-a", "crate-b").replace("pot.toml", "crate.toml")
     definitions = {"models/pot.toml": MODEL,

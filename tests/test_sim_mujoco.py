@@ -393,6 +393,72 @@ def test_active_fuxi_changes_visual_transforms_without_a_solver_collider():
     assert world._engine.data.qpos == pytest.approx(passive._engine.data.qpos, abs=1e-12)
 
 
+def _collision_demo(**state):
+    spec = load_world_spec(DEMO.parent / "mujoco_collision_world.toml")
+    return replace(spec, state={**spec.state, **state})
+
+
+def _contact_with_robot(engine, instance):
+    geom = engine.model.body_geomadr[engine.instances[instance]]
+    return any(contact.efc_address >= 0 and geom in contact.geom
+               and any(g in engine.primary_geoms for g in contact.geom) for contact in engine.data.contact)
+
+
+def test_collision_demo_spider_pushes_planter():
+    import math
+
+    pytest.importorskip("mujoco")
+    structure = (DEMO / "spider_sim.sql").read_text(encoding="utf-8")
+    world = build_rig_from_spec(_collision_demo(), structure=structure).world
+    engine = world._engine
+    world.step(0.35)
+    start = world.snapshot()["instance_poses"]["push-pot"]["position"]
+    assert not _contact_with_robot(engine, "push-pot")
+    # s7's reversed Servo input of 45 maps to a target near 135 in the rig.
+    for joint, angle in (("s8", 25), ("s7", 135)):
+        world.set_joint(world.shape.joint_index(joint), angle)
+    touches = []
+    for _ in range(55):
+        world.step(0.01)
+        touches.append(_contact_with_robot(engine, "push-pot"))
+    end = world.snapshot()["instance_poses"]["push-pot"]["position"]
+    assert any(touches)
+    assert math.hypot(end[0] - start[0], end[2] - start[2]) > 0.025
+
+
+def test_collision_demo_fuxi_shell_blocks_spider_without_freezing_motion():
+    pytest.importorskip("mujoco")
+    structure = (DEMO / "spider_sim.sql").read_text(encoding="utf-8")
+    spec = _collision_demo(y=0.22)
+    # Isolate the shell: the planter would otherwise slow the inbound spider.
+    _, fuxi = spec.instances
+    with_shell = build_rig_from_spec(replace(spec, instances=(fuxi,)), structure=structure).world
+    ghost = build_rig_from_spec(replace(spec, instances=(replace(fuxi, rigid_body_override=None),)),
+                               structure=structure).world
+    for world in (with_shell, ghost):
+        world._engine.data.qvel[2] = -1.8
+        world.instance_worlds["fuxi"].set_joint(0, 135)
+    engine = with_shell._engine
+    geom = engine.model.body_geomadr[engine.instances["fuxi"]]
+    assert engine.model.geom_size[geom].tolist() == pytest.approx([axis * fuxi.scale / 2
+                                                                  for axis in fuxi.rigid_body["size"]])
+    touched = False
+    shell_min_z, ghost_min_z = with_shell.z, ghost.z
+    for _ in range(65):
+        with_shell.step(0.01)
+        ghost.step(0.01)
+        touched |= _contact_with_robot(engine, "fuxi")
+        shell_min_z = min(shell_min_z, with_shell.z)
+        ghost_min_z = min(ghost_min_z, ghost.z)
+    assert touched
+    # Compare maximum penetration into the scene, not the position after rebounding.
+    assert shell_min_z > -0.28
+    assert ghost_min_z < shell_min_z - 0.05
+    state = with_shell.snapshot()
+    assert state["instance_poses"]["fuxi"]["position"] == list(fuxi.position)
+    assert state["instance_joints"]["fuxi"][0] == pytest.approx(135)
+
+
 def test_spider_camera_sees_scaled_passive_fuxi():
     import io
     import os

@@ -56,7 +56,7 @@ def _visuals(mj, scene, data, world, palette, angles):
         scene.ngeom += 1
 
     for i, item in enumerate(world.instances):
-        if item.source_spec and item.source_spec.shape.physics.rigid_body:
+        if item.rigid_body is not None:
             body = data.body(f"instance{i}")
             origin, rot = body.xpos, body.xmat.reshape(3, 3)
         else:

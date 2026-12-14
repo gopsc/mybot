@@ -135,8 +135,8 @@ def _model(world):
     # Append after the primary tree so its joint addresses remain unchanged.
     instances = {}
     for i, item in enumerate(world.instances):
-        spec = item.source_spec.shape.physics.rigid_body if item.source_spec else None
-        if not spec:
+        spec = item.rigid_body
+        if spec is None:
             continue  # visual-only models have no inferred collision geometry
         name = f"instance{i}"
         node = ET.SubElement(bodies, "body", name=name, pos=_vec(*item.position),
