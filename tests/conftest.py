@@ -86,6 +86,7 @@ def pytest_collection_modifyitems(config, items):
     self_contained = {
         "test_editor_run_targets_live_scene_and_stop_cancels_request",
         "test_bindings_menu_tracks_configure",
+        "test_binding_selection_routes_only_current_instance",
         "test_keep_binding_refires_only_after_its_run_completes",
     }
     for item in items:

@@ -548,7 +548,7 @@ class DnfsSource:
         if not world.is_file():
             raise SourceError(f"cached world spec missing: {world}")
         try:
-            return load_world_spec(world, model_root=cache)
+            return load_world_spec(world, model_root=cache, instance_structures=True)
         except (OSError, UnicodeDecodeError) as exc:
             raise SourceError(f"cached world spec for robot {spec.name!r} cannot be read: {exc}") from None
 

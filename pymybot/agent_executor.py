@@ -427,7 +427,8 @@ class RobotExecutor:
                  stop_event=None, robot_factory=Robot, skills=None, workspace_dir=None, enable_shell=False,
                  vars=None, sim=None, sandbox="off", debug_tool_errors=False, structure_base=None,
                  start_streams=False, shared_owner=None, parallel_depth="shared", parallel_yield="row",
-                 parallel_wait="blocking"):
+                 parallel_wait="blocking", event_scripts_dir=None):
+        self._event_scripts_dir = Path(event_scripts_dir).absolute() if event_scripts_dir else None
         self._parallel_options = {}
         for key, value, default, check in (
             ("parallel_depth", parallel_depth, "shared", check_parallel_depth),
@@ -664,6 +665,79 @@ class RobotExecutor:
 
         return await self._wait(asyncio.wrap_future(self._pool.submit(activate)), propagate=True)
 
+    def _check_gui_robot(self, structure=None):
+        self._owner()
+        if self._allow_hardware:
+            raise SecurityError("Disable physical hardware and reload before running in the simulator")
+        if not self._active or self._closing or self._faulted or self._stop.is_set():
+            raise SecurityError("GUI robot is inactive; reload the structure first")
+        if structure is not None and structure != self._robot_path:
+            raise SecurityError("The edited SQL is not the active structure; select it in the toolbar first")
+        if read_file(self._robot_path) != self._structure_sql:
+            raise SecurityError("The active structure was changed on disk; reload it before running")
+
+    def _event_script_root(self, model_path):
+        # Remote actions are materialised from operator-selected script groups.
+        return self._event_scripts_dir or Path(model_path).parent
+
+    def gui_instances(self):
+        """Describe rules once per load, not on the simulation snapshot stream."""
+        from .bindings import BindingError, resolve_binding_script
+
+        def describe(ident, rig):
+            row = {"id": ident or "", "runnable": rig is not None, "rules": [], "skipped": []}
+            if rig is None:
+                row["skipped"].append("此实例没有可运行的结构 SQL")
+            elif rig.event_rules:
+                row["model"] = rig.event_model
+                root = self._event_script_root(rig.event_model)
+                for rule in rig.event_rules:
+                    try:
+                        resolve_binding_script(root, rule.script)
+                        if rule.final:
+                            resolve_binding_script(root, rule.final)
+                    except BindingError as exc:
+                        row["skipped"].append(str(exc))
+                    else:
+                        row["rules"].append(rule.as_dict())
+            return row
+
+        sim = self._sim
+        if sim is None:
+            return []
+        return [describe(sim.primary, sim), *(
+            describe(item.id, sim.instances[item.id][2] if item.id in sim.instances else None)
+            for item in sim.world.instances)]
+
+    async def run_gui_event(self, instance, action, *, timeout, cancel, vars=None, **schedule):
+        """Resolve only a declared action and execute in the selected live Robot."""
+        from .bindings import resolve_binding_script
+
+        overrides = _session_vars(vars)
+
+        def run():
+            self._check_gui_robot()
+            sim = self._sim
+            if sim is None:
+                raise SecurityError("GUI simulator is inactive")
+            if instance == (sim.primary or ""):
+                rig, robot, bindings = sim, self._robot, self._vars
+            elif instance in sim.instances:
+                target, sql, rig, _modules = sim.instances[instance]
+                if read_file(target, cap=64 * 1024) != sql:
+                    raise SecurityError("The instance structure was changed on disk; reload it before running")
+                robot, bindings = self._robot.scene_robot(instance), {}
+            else:
+                raise SecurityError(f"Instance {instance!r} has no active robot")
+            if not any(action == rule.script or (rule.final and action == rule.final)
+                       for rule in rig.event_rules):
+                raise SecurityError("Script is not bound to this instance")
+            path = resolve_binding_script(self._event_script_root(rig.event_model), action)
+            return robot.run(read_file(path), base_dir=str(path.parent), vars={**bindings, **overrides},
+                             timeout=timeout, cancel=cancel, **schedule)
+
+        return await asyncio.wrap_future(self._pool.submit(run))
+
     async def run_gui_script(self, path, *, structure=None, timeout, cancel, vars=None, **schedule):
         """Run a local operator-selected MT file on the active virtual robot's owner thread.
 
@@ -673,15 +747,7 @@ class RobotExecutor:
         """
         overrides = _session_vars(vars)
         def run():
-            self._owner()
-            if self._allow_hardware:
-                raise SecurityError("Disable physical hardware and reload before running in the simulator")
-            if not self._active or self._closing or self._faulted or self._stop.is_set():
-                raise SecurityError("GUI robot is inactive; reload the structure first")
-            if structure is not None and structure != self._robot_path:
-                raise SecurityError("The edited SQL is not the active structure; select it in the toolbar first")
-            if read_file(self._robot_path) != self._structure_sql:
-                raise SecurityError("The active structure was changed on disk; reload it before running")
+            self._check_gui_robot(structure)
             return self._robot.run(read_file(path), base_dir=str(path.parent),
                                    vars={**self._vars, **overrides},
                                    timeout=timeout, cancel=cancel, **schedule)

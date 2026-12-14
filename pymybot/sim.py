@@ -907,6 +907,9 @@ class SimRig:
         self.camera = camera
         # Instance ID -> (structure path, SQL text, isolated device rig, module resolver).
         self.instances = {}
+        self.primary = None
+        self.event_model = None
+        self.event_rules = ()
         self.module_resolver = module_resolver
         self._devices = {}
         self._clock_lock = threading.Lock()
@@ -1058,6 +1061,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
             if not compatible:
                 raise WorldSpecError(f"injected world has incompatible joint {joint_id!r}")
     rig = SimRig(world, camera=spec.camera, module_resolver=module_resolver)
+    rig.primary, rig.event_model, rig.event_rules = spec.primary, spec.model_path, spec.events
     for device in spec.devices:
         factory = COMPONENT_REGISTRY.get(device.type)
         if factory is None:

@@ -249,22 +249,24 @@ class BindingController(QObject):
         self._timer.stop()
 
     def configure(self, path, scripts_dir):
-        """Load a robot's bindings file and install its rules. Empty clears."""
-        self._clear()
-        self.scripts_dir = str(scripts_dir) if scripts_dir else None
+        """Load legacy bindings for the primary robot."""
         if not path or not scripts_dir:
-            self.changed.emit()
+            self.configure_rules(())
             return
-        self.path = str(path)
         try:
             rules = load_bindings(path, scripts_dir=scripts_dir)
         except Exception as exc:  # remote content: a bad file disables bindings only
-            self._skipped = [str(exc)]
-            self._note(f"绑定未启用：{exc}")
-            self.changed.emit()
+            self.configure_rules((), path=path, skipped=(str(exc),))
             return
+        self.configure_rules(rules, path=path, scripts_dir=scripts_dir)
+
+    def configure_rules(self, rules, *, path=None, skipped=(), scripts_dir=None):
+        """Replace all rules and reset camera and held keys for the new target."""
+        self._clear()
+        self.path = str(path) if path else None
+        self.scripts_dir = str(scripts_dir) if scripts_dir else None
         reserved = self._reserved_sequences()
-        self._skipped = []
+        self._skipped = list(skipped)
         installed, keys, holds, camera = [], {}, {}, None
         for rule in rules:
             if rule.event == "key":
@@ -426,12 +428,12 @@ class BindingPanel(QGroupBox):
             self.list.addItem(item)
         self.note.setText(self._summary(keys, cameras, len(skipped), holds))
         self.copy_button.setEnabled(self.bindings_path is not None)
-        self.copy_button.setToolTip(self.bindings_path or "这个机器人没有 bindings.toml")
+        self.copy_button.setToolTip(self.bindings_path or "当前实例没有事件绑定配置")
 
     def _summary(self, keys, cameras, dropped, holds=0):
         if not keys and not cameras and not dropped:
             if self.bindings_path is None:
-                return "没有事件绑定：dnfs 机器人在 dnfs.toml 里用 bindings 指定节点"
+                return "没有事件绑定：可在模型 TOML 中声明 [[events]]"
             return "没有事件绑定"
         parts = []
         if keys:

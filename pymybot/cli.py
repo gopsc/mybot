@@ -1057,6 +1057,8 @@ def _apply_dnfs_source(args):
     args.module_path = [str(path) for path in layout.module_paths]
     if getattr(args, "world", None) is None and layout.world is not None:
         args.world = str(layout.world)
+        args.cached_world = True
+        args.instance_modules = layout.instance_modules
     if getattr(args, "input", None):
         try:
             args.input = str(layout.resolve_input(args.input))
@@ -1316,13 +1318,15 @@ def execute(args, stop):
     if world_path:
         from .world_spec import WorldSpecError, load_world_spec
         try:
-            world_spec = load_world_spec(world_path, model_root=Path(world_path).parent)
+            world_spec = load_world_spec(world_path, model_root=Path(world_path).parent,
+                                         instance_structures=getattr(args, "cached_world", False))
         except WorldSpecError as exc:
             raise UsageError(str(exc)) from None
     robot = Robot(read_file(args.robot), module_paths=args.module_path,
                   camera_src_root=args.camera_src_dir, stop_event=stop,
                   allow_hardware=getattr(args, "allow_hardware", False), vars=bindings,
-                  world_spec=world_spec, base_dir=getattr(args, "structure_base", Path(args.robot).parent))
+                  world_spec=world_spec, base_dir=getattr(args, "structure_base", Path(args.robot).parent),
+                  _instance_modules=getattr(args, "instance_modules", None))
     robot._validate(robot.tables)
     if args.command == "check":
         if matrices is not None:

@@ -20,6 +20,8 @@ import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from .bindings import BindingError, BindingRule, parse_binding_rules
+
 SPEC_VERSION = 1
 
 # Component types the simulator implements. The behaviour lives in
@@ -328,13 +330,16 @@ class WorldSpec:
     camera: CameraSpec | None = None
     view: ViewSpec = field(default_factory=ViewSpec)
     instances: tuple[ModelInstance, ...] = ()
+    primary: str | None = None
+    events: tuple[BindingRule, ...] = ()
+    model_path: str | None = None
 
 
 # ---------------------------------------------------------------- parsing
 
 _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
                    "limits", "state", "physics", "joints", "legs", "devices",
-                   "bindings", "props", "camera", "view", "instances", "primary")
+                   "bindings", "props", "camera", "view", "instances", "primary", "events")
 _SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt",
                "physics", "view", "props")
 _ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
@@ -914,7 +919,8 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
         if key not in models:
             if model not in raw_models:
                 raw_models[model] = resolver(model)
-            models[key] = _parse_model(raw_models[model], f"model {model!r}", active=active)
+            parts, source_spec = _parse_model(raw_models[model], f"model {model!r}", active=active)
+            models[key] = (parts, replace(source_spec, model_path=model) if source_spec else None)
         parts, source_spec = models[key]
         item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure,
                              rigid_body_override=rigid_body)
@@ -949,7 +955,7 @@ def _read_spec_bytes(target, kind):
     return raw
 
 
-def load_world_spec(path, *, allow_structures=True, model_root=None):
+def load_world_spec(path, *, allow_structures=True, model_root=None, instance_structures=None):
     """Load a local world and confine all references to its directory.
 
     ``model_root`` is for a world that was materialised away from the tree its
@@ -970,20 +976,33 @@ def load_world_spec(path, *, allow_structures=True, model_root=None):
     def read_model(relative):
         return _read_spec_bytes(resolve(relative, "model"), "model spec")
 
-    def resolve_structure(relative):
-        # An instance structure is cached under instances/<id>/, named after the
-        # remote path it came from, so its declared path does not exist locally.
-        if model_root is not None:
-            try:
-                found = sorted((Path(model_root) / "instances").glob(f"*/{Path(relative).name}"))
-            except (OSError, RuntimeError):
-                found = []
+    def resolve_local_structure(relative):
+        if instance_structures is None and model_root is not None:
+            found = sorted((Path(model_root) / "instances").glob(f"*/{Path(relative).name}"))
             if len(found) == 1:
                 return found[0]
         return resolve(relative, "structure")
 
-    return parse_world_spec(_read_spec_bytes(target, "world spec"), model_resolver=read_model,
-                            structure_resolver=resolve_structure if allow_structures else None)
+    resolver = Path if instance_structures else resolve_local_structure
+    spec = parse_world_spec(_read_spec_bytes(target, "world spec"), model_resolver=read_model,
+                            structure_resolver=resolver if allow_structures else None)
+    if instance_structures:
+        # Cache each copy by its instance ID: two actors can share a SQL basename.
+        spec = replace(spec, instances=tuple(
+            replace(item, structure=resolve(f"instances/{item.id}/{item.structure.name}", "structure"))
+            if item.structure is not None else item for item in spec.instances))
+    root = Path(model_root or target.parent).resolve()
+    models = {}
+    instances = []
+    for item in spec.instances:
+        if item.source_spec is not None:
+            relative = item.source_spec.model_path
+            if relative not in models:
+                models[relative] = replace(item.source_spec, model_path=str(root / relative))
+            item = replace(item, source_spec=models[relative])
+        instances.append(item)
+    return replace(spec, model_path=str(root / spec.model_path if spec.model_path else target.resolve()),
+                   instances=tuple(instances))
 
 
 def _build_spec(document, model_resolver, structure_resolver=None):
@@ -1029,6 +1048,7 @@ def _build_spec(document, model_resolver, structure_resolver=None):
         return replace(robot, name=name, description=description, state=state, dt=dt, props=props,
                        view=replace(robot.view, **{key: getattr(validated_view, key) for key in view}),
                        shape=replace(robot.shape, physics=physics),
+                       primary=primary,
                        instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
 
@@ -1075,10 +1095,14 @@ def _build_spec(document, model_resolver, structure_resolver=None):
     instances = _parse_instances(document.get("instances", []), model_resolver,
                                  structure_resolver=structure_resolver)
 
+    try:
+        events = parse_binding_rules(document["events"], label="model.events") if "events" in document else ()
+    except BindingError as exc:
+        raise WorldSpecError(str(exc)) from None
     shape = BodyShape(joints=joints, legs=legs, physics=physics)
     return WorldSpec(name=name, seed=seed, description=description, dt=dt, limits=limits,
                       state=state, shape=shape, devices=devices, bindings=bindings,
-                      props=props, camera=camera, view=view, instances=instances)
+                      props=props, camera=camera, view=view, instances=instances, events=events)
 
 
 # ------------------------------------------------------- structure topology

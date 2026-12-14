@@ -112,22 +112,19 @@ settings apply only to the current app session.
 
 ## Event bindings
 
-A dnfs robot can ship a `bindings.toml` node (set `bindings = "<dnfs node path>"`
-on `[robots.<name>]` in `dnfs.toml`). The file follows the active primary
-robot and binds keyboard shortcuts or a throttled 3D camera-orbit trigger to
-local `.mt` scripts from the robot's `scripts` groups:
+Add `[[events]]` to a complete simulation model TOML, not the scene that
+places it. **事件目标实例** above the 3D scene selects which instance receives
+keys and camera-orbit events. The primary starts selected. Other instances
+need a `structure` to run actions; passive models never fall back to the primary.
 
 ```toml
-spec_version = 1
-name = "spider-controls"
-
-[[binding]]
+[[events]]
 event = "key"
 key = "Ctrl+1"
 script = "spider/std.mt"
 vars = { SPEED = "30" }
 
-[[binding]]
+[[events]]
 event = "key"
 key = "Ctrl+2"
 script = "spider/walk.mt"
@@ -135,7 +132,7 @@ mode = "keep"
 final = "spider/stand.mt"
 vars = { SPEED = "30" }
 
-[[binding]]
+[[events]]
 event = "camera_orbit"
 script = "PTU_2/head-mv.mt"
 throttle_ms = 100
@@ -144,8 +141,9 @@ yaw_var = "H"
 pitch_var = "V"
 ```
 
-- The script path is relative to the downloaded scripts directory; absolute
-  paths, `..`, URLs and executable content are rejected before caching.
+- `script` and `final` are relative to the local model directory, or to the
+  robot's downloaded `scripts` root for dnfs models. Absolute paths, `..`, URLs,
+  and executable fields are rejected. Missing scripts are shown as skipped.
 - At most one `camera_orbit` binding is allowed. It fires when the angle changes
   by at least `deadzone_deg` from the initial angle or last dispatched angle,
   no more often than `throttle_ms`. Throttled or busy polls do not queue runs;
@@ -168,15 +166,14 @@ pitch_var = "V"
   access is off. They never run concurrently with an agent turn or an editor
   script; a skipped camera event is not queued, and the first skipped run of a
   script is reported in the log.
-- Bindings are part of the dnfs fingerprint: use **同步 dnfs** to pick up
-  changes, then reload the structure (F5). Bad files disable bindings only
-  and are reported in the log; every rule dropped at load time is logged too.
-- Open **工具 → 事件绑定…** to see the rules that actually
-  took effect — trigger, script, hold mode and its final action, injected
-  variables, throttle and dead zone — plus every rule dropped at load time with
-  its reason. **复制路径** copies the path of the local cached `bindings.toml`
-  for inspection. For persistent changes, edit the dnfs source, then sync and
-  reload the structure; a full re-download can overwrite local edits.
+- Switching targets drops held keys and pending final actions and resets the
+  orbit baseline. An already dispatched run stays on its original instance.
+- Open **工具 → 事件绑定…** to see the selected instance's rules and skipped
+  entries. **复制路径** copies the model/configuration path. Reload (F5) after
+  editing a local model; for dnfs, edit the source and use **同步 dnfs** first.
+- Legacy dnfs `bindings.toml` (`[[binding]]`) is a fallback only when the
+  primary model declares no rules and the primary is selected. To migrate,
+  copy each rule into the model as `[[events]]`, keeping its fields unchanged.
 
 ## Management console
 

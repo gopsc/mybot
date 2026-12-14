@@ -52,6 +52,21 @@ def _props(spec):
     return [(p.id, p.kind, p.position, p.height, p.color) for p in spec.props]
 
 
+@pytest.mark.parametrize("body", [
+    '[[events]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "../escape.mt"\n',
+    '[[events]]\nevent = "click"\nscript = "action.mt"\n',
+    '[[events]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "action.mt"\nexec = "no"\n',
+])
+def test_model_rejects_invalid_event_rules(body):
+    with pytest.raises(WorldSpecError, match=r"model\.events"):
+        parse_world_spec(_with(body))
+
+
+def test_scene_cannot_declare_model_events():
+    with pytest.raises(WorldSpecError, match=r"scene with primary.*events"):
+        parse_world_spec('spec_version = 1\nname = "scene"\nprimary = "a"\n[[events]]\nevent = "key"\n')
+
+
 def test_rig_uses_declared_state_physics_and_joint_indexes():
     spec = parse_world_spec('''
         spec_version = 1

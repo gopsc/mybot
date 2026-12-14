@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..bindings import BindingError, BindingRule, resolve_binding_script
 from ..paths import source_root
 from ..robot import module_roots
 from ..roles import create_role as create_role_profile, list_roles, role_path
@@ -299,9 +300,24 @@ class App(QMainWindow):
         self.scene3d = RobotScene3D()
         self.bindings = BindingController(self, self.scene3d, self._fire_binding, log=self._log)
         self.bindings_panel = None
+        self._event_instance = None
+        self._legacy_bindings = (None, None)
+        self._instance_bindings = []
         self.bindings.changed.connect(self._refresh_bindings_panel)
+        self.scene_tab = QWidget()
+        scene_layout = QVBoxLayout(self.scene_tab)
+        scene_layout.setContentsMargins(0, 0, 0, 0)
+        instance_row = QHBoxLayout()
+        instance_row.addWidget(QLabel("事件目标实例"))
+        self.binding_instances = QComboBox()
+        self.binding_instances.setEnabled(False)
+        self.binding_instances.setToolTip("按键和视角事件只发送给选中的实例")
+        self.binding_instances.currentIndexChanged.connect(self._select_binding_instance)
+        instance_row.addWidget(self.binding_instances, 1)
+        scene_layout.addLayout(instance_row)
+        scene_layout.addWidget(self.scene3d, 1)
         self.udp_preview = UdpPreview()
-        self.center_tabs.addTab(self.scene3d, "3D 场景")
+        self.center_tabs.addTab(self.scene_tab, "3D 场景")
         self.center_tabs.addTab(self.udp_preview, "图传")
         self.udp_preview.state_changed.connect(self._udp_preview_state_changed)
         body.addWidget(self.center_tabs)
@@ -635,6 +651,37 @@ class App(QMainWindow):
                                 camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace),
                                 cached_only=self._is_dnfs())
 
+    def _set_binding_instances(self, value=None):
+        value = value or {}
+        self._legacy_bindings = value.get("bindings"), value.get("scriptsDir")
+        self._instance_bindings = value.get("instances") or []
+        combo = self.binding_instances
+        combo.blockSignals(True)
+        combo.clear()
+        for index, item in enumerate(self._instance_bindings):
+            label = item["id"] or "机器人"
+            if index == 0:
+                label += "（主实例）"
+            elif not item.get("runnable"):
+                label += "（无结构）"
+            combo.addItem(label)
+        combo.setEnabled(combo.count() > 1)
+        combo.blockSignals(False)
+        self._select_binding_instance(combo.currentIndex())
+
+    def _select_binding_instance(self, index):
+        self._event_instance = None
+        if index < 0 or index >= len(self._instance_bindings):
+            self.bindings.configure(*self._legacy_bindings)
+            return
+        item = self._instance_bindings[index]
+        if index == 0 and not item.get("model"):
+            self.bindings.configure(*self._legacy_bindings)
+            return
+        self._event_instance = item["id"]
+        self.bindings.configure_rules(tuple(BindingRule(**rule) for rule in item.get("rules", ())),
+                                      path=item.get("model"), skipped=item.get("skipped", ()))
+
     def open_bindings(self):
         if self._stopping or self.bindings_panel is not None:
             return
@@ -656,6 +703,8 @@ class App(QMainWindow):
     def _refresh_bindings_panel(self):
         """Mirror the installed rules into the open dialog after every reload."""
         if self.bindings_panel is not None:
+            label = self.binding_instances.currentText()
+            self.bindings_panel.setTitle(f"事件绑定 · {label}" if label else "事件绑定")
             self.bindings_panel.set_rules(self.bindings.rules, self.bindings.skipped,
                                           self.bindings.path)
 
@@ -671,14 +720,20 @@ class App(QMainWindow):
         if (self._stopping or client is None or not self._gui_load
                 or self.busy or self._editor_run is not None or self.bindings_panel is not None
                 or self._loading_robot is not None or not self._robot_active
-                or self.hardware_toggle.isChecked() or not self.bindings.scripts_dir):
+                or self.hardware_toggle.isChecked()):
             return False
-        script = Path(self.bindings.scripts_dir) / rule.script
-        if not script.is_file():
-            self._log(f"[binding] 脚本不存在：{script}\n")
-            return False
-        params = {"generation": self._preview_id, "input": str(script),
-                  "timeout": self.cfg.timeout, "vars": vars}
+        params = {"generation": self._preview_id, "timeout": self.cfg.timeout, "vars": vars}
+        if self._event_instance is not None:
+            params.update(input=rule.script, instance=self._event_instance)
+        else:
+            if not self.bindings.scripts_dir:
+                return False
+            try:
+                script = resolve_binding_script(self.bindings.scripts_dir, rule.script)
+            except BindingError as exc:
+                self._log(f"[binding] {exc}\n")
+                return False
+            params["input"] = str(script)
         try:
             request_id, future = client.start_request("gui.run", params)
         except RpcError as exc:
@@ -723,7 +778,7 @@ class App(QMainWindow):
             params["structure"] = structure
         ident, future = client.start_request("gui.run", params)
         self._editor_run = future
-        self.center_tabs.setCurrentWidget(self.scene3d)
+        self.center_tabs.setCurrentWidget(self.scene_tab)
         name = Path(script).name
         self.scene3d.show_activity(f"正在加载并运行脚本：{name}")
 
@@ -1110,6 +1165,7 @@ class App(QMainWindow):
         if self._loading_robot is not None:
             client.cancel(self._loading_robot)
         self._robot_active = False
+        self._set_binding_instances()
         self.udp_preview.release_local_stream()
         self._hardware_generation += 1
         self._hardware_timer.stop()
@@ -1148,9 +1204,9 @@ class App(QMainWindow):
                 self.scene3d.show_activity(f"结构未激活：{_last_line(reason, 160)}")
                 self._log(f"[gui] 未激活：{reason}\n")
                 self.pending_task = ""
-                self.bindings.shutdown()
+                self._set_binding_instances()
                 return
-            self.bindings.configure(value.get("bindings"), value.get("scriptsDir"))
+            self._set_binding_instances(value)
             items = value.get("hardware", [])
             for item in items:
                 QTreeWidgetItem(self.hardware_tree, [item["name"], item["type"], _brief(item["metadata"], 80)])
@@ -1500,6 +1556,7 @@ class App(QMainWindow):
         if method == "session":
             if self._gui_load and self._loading_robot is None and params.get("state") == "Inactive":
                 self._robot_active = False
+                self._set_binding_instances()
                 self.udp_preview.release_local_stream()
                 self.hardware_note.setText("未激活 · 按 F5 重新加载")
                 self.scene3d.show_activity("结构未激活 · 按 F5 重新加载")

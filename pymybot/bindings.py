@@ -89,17 +89,29 @@ def _identifier(value, where):
 def _script(value, where, scripts_dir=None):
     name = _text(value, where, MAX_SCRIPT)
     path = Path(name)
-    if (path.anchor or ".." in path.parts or "\\" in name or ":" in name
-            or not name.lower().endswith(".mt") or not all(part and part not in {".", ".."}
-                                                          for part in path.parts)):
+    if (path.anchor or "\\" in name or ":" in name or not name.lower().endswith(".mt")
+            or any(part in {"", ".", ".."} for part in name.split("/"))):
         raise BindingError(f"{where} must be a relative .mt file inside the scripts directory")
     candidate = path if path.suffix == ".mt" else path.with_suffix(".mt")
     if scripts_dir is not None:
-        root = Path(scripts_dir).resolve()
-        target = (root / candidate).resolve()
-        if not target.is_relative_to(root) or not target.is_file():
-            raise BindingError(f"{where} points to a missing script: {name}")
+        _resolve_script(scripts_dir, candidate, where)
     return candidate.as_posix()
+
+
+def _resolve_script(root, relative, where):
+    try:
+        root = Path(root).resolve()
+        target = (root / relative).resolve()
+        if target.is_relative_to(root) and target.is_file():
+            return target
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise BindingError(f"{where} points to a missing script: {relative}")
+
+
+def resolve_binding_script(root, value):
+    """Resolve a declared action in the operator's script root, not the CWD."""
+    return _resolve_script(root, _script(value, "binding.script"), "binding.script")
 
 
 def _key(value, where):
@@ -150,21 +162,25 @@ def parse_bindings(text, *, scripts_dir=None):
         raise BindingError(f"bindings spec_version must be {SPEC_VERSION}")
     if "name" in document:
         _text(document["name"], "bindings.name", 128)
-    raw = document.get("binding", [])
+    return parse_binding_rules(document.get("binding", []), scripts_dir=scripts_dir)
+
+
+def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
+    """Validate event tables shared by robot bindings and simulation models."""
     if not isinstance(raw, list) or not raw or len(raw) > MAX_BINDINGS:
-        raise BindingError(f"bindings requires 1..{MAX_BINDINGS} [[binding]] entries")
+        raise BindingError(f"{label} requires 1..{MAX_BINDINGS} entries")
 
     rules = []
     seen_keys = set()
     seen_camera = 0
     for index, item in enumerate(raw, 1):
-        where = f"bindings.binding[{index}]"
+        where = f"{label}[{index}]"
         item = _table(item, where)
         _reject_unknown(item, ("event", "key", "script", "vars", "throttle_ms",
                                "deadzone_deg", "yaw_var", "pitch_var", "mode",
                                "final"), where)
         event = item.get("event")
-        if event not in {"key", "camera_orbit"}:
+        if event not in ("key", "camera_orbit"):
             raise BindingError(f"{where}.event must be 'key' or 'camera_orbit'")
         script = _script(item.get("script"), f"{where}.script", scripts_dir)
         static = _vars(item.get("vars", {}), f"{where}.vars")

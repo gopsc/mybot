@@ -171,14 +171,20 @@ def _resolve_dnfs(params, robot, module_paths):
             str(layout.bindings) if layout.bindings else None)
 
 
-def _world_rig(world_path, structure_text):
+def _world_rig(world_path, structure_text, *, cached_world=False):
     """Build a candidate world without publishing it."""
     from .sim import build_rig, build_rig_from_spec, build_robot_rig
     from .world_spec import WorldSpecError, load_world_spec
     try:
         if world_path:
-            world = load_world_spec(world_path, model_root=Path(world_path).parent)
-            return build_rig_from_spec(world, structure=structure_text)
+            root = Path(world_path).parent
+            world = load_world_spec(world_path, model_root=root, instance_structures=cached_world)
+            modules = None
+            if cached_world:
+                modules = {item.id: {p.relative_to(item.structure.parent).as_posix(): p
+                                     for p in item.structure.parent.rglob("*") if p.is_file()}
+                           for item in world.instances if item.structure is not None}
+            return build_rig_from_spec(world, structure=structure_text, instance_modules=modules)
         if structure_text is not None:
             return build_robot_rig(structure_text)
         return build_rig("spider")
@@ -432,26 +438,32 @@ class Server:
                 if dnfs:
                     path, mods, scripts, _, world, root, bindings = await asyncio.to_thread(
                         _resolve_dnfs, params, path, key["modulePaths"])
+                    cached_world = not key["world"] and world is not None
                     key.update(robot=path, modulePaths=mods, scriptsDir=scripts,
                                world=key["world"] or world, dnfsRoot=root)
+                else:
+                    cached_world = False
                 text = await asyncio.to_thread(read_file, path)
-                sim = await asyncio.to_thread(_world_rig, key["world"], text)
+                sim = await asyncio.to_thread(_world_rig, key["world"], text, cached_world=cached_world)
                 if generation != self.gui_generation or cancel.is_set() or self.closing:
                     raise RpcError(CANCELLED, "Superseded structure selection")
                 executor = RobotExecutor(path, module_paths=key["modulePaths"] or None,
                                          camera_src_root=key["cameraSrcDir"], sim=sim,
                                          scripts_dir=key["scriptsDir"] or Path(path).parent,
                                          structure_base=key["scriptsDir"] if dnfs else None,
+                                         event_scripts_dir=key["scriptsDir"] if cached_world else None,
                                          allow_hardware=key["allowHardware"], vars=key["vars"])
                 self.requests[ident]["hooks"].append(executor.cancel)
                 hardware = await executor.activate_structure()
+                instances = await asyncio.to_thread(executor.gui_instances)
                 if generation != self.gui_generation or cancel.is_set() or self.closing:
                     raise RpcError(CANCELLED, "Superseded structure selection")
                 self.gui_executor, executor = executor, None
                 self.gui_key, self.active_rig = self._device_key(key), sim
                 self.notify("session", self.status())
                 return {**self.status(), **hardware,
-                        "bindings": bindings or "", "scriptsDir": key["scriptsDir"] or ""}
+                        "bindings": bindings or "", "scriptsDir": key["scriptsDir"] or "",
+                        "instances": instances}
             finally:
                 try:
                     if executor is not None:
@@ -462,9 +474,11 @@ class Server:
     async def m_gui_run(self, ident, params, cancel):
         generation = params.integer("generation", 1, 2**53, required=True)
         event_vars = params.bindings("vars")
-        path = Path(params.text("input", required=True))
+        action = params.text("input", required=True)
+        instance = params.text("instance", cap=64)
+        path = Path(action)
         structure = params.text("structure")
-        if not path.is_absolute() or path.suffix.lower() != ".mt":
+        if instance is None and (not path.is_absolute() or path.suffix.lower() != ".mt"):
             raise RpcError(INVALID_PARAMS, "Select a local .mt action script")
         if structure is not None and not Path(structure).is_absolute():
             raise RpcError(INVALID_PARAMS, "Expected an absolute structure path")
@@ -481,10 +495,11 @@ class Server:
             executor = self.gui_executor
             if executor is None or generation != self.gui_generation or self.active_rig is None:
                 raise RpcError(WRONG_STATE, "GUI simulator is inactive or changed; reload the structure first")
-            outputs = await self.finish(asyncio.create_task(executor.run_gui_script(
-                path, structure=Path(structure) if structure else None, timeout=timeout, cancel=cancel,
-                vars=event_vars, **schedule)),
-                cancel.set)
+            run = (executor.run_gui_event(instance, action, timeout=timeout, cancel=cancel,
+                                          vars=event_vars, **schedule) if instance is not None else
+                   executor.run_gui_script(path, structure=Path(structure) if structure else None,
+                                           timeout=timeout, cancel=cancel, vars=event_vars, **schedule))
+            outputs = await self.finish(asyncio.create_task(run), cancel.set)
             return {"outputs": outputs}
 
     def status(self):
@@ -515,9 +530,12 @@ class Server:
         world_path = params.text("world")
         from_dnfs = (params.text("source") or "filesystem") == "dnfs"
         if from_dnfs:
-            robot_path, module_paths, scripts_dir, _prompts, dnfs_world, _root = _resolve_dnfs(
+            robot_path, module_paths, scripts_dir, _prompts, dnfs_world, _root, _bindings = _resolve_dnfs(
                 params, robot_path, module_paths)
+            cached_world = not world_path and dnfs_world is not None
             world_path = world_path or dnfs_world
+        else:
+            cached_world = False
         self.require_owner("session")
         if self.deactivating is not None:
             raise RpcError(BUSY, "Session is deactivating")
@@ -531,7 +549,7 @@ class Server:
         def activate():
             path = Path(robot_path).absolute()
             text = read_file(path)
-            sim = _world_rig(world_path, text)
+            sim = _world_rig(world_path, text, cached_world=cached_world)
             robot = Robot(text, module_paths=module_paths, camera_src_root=camera,
                           allow_hardware=allow_hardware, vars=bindings, sim=sim,
                           base_dir=scripts_dir if from_dnfs else path.parent)
@@ -781,9 +799,12 @@ class Server:
         self._preview_request += 1
         request = self._preview_request
         if source == "dnfs":
-            robot, module_paths, _scripts, _prompts, dnfs_world, _root = await asyncio.to_thread(
+            robot, module_paths, _scripts, _prompts, dnfs_world, _root, _bindings = await asyncio.to_thread(
                 _resolve_dnfs, params, robot, module_paths)
+            cached_world = not world_path and dnfs_world is not None
             world_path = world_path or dnfs_world
+        else:
+            cached_world = False
         if not robot and not world_path:
             return {"ok": False, "reason": "no robot or world named"}
         structure = None
@@ -793,7 +814,7 @@ class Server:
             except OSError as exc:
                 if not world_path:
                     raise RpcError(INVALID_PARAMS, f"cannot read robot {robot}: {exc}") from None
-        sim = await asyncio.to_thread(_world_rig, world_path, structure)
+        sim = await asyncio.to_thread(_world_rig, world_path, structure, cached_world=cached_world)
         if request != self._preview_request or cancel.is_set():
             return {"ok": False, "reason": "preview superseded or cancelled"}
         self.preview_rig = sim
@@ -931,6 +952,7 @@ class Server:
                 key["dnfsPrompts"] = prompts
             if world and not key.get("world"):
                 key["world"] = world
+                key["cachedWorld"] = True
             # A prompt path is relative to the robot root, so the agent needs it.
             key["dnfsRoot"] = root
         self.require_owner("agent")
@@ -1072,7 +1094,8 @@ class Server:
                 sim = self.active_rig
             else:
                 structure = await asyncio.to_thread(read_file, key["robot"]) if key.get("robot") else None
-                sim = await asyncio.to_thread(_world_rig, key.get("world"), structure)
+                sim = await asyncio.to_thread(_world_rig, key.get("world"), structure,
+                                              cached_world=key.get("cachedWorld", False))
             executor = RobotExecutor(key["robot"], module_paths=key["modulePaths"] or None,
                                      camera_src_root=key["cameraSrcDir"], scripts_dir=key["scriptsDir"],
                                      structure_base=key["scriptsDir"] if "dnfsRoot" in key else None,

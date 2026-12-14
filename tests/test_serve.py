@@ -282,6 +282,42 @@ def test_gui_run_accepts_one_shot_event_vars(tmp_path, client_factory):
     assert client.close() == 0
 
 
+def test_gui_model_event_runs_on_only_the_requested_live_instance(tmp_path, client_factory):
+    demo = ROOT / "demos"
+    client = client_factory(tmp_path, "--no-agent")
+    load = {"robot": str(demo / "sim_fuxi" / "fuxi.sql"), "generation": 1,
+            "world": str(demo / "instance_events_world.toml"),
+            "modulePaths": [str(ROOT / "tests" / "fixtures" / "basic")]}
+    state = client.call("gui.load", load)
+    left, right, planter = state["instances"]
+    assert [row["id"] for row in (left, right, planter)] == ["fuxi-left", "fuxi-right", "planter"]
+    assert left["rules"] == right["rules"] and len(left["rules"]) == 2
+    assert not planter["runnable"] and not planter["rules"]
+    args = {"input": "pose.mt", "generation": 1, "timeout": 5, "vars": {"ANGLE": "135"}}
+    assert "no active robot" in client.error("gui.run", dict(args, instance="planter"))["message"]
+    assert "not bound" in client.error("gui.run", dict(args, instance="fuxi-right", input="other.mt"))["message"]
+    assert client.error("gui.run", dict(args, instance="fuxi-right", generation=9))["code"] == serve.WRONG_STATE
+    client.call("sim.subscribe", {"intervalMs": 16})
+
+    def observe(predicate):
+        deadline = time.monotonic() + 5
+        while True:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, "did not receive expected live joint state"
+            message = client.notes.pop(0) if client.notes else client.next(remaining)
+            if message.get("method") == "sim.state" and predicate(message["params"]):
+                return message["params"]
+
+    client.call("gui.run", dict(args, instance="fuxi-right"))
+    right_only = observe(lambda state: state["instance_joints"].get("fuxi-right", [0])[0] > 120)
+    assert right_only["joints"][0] == pytest.approx(90)
+    client.call("gui.run", dict(args, instance="fuxi-left", vars={"ANGLE": "115"}))
+    both = observe(lambda state: state["joints"][0] > 110
+                   and state["instance_joints"]["fuxi-right"][0] > 130)
+    assert both["joints"][0] <= 115
+    assert client.close() == 0
+
+
 def test_gui_scene_streams_autonomous_joint_motion_without_a_player_script(tmp_path, client_factory):
     demo = ROOT / "demos" / "sim_spider"
     client = client_factory(tmp_path, "--no-agent")

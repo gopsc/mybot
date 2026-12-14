@@ -1670,7 +1670,7 @@ def test_editor_run_targets_live_scene_and_stop_cancels_request(app_factory, qap
     app.center_tabs.setCurrentWidget(app.udp_preview)
     app.editor.parallel.depth.setChecked(True)
     app.editor.run()
-    assert app.center_tabs.currentWidget() is app.scene3d
+    assert app.center_tabs.currentWidget() is app.scene_tab
     assert app.scene3d.activity.text() == "正在加载并运行脚本：turn.mt"
     assert client.requests == [("gui.run", {"input": str(script), "generation": 7,
                                 "timeout": app.editor.timeout.value(), "parallelDepth": "path",
@@ -1925,6 +1925,44 @@ def test_bindings_menu_tracks_configure(ui, tmp_path, interact):
     interact(check_empty)
     open_bindings.trigger()
     assert app.bindings_panel is None
+
+
+def test_binding_selection_routes_only_current_instance(ui, monkeypatch):
+    from pymybot.bindings import BindingRule
+
+    _gui, app = ui
+    client = FakeClient()
+    monkeypatch.setattr(app, "serve", client)
+    monkeypatch.setattr(app, "_gui_load", True)
+    monkeypatch.setattr(app, "_robot_active", True)
+    completions = []
+    monkeypatch.setattr(app, "_background", lambda fn, done=None, **kw: completions.append(done))
+    rule = BindingRule(event="key", key="Ctrl+1", script="pose.mt", mode="keep", final="rest.mt")
+    orbit = BindingRule(event="camera_orbit", script="look.mt")
+    direction = [0.0, 0.0]
+    monkeypatch.setattr(app.scene3d, "camera_direction", lambda: tuple(direction))
+    app._set_binding_instances({"instances": [
+        {"id": "left", "model": "fuxi.toml", "runnable": True, "rules": [rule.as_dict(), orbit.as_dict()]},
+        {"id": "right", "model": "fuxi.toml", "runnable": True, "rules": [rule.as_dict(), orbit.as_dict()]},
+        {"id": "planter", "runnable": False, "skipped": ["无结构"]},
+    ]})
+    app.bindings._press(rule.key, app.bindings.rules[0])
+    app.bindings._release(rule.key)
+    direction[:] = [15.0, 2.0]
+    app.binding_instances.setCurrentIndex(1)
+    completions.pop()(None, None)
+    app.bindings._poll()  # taking over a view angle is not an orbit event
+    assert [(params["instance"], params["input"]) for _, params in client.requests] == [("left", "pose.mt")]
+    app.bindings._press(rule.key, app.bindings.rules[0])
+    direction[:] = [18.0, 2.0]
+    app.bindings._poll()
+    assert [(params["instance"], params["input"]) for _, params in client.requests[1:]] == [
+        ("right", "pose.mt"), ("right", "look.mt")]
+    app.binding_instances.setCurrentIndex(2)
+    assert not app.bindings.rules and app.bindings.skipped == ("无结构",)
+    for done in completions:
+        done(None, None)
+    assert len(client.requests) == 3
 
 
 def test_keep_binding_refires_only_after_its_run_completes(ui, tmp_path, monkeypatch):

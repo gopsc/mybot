@@ -588,6 +588,49 @@ def test_dnfs_instance_structure_drives_its_own_robot(dnfs_server, tmp_path):
     assert rig.snapshot()["instance_joints"]["actor"][0] > 100
 
 
+def test_dnfs_gui_loads_model_events_for_two_copies_of_one_sql(dnfs_server, tmp_path):
+    import asyncio
+    import io
+
+    from pymybot import serve
+
+    _source, api = make_source(dnfs_server, tmp_path, world="A2/scene.toml")
+    add_actor_scene(api)
+    nodes = {row["title"]: row for row in api.nodes.values()}
+    nodes["scene.toml"]["content"] += ACTOR_INSTANCE.replace('id = "actor"', 'id = "actor2"')
+    nodes["scene.toml"]["content"] = nodes["scene.toml"]["content"].replace(
+        'model = "spider.world.toml"', 'model = "actor.toml"')
+    nodes["spider1.sql"]["content"] = INSTANCE_SQL
+    nodes["actor.toml"]["content"] += (
+        '\n[[events]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "spider/jump.mt"\n'
+        '[[events]]\nevent = "camera_orbit"\nscript = "missing.mt"\n')
+    for name in ("I2C.lua", "PCA9685.lua", "Servo.lua"):
+        nodes[name]["content"] += "function call(d) return {result='OK'} end\n"
+    nodes["jump.mt"]["content"] = "@Action\narm.angle;\n120;\n@\n"
+
+    async def scenario():
+        cancel = threading.Event()
+        server = serve.Server(io.StringIO(), cancel, enable_agent=False)
+        server.requests[1] = {"hooks": []}
+        try:
+            info = await server.m_gui_load(1, serve.Params({"generation": 1, "source": "dnfs",
+                "robot": "demo", "dnfsConfig": str(tmp_path / "dnfs.toml")}), cancel)
+            _, actor, actor2 = info["instances"]
+            assert [actor["id"], actor2["id"]] == ["actor", "actor2"]
+            assert actor["rules"] == actor2["rules"] and actor2["rules"][0]["script"] == "spider/jump.mt"
+            assert len(actor2["skipped"]) == 1 and "missing.mt" in actor2["skipped"][0]
+            assert server.active_rig.instances["actor"][0].parent.name == "actor"
+            assert server.active_rig.instances["actor2"][0].parent.name == "actor2"
+            result = await server.m_gui_run(2, serve.Params({"generation": 1, "instance": "actor2",
+                "input": "spider/jump.mt", "timeout": 5}), cancel)
+            assert result["outputs"] == [{"result": "OK"}]
+        finally:
+            server.requests.clear()
+            await server.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_dnfs_instance_includes_are_materialised_and_repaired(dnfs_server, tmp_path):
     """An instance's INCLUDE path resolves beside its own cached structure."""
     from pymybot.sql import load_structure

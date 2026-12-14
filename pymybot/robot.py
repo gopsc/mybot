@@ -74,7 +74,7 @@ class Robot:
             # A world spec owns the space and the physics; the structure owns
             # the topology, so the two are merged into the rig here.
             from .sim import build_rig_from_spec
-            sim = build_rig_from_spec(world_spec, structure=sql_text)
+            sim = build_rig_from_spec(world_spec, structure=sql_text, instance_modules=_instance_modules)
         self.sim = sim
         self._scene_child = _scene_child
         self._module_resolver = _module_resolver
@@ -82,7 +82,11 @@ class Robot:
         self._instance_robots = {}
         for ident, (path, text, rig, modules) in getattr(sim, "instances", {}).items():
             try:
-                child = Robot(text, module_paths=self.module_paths, sim=rig, base_dir=path.parent,
+                child_modules = path.parent / "modules"
+                roots = self.module_paths
+                if modules is not None:
+                    roots = [child_modules if child_modules.is_dir() else path.parent]
+                child = Robot(text, module_paths=roots, sim=rig, base_dir=path.parent,
                               _scene_child=True, _module_resolver=self._module_resolver,
                               _instance_modules=modules)
                 child.structure_path = str(path)
@@ -602,6 +606,13 @@ class Robot:
             target.rows.append([name if col == "name" else "-" for col in target.header])
         else:
             self.tables[table] = Matrix(table, [["name"], [name]])
+
+    def scene_robot(self, ident):
+        """Return the already-activated robot for a non-primary scene instance."""
+        child = self._instance_robots.get(ident)
+        if child is None or child.state != "Active":
+            raise ScriptError(f"Scene instance {ident!r} has no active robot")
+        return child
 
     def run(self, script_text, *, base_dir=".", vars=None, timeout=180, cancel=None, backend="auto",
             parallel_depth="shared", parallel_yield="row", parallel_wait="blocking"):
