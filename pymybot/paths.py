@@ -60,10 +60,14 @@ def asset_path(name: str) -> Path:
     packaged = asset_dir() / name
     if frozen() or packaged.exists():
         return packaged
-    source_asset = source_root() / "assets" / name
-    if _has_assets(source_asset):
-        return source_asset
-    return source_root() / name
+    source = source_root()
+    bundled = source / "assets" / name
+    if _has_assets(bundled):
+        return bundled
+    wheel = asset_dir() / name
+    if _has_assets(wheel) and wheel != bundled:
+        return wheel
+    return source / name
 
 
 def _has_assets(directory: Path) -> bool:
