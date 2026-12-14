@@ -78,7 +78,7 @@ sources = ["pymybot/_native_fastpaths.c"]
 optional = true
 
 [tool.setuptools.package-data]
-pymybot = ["py.typed", "gui/assets/*.svg"]
+pymybot = ["py.typed", "gui/assets/*.svg", "gui/assets/*.qml"]
 "pymybot.compiler.c_runtime" = ["*.c", "*.h"]
 formal = ["*.md"]
 

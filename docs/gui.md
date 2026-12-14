@@ -145,10 +145,11 @@ pitch_var = "V"
 
 - The script path is relative to the downloaded scripts directory; absolute
   paths, `..`, URLs and executable content are rejected before caching.
-- At most one `camera_orbit` binding is allowed. It fires while the view is
-  rotating, no more often than `throttle_ms`, and injects the current orbit
-  yaw/pitch as one-shot variables (degrees, in the orbit frame the 3D view's
-  gimbal uses, so a head PTU script can pass them on unchanged).
+- At most one `camera_orbit` binding is allowed. It fires when the angle changes
+  by at least `deadzone_deg` from the initial angle or last dispatched angle,
+  no more often than `throttle_ms`. Throttled or busy polls do not queue runs;
+  the next dispatch uses only the current yaw/pitch. These one-shot variables
+  are in degrees, in the orbit frame the 3D view's gimbal uses.
 - A key press is ignored while an input/editor control has focus, and any key
   already used by a menu action, a widget shortcut or the composer is skipped.
 - `mode = "press"` (the default) runs the script once per press: auto-repeat

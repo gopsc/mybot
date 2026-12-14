@@ -23,8 +23,8 @@ rule list is otherwise invisible: the log only prints how many rules loaded.
 """
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass, replace
+from time import monotonic
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QKeyEvent, QShortcut
@@ -110,8 +110,8 @@ class BindingController(QObject):
         self._holds = {}
         self._inflight = {}
         self._camera = None
-        self._last_camera = None
-        self._last_fired = 0.0
+        self._camera_baseline = None
+        self._last_fired = None
         self._skipped = []
         self._notes = []
         self._timer = QTimer(self)
@@ -144,7 +144,7 @@ class BindingController(QObject):
         if not sequence:
             return False
         if event.type() == QEvent.Type.KeyRelease:
-            return self._release(sequence)
+            return self._release(sequence, auto_repeat=event.isAutoRepeat())
         rule = self._keys.get(sequence)
         if rule is None or _typing(QApplication.focusWidget()):
             return False  # let the text control eat it; never dispatch
@@ -166,11 +166,13 @@ class BindingController(QObject):
             # completion is the only thing that starts the next one.
             self._start(hold, rule.script)
 
-    def _release(self, sequence):
-        """End a hold, then run its final action once nothing is in flight."""
+    def _release(self, sequence, *, auto_repeat=False):
+        """End a hold on a real release, then run its final action once idle."""
         hold = self._holds.get(sequence) or self._carried_hold(sequence)
         if hold is None or not (hold.held or hold.want_final):
             return False
+        if auto_repeat:
+            return True  # Qt can send a synthetic release before a repeated press.
         hold.held = False
         if hold.running:
             hold.want_final = bool(hold.rule.final)
@@ -241,7 +243,8 @@ class BindingController(QObject):
         self._skipped = []
         self._notes = []
         self._camera = None
-        self._last_camera = None
+        self._camera_baseline = None
+        self._last_fired = None
         self._timer.stop()
 
     def configure(self, path, scripts_dir):
@@ -271,11 +274,12 @@ class BindingController(QObject):
                 keys[sequence] = rule
                 if rule.mode == "keep":
                     holds[sequence] = _Hold(rule=rule)
-                installed.append(rule)
             elif camera is None:
                 camera = rule
             else:
                 self._skipped.append("camera_orbit: only one camera binding is supported")
+                continue
+            installed.append(rule)
         self.rules = tuple(installed)
         self._keys = keys
         self._holds = holds
@@ -290,8 +294,7 @@ class BindingController(QObject):
                 app.installEventFilter(self)
                 self._filter_installed = True
         if camera is not None:
-            self._last_camera = self.scene.camera_direction() if self.scene else None
-            self._last_fired = 0.0
+            self._camera_baseline = self.scene.camera_direction() if self.scene else None
             self._timer.start()
         self.changed.emit()
 
@@ -315,18 +318,20 @@ class BindingController(QObject):
         current = self.scene.camera_direction()
         if current is None:
             return
-        previous = self._last_camera
-        self._last_camera = current
-        if previous is None:
+        baseline = self._camera_baseline
+        if baseline is None:
+            self._camera_baseline = current
             return
-        changed = max(abs(current[0] - previous[0]), abs(current[1] - previous[1]))
-        if changed < rule.deadzone_deg:
+        changed = max(abs(current[0] - baseline[0]), abs(current[1] - baseline[1]))
+        if changed == 0.0 or changed < rule.deadzone_deg:
             return
-        now = time.monotonic()
-        if (now - self._last_fired) * 1000 < rule.throttle_ms:
+        now = monotonic()
+        if self._last_fired is not None and (now - self._last_fired) * 1000 < rule.throttle_ms:
             return
         vars = {rule.yaw_var: f"{current[0]:.3f}", rule.pitch_var: f"{current[1]:.3f}"}
         if self._dispatch(rule, vars):
+            # Preserve accumulated movement across throttled or busy polls.
+            self._camera_baseline = current
             self._last_fired = now
 
     def _dispatch(self, rule, event_vars):

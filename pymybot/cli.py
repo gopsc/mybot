@@ -519,29 +519,14 @@ def _extract_config_option(arguments):
     return kept, value
 
 
-def _requests_dnfs(arguments):
-    for index, token in enumerate(arguments):
-        if token == "--source" and index + 1 < len(arguments):
-            return arguments[index + 1] == "dnfs"
-        if token.startswith("--source="):
-            return token.split("=", 1)[1] == "dnfs"
-    return False
-
-
-def _seed_defaults(settings, command, preset, dnfs, with_input, agent_options=True):
+def _seed_defaults(settings, command, preset, agent_options=True):
     """Config values become argparse defaults, so explicit flags still win."""
     seed = {}
     defaults = settings.section("defaults")
-    name = defaults.get("robot", "")
     # A role owns its skills and MCP configuration; seeding those too would trip
     # the "--role cannot be combined" validation.
     role = preset.get("role") or defaults.get("role")
     if command in ROBOT_COMMANDS:
-        robot = preset.get("robot") or name
-        if robot:
-            seed["robot"] = robot if dnfs else settings.resolve_or_keep(robot)
-        if with_input and preset.get("input"):
-            seed["input"] = preset["input"] if dnfs else settings.resolve_or_keep(preset["input"])
         if defaults.get("source"):
             seed["source"] = defaults["source"]
         for key in ("dnfs_robot",):
@@ -655,15 +640,26 @@ def parse_args(argv=None):
     defaults = settings.section("defaults")
     preset = settings.preset(defaults.get("robot", "")) if command in ROBOT_COMMANDS else {}
     build = parser()
-    seed = _seed_defaults(settings, command, preset, _requests_dnfs(arguments),
-                          with_input=command in {"run", "check", "compile"} or "--no-agent" in arguments,
-                          agent_options="--no-agent" not in arguments)
+    seed = _seed_defaults(settings, command, preset, agent_options="--no-agent" not in arguments)
     # --module-path replaces the search path, so a config default must not be
     # appended to; apply it after parsing only when the flag is absent.
     module_path = seed.pop("module_path", None)
     if command in build.subparsers:
         build.subparsers[command].set_defaults(**seed)
     args = build.parse_args(arguments)
+    # Resolve config-derived paths only after argparse has chosen the source.
+    # Relative input in DNFS mode is a name within the materialised scripts tree,
+    # whereas explicitly supplied filesystem paths retain their CWD semantics.
+    if command in ROBOT_COMMANDS:
+        def config_path_or_name(value):
+            return settings.resolve_or_keep(value) if args.source != "dnfs" else value
+
+        robot = preset.get("robot") or defaults.get("robot")
+        if args.robot is None and robot:
+            args.robot = config_path_or_name(robot)
+        with_input = command in {"run", "check", "compile"} or (command == "agent" and args.no_agent)
+        if with_input and args.input is None and preset.get("input"):
+            args.input = config_path_or_name(preset["input"])
     if module_path and not getattr(args, "module_path", None):
         args.module_path = module_path
     _expand_user_paths(args)

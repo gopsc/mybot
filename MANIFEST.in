@@ -11,15 +11,20 @@ recursive-include docs/benchmarks *.json
 recursive-include tools *.py *.spec *.ps1 *.ico
 include tools/bench_dsl_edge.c
 recursive-include tests *.py
+recursive-include tests/fixtures *.lua *.sql *.mt *.md *.json
+include tests/known_missing_assets.txt
 recursive-include demos/udp *.py *.sql *.mt
 recursive-include demos/daemon_reflex *.py *.sql *.mt
+include demos/*.sh
 include demos/multi_model_world.toml demos/autonomous_fuxi_world.toml demos/camera_calibration_world.toml
+include demos/claw_world.toml demos/claw_block.toml
 include demos/mujoco_collision_world.toml demos/collision_push.mt
 include demos/sim_fuxi/fuxi.toml demos/sim_fuxi/fuxi.sql demos/sim_fuxi/autonomous.sql demos/sim_fuxi/_wave.mt
 include demos/sim_planter/planter.toml
-include demos/sim_spider/spider_sim.sql demos/sim_spider/spider_world.toml
-include demos/sim_spider/modules/Camera.py
+include demos/sim_spider/README.md demos/sim_spider/spider_sim.sql demos/sim_spider/spider_world.toml
+include demos/sim_spider/modules/Camera.py demos/sim_spider/scripts/snap.mt
 include pymybot/py.typed
+recursive-include pymybot/gui/assets *.svg *.qml
 include .github/CONTRIBUTING.md
 include .github/CODE_OF_CONDUCT.md
 include .github/SECURITY.md

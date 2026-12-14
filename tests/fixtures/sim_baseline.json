@@ -216,50 +216,6 @@
       },
       {
         "color": "amber",
-        "height": 1.4,
-        "id": "pillar_ne_near",
-        "position": [
-          2.2,
-          0.0,
-          4.5
-        ],
-        "type": "camera_pillar"
-      },
-      {
-        "color": "sky",
-        "height": 1.4,
-        "id": "pillar_nw_near",
-        "position": [
-          -2.2,
-          0.0,
-          4.5
-        ],
-        "type": "camera_pillar"
-      },
-      {
-        "color": "green",
-        "height": 1.4,
-        "id": "pillar_ne_far",
-        "position": [
-          2.2,
-          0.0,
-          8.0
-        ],
-        "type": "camera_pillar"
-      },
-      {
-        "color": "red",
-        "height": 1.4,
-        "id": "pillar_nw_far",
-        "position": [
-          -2.2,
-          0.0,
-          8.0
-        ],
-        "type": "camera_pillar"
-      },
-      {
-        "color": "amber",
         "height": null,
         "id": "marker_ne",
         "position": [
@@ -431,50 +387,6 @@
       "props": [
         {
           "color": "amber",
-          "height": 1400.0,
-          "id": "pillar_ne_near",
-          "kind": "camera_pillar",
-          "position": [
-            2200.0,
-            0.0,
-            4500.0
-          ]
-        },
-        {
-          "color": "sky",
-          "height": 1400.0,
-          "id": "pillar_nw_near",
-          "kind": "camera_pillar",
-          "position": [
-            -2200.0,
-            0.0,
-            4500.0
-          ]
-        },
-        {
-          "color": "green",
-          "height": 1400.0,
-          "id": "pillar_ne_far",
-          "kind": "camera_pillar",
-          "position": [
-            2200.0,
-            0.0,
-            8000.0
-          ]
-        },
-        {
-          "color": "red",
-          "height": 1400.0,
-          "id": "pillar_nw_far",
-          "kind": "camera_pillar",
-          "position": [
-            -2200.0,
-            0.0,
-            8000.0
-          ]
-        },
-        {
-          "color": "amber",
           "height": null,
           "id": "marker_ne",
           "kind": "floor_marker",
@@ -637,50 +549,6 @@
           "gimbal_yaw": 90.0
         },
         "type": "gimbal"
-      },
-      {
-        "color": "amber",
-        "height": 1.4,
-        "id": "pillar_ne_near",
-        "position": [
-          2.2,
-          0.0,
-          4.5
-        ],
-        "type": "camera_pillar"
-      },
-      {
-        "color": "sky",
-        "height": 1.4,
-        "id": "pillar_nw_near",
-        "position": [
-          -2.2,
-          0.0,
-          4.5
-        ],
-        "type": "camera_pillar"
-      },
-      {
-        "color": "green",
-        "height": 1.4,
-        "id": "pillar_ne_far",
-        "position": [
-          2.2,
-          0.0,
-          8.0
-        ],
-        "type": "camera_pillar"
-      },
-      {
-        "color": "red",
-        "height": 1.4,
-        "id": "pillar_nw_far",
-        "position": [
-          -2.2,
-          0.0,
-          8.0
-        ],
-        "type": "camera_pillar"
       },
       {
         "color": "amber",
@@ -853,50 +721,6 @@
         }
       },
       "props": [
-        {
-          "color": "amber",
-          "height": 1400.0,
-          "id": "pillar_ne_near",
-          "kind": "camera_pillar",
-          "position": [
-            2200.0,
-            0.0,
-            4500.0
-          ]
-        },
-        {
-          "color": "sky",
-          "height": 1400.0,
-          "id": "pillar_nw_near",
-          "kind": "camera_pillar",
-          "position": [
-            -2200.0,
-            0.0,
-            4500.0
-          ]
-        },
-        {
-          "color": "green",
-          "height": 1400.0,
-          "id": "pillar_ne_far",
-          "kind": "camera_pillar",
-          "position": [
-            2200.0,
-            0.0,
-            8000.0
-          ]
-        },
-        {
-          "color": "red",
-          "height": 1400.0,
-          "id": "pillar_nw_far",
-          "kind": "camera_pillar",
-          "position": [
-            -2200.0,
-            0.0,
-            8000.0
-          ]
-        },
         {
           "color": "amber",
           "height": null,

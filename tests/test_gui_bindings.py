@@ -75,19 +75,74 @@ def test_camera_binding_is_throttled_and_injects_direction(app, tmp_path, monkey
                                    lambda rule, vars: fired.append(vars) or True)
     controller.configure(path, tmp_path)
     assert controller._timer.isActive()
-    start = controller._last_fired
-    controller._poll()  # baseline
+    controller._poll()  # unchanged baseline
     scene.direction = (10.0, -20.0)
-    monkeypatch.setattr("time.monotonic", lambda: start + 1.0)
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: 1.0)
     controller._poll()
     assert fired == [{"H": "10.000", "V": "-20.000"}]
-    scene.direction = (11.0, -20.0)
+    scene.direction = (11.5, -20.0)
     controller._poll()  # within throttle
     assert len(fired) == 1
-    monkeypatch.setattr("time.monotonic", lambda: start + 2.0)
-    scene.direction = (20.0, -30.0)
+    scene.direction = (11.75, -20.0)
+    controller._poll()  # a newer angle replaces the one we did not send
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: 1.2)
+    controller._poll()  # send the latest angle even though rotation stopped
+    assert fired == [{"H": "10.000", "V": "-20.000"}, {"H": "11.750", "V": "-20.000"}]
+
+
+def test_camera_binding_accumulates_small_movements_from_last_dispatch(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    scene = FakeScene((0.0, 0.0))
+    runner = Runner()
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\n'
+                            'throttle_ms = 120\ndeadzone_deg = 1.0\n')
+    controller = BindingController(window, scene, runner)
+    controller.configure(path, tmp_path)
+    now = 1.0
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: now)
+
+    scene.direction = (0.5, 0.0)
     controller._poll()
-    assert fired[-1] == {"H": "20.000", "V": "-30.000"}
+    assert not runner.runs
+    scene.direction = (1.0, 0.0)
+    runner.accept = False
+    controller._poll()
+    assert controller.take_notes() == ("a.mt: skipped while busy",)
+    assert not runner.runs
+    runner.accept = True
+    now += 0.04
+    controller._poll()  # a rejected dispatch consumes neither the baseline nor throttle
+    assert [vars["CAM_YAW"] for _, _, vars in runner.runs] == ["1.000"]
+    now += 0.2
+    scene.direction = (1.5, 0.0)
+    controller._poll()
+    assert len(runner.runs) == 1
+    scene.direction = (2.0, 0.0)
+    controller._poll()
+    assert [vars["CAM_YAW"] for _, _, vars in runner.runs] == ["1.000", "2.000"]
+
+
+def test_camera_binding_zero_deadzone_does_not_dispatch_at_rest(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    scene = FakeScene(None)  # The 3D view is not ready at configuration time.
+    fired = []
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\n'
+                            'deadzone_deg = 0\n')
+    controller = BindingController(window, scene, lambda rule, vars: fired.append(vars) or True)
+    controller.configure(path, tmp_path)
+    now = 0.01
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: now)
+    controller._poll()
+    scene.direction = (0.0, 0.0)
+    controller._poll()
+    controller._poll()
+    assert fired == []
+    scene.direction = (0.25, 0.0)
+    controller._poll()  # No previous dispatch to throttle the first movement.
+    assert len(fired) == 1
+    now = 1.0
+    controller._poll()
+    assert len(fired) == 1
 
 
 def test_binding_fire_rejection_is_noted_once(app, tmp_path):
@@ -201,13 +256,14 @@ def test_keep_repeats_only_after_the_run_ends(app, tmp_path, monkeypatch):
     assert runner.scripts() == ["a.mt"]
     assert runner.runs[0][2] == {"SPEED": "30"}
 
-    # Holding produces auto-repeat, and pressing again while the run is in
-    # flight must not queue a second one.
-    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress, repeat=True))
-    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    # An OS auto-repeat can include a synthetic release as well as a press.
+    # Neither can end the hold or queue more work.
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease, repeat=True)) is True
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress, repeat=True)) is True
     assert runner.scripts() == ["a.mt"]
-
     controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "a.mt"]
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
     assert runner.scripts() == ["a.mt", "a.mt"]
 
     # Releasing mid-run waits for the repetition to end, then runs the final.
@@ -328,7 +384,7 @@ def test_panel_shows_the_hold_and_its_final_action(app, tmp_path):
     assert panel.note.text() == "按键 1 条、其中按住 1 条"
 
 
-def test_camera_binding_merges_rule_vars_with_direction(app, tmp_path, monkeypatch):
+def test_camera_binding_merges_rule_vars_with_direction(app, tmp_path):
     window = QMainWindow()
     fired = []
     scene = FakeScene((0.0, -24.0))
@@ -337,8 +393,6 @@ def test_camera_binding_merges_rule_vars_with_direction(app, tmp_path, monkeypat
                             'vars = {SPEED = "30"}\n')
     controller = BindingController(window, scene, lambda rule, vars: fired.append(vars) or True)
     controller.configure(path, tmp_path)
-    start = controller._last_fired
-    monkeypatch.setattr("time.monotonic", lambda: start + 1.0)
     scene.direction = (1.0, -24.0)
     controller._poll()  # inside the dead zone
     assert fired == []

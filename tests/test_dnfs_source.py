@@ -383,6 +383,32 @@ def test_cli_apply_dnfs_source_rewrites_args(dnfs_server, tmp_path):
     assert args.dnfs_prompts == "mybot/spider_prompts"  # from dnfs.toml [robots.demo].prompts
 
 
+def test_cli_configured_dnfs_uses_group_script_from_cache(dnfs_server, tmp_path):
+    from pymybot.cli import execute, parse_args
+
+    source, api = make_source(dnfs_server, tmp_path)
+    layout = source.prepare("demo")
+    # A local file with the same preset-relative name must not shadow the cache.
+    local_script = tmp_path / "spider" / "jump.mt"
+    local_script.parent.mkdir()
+    local_script.write_text(HEAD_MT, encoding="utf-8")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[defaults]\nsource = "dnfs"\nrobot = "demo"\ndnfs_config = "dnfs.toml"\n'
+                           '[robots.demo]\ninput = "spider/jump.mt"\n', encoding="utf-8")
+    requests = (api.notes_calls, api.content_calls)
+    api.down = True
+    args = parse_args(["--config", str(config_path), "check", "--cached-only"])
+    result = execute(args, threading.Event())
+    assert result["valid"] is True and result["activated"] is False
+    assert Path(args.input) == layout.scripts_dir / "spider" / "jump.mt"
+
+    # An explicit absolute local script still works with a cached robot.
+    local = parse_args(["check", "--config", str(config_path), "--cached-only", "--input", str(local_script)])
+    assert execute(local, threading.Event())["valid"] is True
+    assert Path(local.input) == local_script
+    assert (api.notes_calls, api.content_calls) == requests
+
+
 def test_cli_apply_dnfs_prompts_explicit_wins(dnfs_server, tmp_path):
     from pymybot.cli import _apply_dnfs_source
     base, _ = dnfs_server

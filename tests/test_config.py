@@ -218,11 +218,51 @@ def test_explicit_flags_beat_the_file(tmp_path):
     assert args.module_path == [str(tmp_path)]
 
 
-def test_config_supplies_dnfs_names_without_path_resolution(tmp_path):
-    path = write(tmp_path, '[defaults]\nrobot = "spider"\nsource = "dnfs"\n'
-                           '[robots.spider]\ninput = "left-b.mt"\n')
-    args = cli.parse_args(["run", "--config", str(path), "--source", "dnfs"])
-    assert args.robot == "spider" and args.input == "left-b.mt"
+@pytest.mark.parametrize("flags", [(), ("--source", "dnfs"), ("--source=dnfs",)])
+def test_config_supplies_dnfs_names_without_path_resolution(tmp_path, flags):
+    path = write(tmp_path, '[paths]\nworkspace = "work"\n'
+                           '[defaults]\nrobot = "spider"\nsource = "dnfs"\n'
+                           '[robots.spider]\nrobot = "robot.local"\ninput = "group/walk.mt"\n')
+    args = cli.parse_args(["run", "--config", str(path), *flags])
+    assert args.source == "dnfs"
+    assert args.robot == "robot.local" and args.input == "group/walk.mt"
+
+
+@pytest.mark.parametrize(("flags", "source"), [
+    (("--source", "filesystem", "--source=dnfs"), "dnfs"),
+    (("--source=dnfs", "--source", "filesystem"), "filesystem"),
+    (("--source=filesystem",), "filesystem"),
+])
+def test_last_source_flag_controls_config_path_resolution(tmp_path, flags, source):
+    path = write(tmp_path, '[paths]\nworkspace = "work"\n'
+                           '[defaults]\nrobot = "spider"\nsource = "dnfs"\n'
+                           '[robots.spider]\nrobot = "robots/spider.sql"\ninput = "group/walk.mt"\n')
+    args = cli.parse_args(["run", "--config", str(path), *flags])
+    assert args.source == source
+    if source == "dnfs":
+        assert args.robot == "robots/spider.sql" and args.input == "group/walk.mt"
+    else:
+        assert args.robot == str(tmp_path / "work" / "robots" / "spider.sql")
+        assert args.input == str(tmp_path / "work" / "group" / "walk.mt")
+
+
+def test_no_agent_keeps_preset_dnfs_group_input(tmp_path):
+    path = write(tmp_path, '[defaults]\nrobot = "demo"\nsource = "dnfs"\n'
+                           '[robots.demo]\ninput = "group/walk.mt"\n')
+    args = cli.parse_args(["--no-agent", "--config", str(path)])
+    assert (args.command, args.source, args.input) == ("run", "dnfs", "group/walk.mt")
+
+
+def test_explicit_filesystem_inputs_keep_current_directory_priority(tmp_path, monkeypatch):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    path = write(config_dir)
+    monkeypatch.chdir(tmp_path)
+    Path("cli").mkdir()
+    Path("cli/robot.sql").touch()
+    Path("cli/walk.mt").touch()
+    args = cli.parse_args(["run", "--config", str(path), "--robot", "cli/robot.sql", "--input", "cli/walk.mt"])
+    assert args.robot == "cli/robot.sql" and args.input == "cli/walk.mt"
 
 
 def test_existing_documented_env_names_still_work(monkeypatch, tmp_path):

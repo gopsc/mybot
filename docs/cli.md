@@ -284,9 +284,13 @@ Relative paths resolve against `paths.workspace` when it is set, otherwise
 against the directory holding `config.toml`; `~` expands. The directories a
 path points at must already exist: `pymybot` does not create a workspace, so a
 missing one is reported instead of silently started in the launch directory. Under
-`[robots.<name>]`, `robot` is the structure path for `--source filesystem` and
-the robot name for `--source dnfs`; `[defaults].robot` names the preset and is
-used as the robot name when no preset matches.
+`[robots.<name>]`, `robot` is the structure path in filesystem mode and the
+robot name in dnfs mode; `[defaults].robot` names the preset and is used as the
+robot name when no preset matches. In dnfs mode, a relative `input` such as
+`<group>/<script>.mt` refers to the robot's cached scripts, not the local
+workspace. This applies whether dnfs is selected by `[defaults].source` or
+`--source dnfs`. An explicit `--source` overrides the file setting. To check or
+run a local script against a dnfs robot, pass its absolute path to `--input`.
 
 A config `module_path` replaces the module search path unless `--module-path` is
 given (same rule as the flag), and `paths.*` fill the corresponding options for

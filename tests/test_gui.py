@@ -1883,11 +1883,15 @@ def test_bindings_panel_tracks_configure(ui, tmp_path):
     (tmp_path / "a.mt").write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
     path = tmp_path / "bindings.toml"
     path.write_text('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+Alt+Shift+9"\n'
-                    'script = "a.mt"\nvars = {SPEED = "30"}\n', encoding="utf-8")
+                    'script = "a.mt"\nvars = {SPEED = "30"}\n'
+                    '[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\n'
+                    'throttle_ms = 120\nyaw_var = "H"\npitch_var = "V"\n', encoding="utf-8")
     assert app.bindings_panel.list.count() == 0
     app.bindings.configure(path, tmp_path)
-    assert app.bindings_panel.list.count() == 1
+    assert app.bindings_panel.list.count() == 2
     assert app.bindings_panel.list.item(0).text() == "Ctrl+Alt+Shift+9 → a.mt · SPEED=30"
+    assert app.bindings_panel.list.item(1).text() == "视角转动 → a.mt · H,V · 120ms · 1°"
+    assert app.bindings_panel.note.text() == "按键 1 条、视角 1 条"
     assert app.bindings_panel.bindings_path == str(path)
     # Clearing the robot's bindings empties the panel instead of keeping stale rules.
     app.bindings.shutdown()

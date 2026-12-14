@@ -11,11 +11,23 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 
 ASSET_SUFFIXES = {"modules": (".lua", ".py"), "robots": (".sql",), "scripts": (".mt",),
                   "skills": (".md",), "prompts": (".md", ".json")}
+GUI_ASSETS = ("gui/assets/logo.svg", "gui/assets/robot_scene.qml")
+SDIST_REQUIRED_FILES = (
+    *(f"pymybot/{path}" for path in GUI_ASSETS),
+    "demos/claw_world.toml", "demos/claw_block.toml",
+    "demos/mujoco_collision_world.toml", "demos/collision_push.mt",
+    "demos/sim_spider/spider_world.toml", "demos/sim_spider/spider_sim.sql",
+    "demos/sim_spider/modules/Camera.py", "demos/sim_spider/scripts/snap.mt",
+    "tests/fixtures/assets/modules/lib/HAL.lua", "tests/fixtures/assets/robots/relay-test.sql",
+    "tests/fixtures/assets/scripts/relay-test.mt", "tests/fixtures/prompts/manifest.json",
+    "tests/fixtures/sim_baseline.json", "tests/known_missing_assets.txt",
+)
 
 
 def require(condition, message):
@@ -52,6 +64,25 @@ def asset_manifest(root):
             if path.is_file() and path.suffix in suffixes:
                 result[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return result
+
+
+def verify_sdist(path):
+    """Check the offline examples and test data from the actual source archive."""
+    with tarfile.open(path, "r:gz") as archive:
+        files = {member.name.partition("/")[2] for member in archive if member.isfile()}
+    missing = sorted(set(SDIST_REQUIRED_FILES) - files)
+    require(not missing, f"Source distribution is missing required files: {', '.join(missing)}")
+
+
+def verify_wheel_assets(package, expected):
+    """Verify installed resources even when older runtime asset roots are absent."""
+    missing_gui = [name for name in GUI_ASSETS if not (package / name).is_file()]
+    require(not missing_gui, f"Wheel is missing GUI assets: {', '.join(missing_gui)}")
+    actual = asset_manifest(package / "assets")
+    missing, extra = sorted(expected.keys() - actual.keys()), sorted(actual.keys() - expected.keys())
+    changed = sorted(key for key in expected.keys() & actual.keys() if expected[key] != actual[key])
+    require(not (missing or extra or changed),
+            f"Wheel assets differ from source: missing={missing}, extra={extra}, changed={changed}")
 
 
 def smoke_env():
@@ -170,9 +201,10 @@ def wheel_smoke():
         # Default build creates the wheel from the sdist, exposing MANIFEST omissions.
         run([sys.executable, "-I", "-m", "build", "--outdir", str(dist), str(source)],
             cwd=work, env=env)
-        wheels = list(dist.glob("*.whl"))
-        require(len(wheels) == 1 and len(list(dist.glob("*.tar.gz"))) == 1,
+        wheels, sdists = list(dist.glob("*.whl")), list(dist.glob("*.tar.gz"))
+        require(len(wheels) == 1 and len(sdists) == 1,
                 "Expected exactly one sdist and one wheel in the fresh output directory")
+        verify_sdist(sdists[0])
         venv = root / "venv"
         run([sys.executable, "-I", "-m", "venv", str(venv)], cwd=work, env=env)
         python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -208,18 +240,15 @@ def installed_smoke(manifest_path):
     require(package.is_relative_to(Path(sys.prefix).resolve()) and not package.is_relative_to(source),
             f"pymybot was not imported from the wheel venv: {package}")
     assets = package / "assets"
-    if not (assets / "modules").is_dir():
-        run([sys.executable, "-I", "-m", "pymybot", "--help"], cwd=Path.cwd(), env=smoke_env(), timeout=30)
-        print("wheel ships no bundled asset directories (migrated to dnfs); "
-              "skipping asset/example smoke", flush=True)
-        preflight("base")
-        return
-    actual = asset_manifest(assets)
     expected = manifest["assets"]
-    missing, extra = sorted(expected.keys() - actual.keys()), sorted(actual.keys() - expected.keys())
-    changed = sorted(key for key in expected.keys() & actual.keys() if expected[key] != actual[key])
-    require(not (missing or extra or changed),
-            f"Wheel assets differ from source: missing={missing}, extra={extra}, changed={changed}")
+    verify_wheel_assets(package, expected)
+    print(f"Verified {len(GUI_ASSETS)} GUI resources and {len(expected)} bundled assets", flush=True)
+    env = smoke_env()
+    cli = [sys.executable, "-I", "-m", "pymybot"]
+    run([*cli, "--help"], cwd=Path.cwd(), env=env, timeout=30)
+    if not (assets / "modules").is_dir():
+        print("Legacy bundled modules are absent (migrated to dnfs); skipping only legacy example runs", flush=True)
+        return
     require(module_roots() == [assets / "modules"], "Default modules did not resolve to wheel assets")
     require(default_scripts_dir() == assets / "scripts", "Default scripts did not resolve to wheel assets")
     require(default_skills_root() == assets / "skills", "Default skills did not resolve to wheel assets")
@@ -229,9 +258,6 @@ def installed_smoke(manifest_path):
     for skill in skills.index()["skills"]:
         for name in skill["files"]:
             skills.read(skill["name"], name)
-
-    env = smoke_env()
-    cli = [sys.executable, "-I", "-m", "pymybot"]
 
     def command_json(command):
         result = subprocess.run(command, cwd=Path.cwd(), env=env,
@@ -244,7 +270,6 @@ def installed_smoke(manifest_path):
         require(payload.get("ok") is True, f"CLI smoke failed: {payload}")
         return payload
 
-    run([*cli, "--help"], cwd=Path.cwd(), env=env, timeout=30)
     # Also verify the generated console entry point, not just python -m.
     console = Path(sys.executable).parent / ("pymybot.exe" if os.name == "nt" else "pymybot")
     scripts = command_json([str(console), "scripts"])
@@ -265,7 +290,7 @@ def installed_smoke(manifest_path):
             "Packaged Python drivers did not complete UART loopback")
     prompt_smoke(cli, cwd=Path.cwd())
     preflight("base")
-    print(f"Verified {len(actual)} packaged assets and no-agent CLI from {package}", flush=True)
+    print(f"Verified legacy no-agent CLI from {package}", flush=True)
 
 
 def main():
