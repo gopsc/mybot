@@ -42,7 +42,7 @@ from .qsont_notes import (
     QsontNotesClient,
     QsontNotesError,
 )
-from .world_spec import WorldSpecError, load_world_spec, parse_world_spec
+from .world_spec import WorldSpecError, load_world_spec, parse_world_spec, validate_texture
 
 
 class SourceError(Exception):
@@ -639,14 +639,39 @@ class DnfsSource:
                 models[relative] = raw
                 return raw
 
+            textures = {}
+            total_texture_bytes = 0
+
+            def fetch_texture(relative):
+                nonlocal total_texture_bytes
+                if relative not in textures:
+                    if len(textures) >= 64:
+                        raise WorldSpecError("world references more than 64 textures")
+                    node = self._resolve_path(root_id, (parent / relative).as_posix())
+                    raw = QsontNotesClient._content_to_bytes(
+                        self.client.get_note_content(int(node["id"])), PurePosixPath(relative).name)
+                    validate_texture(raw, relative)
+                    total_texture_bytes += len(raw)
+                    if total_texture_bytes > 16 * 1024 * 1024:
+                        raise WorldSpecError("world textures exceed 16 MiB")
+                    textures[relative] = raw
+                return relative
+
             # Instance structures are resolved by their own dnfs node paths, so
             # this pass only tells us which instances exist before downloading.
             try:
                 loaded = parse_world_spec(world_data, model_resolver=fetch_model,
-                                          structure_resolver=Path)
+                                          structure_resolver=Path, texture_resolver=fetch_texture)
             except WorldSpecError as exc:
                 raise SourceError(f"world spec for robot {spec.name!r} is invalid: {exc}") from None
-            for relative, raw in models.items():
+            assets = models | textures
+            folded = {relative.lower() for relative in assets}
+            if len(folded) != len(assets) or any(
+                prefix in folded for relative in folded for prefix in
+                (parent.as_posix() for parent in PurePosixPath(relative).parents)
+            ):
+                raise WorldSpecError("world has conflicting model and texture paths")
+            for relative, raw in assets.items():
                 target = build / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(raw)

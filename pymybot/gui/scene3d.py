@@ -41,6 +41,10 @@ _PART_ORDER = ("floor", "body", "pot", "pot_rim", "soil", "leaf_a", "leaf_b",
 _BODY_PARTS = {"body", "sensor_pod", "gimbal"}
 
 
+def _texture_url(path):
+    return QUrl.fromLocalFile(path).toString() if path and Path(path).is_absolute() else ""
+
+
 def _scene_parts(parts, *, has_legs=False, skip_floor=True):
     """Turn the scene's part table into the list the view draws.
 
@@ -72,6 +76,7 @@ def _scene_parts(parts, *, has_legs=False, skip_floor=True):
             "id": name,
             "primitive": part.get("primitive") or "cube",
             "color": part.get("color") or "",
+            "texture": _texture_url(part.get("texture")),
             "px": float(px), "py": float(py), "pz": float(pz),
             "sx": float(sx), "sy": float(sy), "sz": float(sz),
         })
@@ -135,7 +140,8 @@ def _scene_instances(instances):
             sx, sy, sz = part["scale"]
             parts.append({"id": part["id"], "primitive": part["primitive"], "color": part["color"],
                           "px": x, "py": y, "pz": z, "sx": sx, "sy": sy, "sz": sz,
-                          "quat": pose["quat"], "instanceId": item["id"]})
+                          "quat": pose["quat"], "instanceId": item["id"],
+                          "texture": _texture_url(part.get("texture"))})
         x, y, z = map(float, item["position"])
         out.append({"id": item["id"], "px": x, "py": y, "pz": z,
                     "yaw": float(item["yawDeg"]), "scale": item.get("scale", 1.0), "parts": parts})
@@ -441,9 +447,15 @@ class RobotScene3D(QWidget):
 
     def _describe_scene(self, scene, legs):
         ok = self._set("sceneLegs", legs)
+        ok = self._set("lightIntensity", scene.get("lightIntensity", 1.0)) and ok
+        textures = {name: part["texture"] for name, part in (scene.get("parts") or {}).items()
+                    if part.get("texture")}
+        textures.update(scene.get("textures") or {})
+        ok = self._set("robotTextures", {name: _texture_url(path) for name, path in textures.items()}) and ok
         parts = scene.get("articulatedParts") or ()
         models = [{"id": part["id"], "primitive": part["primitive"], "color": part["color"],
-                   "scale": list(part["scale"])} for part in parts if part["primitive"]]
+                   "scale": list(part["scale"]), "texture": _texture_url(part.get("texture"))}
+                  for part in parts if part["primitive"]]
         ok = self._set("articulatedModels", models) and ok
         ok = self._set("sceneProps", _scene_props(scene.get("props"))) and ok
         ok = self._set("sceneParts",

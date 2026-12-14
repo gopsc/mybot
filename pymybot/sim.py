@@ -619,6 +619,9 @@ class SimWorld:
                 "thighMirror": bool(thigh.mirror),
                 "thighOffset": thigh.offset,
             })
+            # Preserve legacy snapshots for models with the default link radii.
+            if (physics.hip_radius, physics.thigh_radius) != (PhysicsSpec.hip_radius, PhysicsSpec.thigh_radius):
+                legs[-1].update(hipDiameter=physics.hip_radius * 2000, thighDiameter=physics.thigh_radius * 2000)
         props = [{"id": prop.id, "kind": prop.kind,
                   "position": [round(prop.position[0] * 1000.0, 1),
                                round(prop.position[1] * 1000.0, 1),
@@ -631,6 +634,10 @@ class SimWorld:
                  "cameraDistance": view.camera_distance,
                  "cameraHeight": view.camera_height,
                  "cameraPitch": view.camera_pitch}
+        if view.light_intensity != 1.0:
+            scene["lightIntensity"] = view.light_intensity
+        if view.textures:
+            scene["textures"] = view.textures
         if view.articulated_parts:
             scene["articulatedParts"] = self.articulated_parts()
         if self.instances:
@@ -1269,7 +1276,8 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
                      - settings.pitch_neutral) * settings.pitch_scale + settings.pitch_offset))
     if engine is not None:
         from .mujoco_camera import capture
-        image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb, instance_joints)
+        image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb,
+                        instance_joints, state["joints"])
         buffer = io.BytesIO()
         Image.fromarray(image).save(buffer, format="PNG")
         return buffer.getvalue()

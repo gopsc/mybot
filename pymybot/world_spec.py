@@ -291,8 +291,10 @@ class ViewSpec:
     camera_distance: float = 1.1
     camera_height: float = 0.15
     camera_pitch: float = -24.0
+    light_intensity: float = 1.0
     parts: dict = field(default_factory=dict)
     articulated_parts: dict = field(default_factory=dict)
+    textures: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -379,12 +381,12 @@ _CAMERA_KEYS = ("id", "yaw_joint", "pitch_joint", "width", "height",
 # name only orders them.
 # Names that describe the camera rather than a piece to draw.
 _VIEW_SCALARS = ("order", "clear_color", "camera_distance", "camera_height",
-                 "camera_pitch")
+                 "camera_pitch", "light_intensity")
 _VIEW_PART_NAMES = ("body", "sensor_pod", "gimbal", "floor", "pot", "pot_rim",
                     "soil", "leaf_a", "leaf_b", "leaf_c", "sensor_bme",
                     "sensor_bh1750")
-_VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES + ("articulated_parts",)
-_VIEW_PART_KEYS = ("primitive", "position", "scale", "color")
+_VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES + ("articulated_parts", "textures")
+_VIEW_PART_KEYS = ("primitive", "position", "scale", "color", "texture")
 _VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step")
 
 
@@ -397,16 +399,20 @@ def _dimensions(raw, where, length):
 
 def _rigid_body(raw, where):
     table = _require_table(raw, where)
-    _reject_unknown(table, ("motion", "shape", "size", "center", "mass", "friction"), where)
+    _reject_unknown(table, ("motion", "shape", "size", "center", "mass", "friction", "rolling_friction"), where)
     lengths = {"box": 3, "cylinder": 2, "sphere": 1}
     shape = _enum(table.get("shape"), tuple(lengths), f"{where}.shape")
     motion = _enum(table.get("motion", "static"), ("static", "dynamic"), f"{where}.motion")
     mass = table.get("mass", 1 if motion == "static" else None)
-    return {"shape": shape, "motion": motion,
+    spec = {"shape": shape, "motion": motion,
             "size": _dimensions(table.get("size"), f"{where}.size", lengths[shape]),
             "center": _vector(table.get("center", [0, 0, 0]), f"{where}.center", length=3),
             "mass": _number(mass, f"{where}.mass", minimum=1e-6, maximum=10000),
             "friction": _number(table.get("friction", 1), f"{where}.friction", minimum=0, maximum=100)}
+    if "rolling_friction" in table:
+        spec["rolling_friction"] = _number(table["rolling_friction"], f"{where}.rolling_friction",
+                                          minimum=0, maximum=1)
+    return spec
 
 
 def _parse_physics(raw, where):
@@ -718,8 +724,8 @@ def _parse_articulated_parts(raw, joints, where):
         primitive = part.get("primitive")
         if primitive is not None:
             primitive = _enum(primitive, _MODEL_PRIMITIVES, f"{label}.primitive")
-        elif "scale" in part or "color" in part:
-            raise WorldSpecError(f"{label}.scale/color require a primitive")
+        elif "scale" in part or "color" in part or "texture" in part:
+            raise WorldSpecError(f"{label}.scale/color/texture require a primitive")
         color = part.get("color", "slate")
         if not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
             color = _enum(color, COLOR_NAMES, f"{label}.color")
@@ -730,6 +736,7 @@ def _parse_articulated_parts(raw, joints, where):
             "rotation": _vector(part.get("rotation", [0, 0, 0]), f"{label}.rotation", length=3),
             "scale": _dimensions(part.get("scale", [1, 1, 1]), f"{label}.scale", 3),
             "color": color,
+            **_texture(part, label),
         }
     return parts
 
@@ -775,10 +782,17 @@ def _parse_view(raw, legs, joints, where):
         for integral in ("grid_lines",):
             if integral in part:
                 entry[integral] = _integer(part[integral], f"{where}.{key}.{integral}", minimum=0)
-        parts[key] = entry
+        parts[key] = {**entry, **_texture(part, f"{where}.{key}")}
+    textures = _require_table(table.get("textures", {}), f"{where}.textures")
+    links = tuple(f"{leg.id}.{role}" for leg in legs for role in ("hip", "thigh", "palm", "left", "right"))
+    _reject_unknown(textures, (*links, "body", "sensor_pod", "gimbal") if legs else (), f"{where}.textures")
     return ViewSpec(order=tuple(items), clear_color=clear_color,
+                    textures={name: _texture_path(path, f"{where}.textures.{name}")
+                              for name, path in textures.items()},
                     camera_distance=camera_distance, camera_height=camera_height,
                     camera_pitch=camera_pitch, parts=parts,
+                    light_intensity=_number(table.get("light_intensity", 1.0), f"{where}.light_intensity",
+                                            minimum=0, maximum=4),
                     articulated_parts=_parse_articulated_parts(
                         table.get("articulated_parts", {}), joints, f"{where}.articulated_parts"))
 
@@ -806,6 +820,29 @@ def _model_path(value, where, suffix=".toml"):
                     for part in segments)):
             return value
     raise WorldSpecError(f"{where} must be a safe relative {suffix[1:].upper()} path")
+
+
+_TEXTURE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
+
+
+def _texture_path(path, where):
+    suffix = Path(path).suffix if isinstance(path, str) else ""
+    if suffix.lower() not in _TEXTURE_FORMATS:
+        raise WorldSpecError(f"{where} must be a safe relative PNG or JPEG path")
+    return _model_path(path, where, suffix)
+
+
+def _texture(part, where):
+    return ({"texture": _texture_path(part["texture"], f"{where}.texture")}
+            if "texture" in part else {})
+
+
+def _map_view_textures(view, resolve):
+    def parts(entries):
+        return {name: ({**part, "texture": resolve(part["texture"])}
+                       if "texture" in part else part) for name, part in entries.items()}
+    return replace(view, parts=parts(view.parts), articulated_parts=parts(view.articulated_parts),
+                   textures={name: resolve(path) for name, path in view.textures.items()})
 
 
 def _parse_model(text, where, *, active=False):
@@ -857,11 +894,12 @@ def _parse_model(text, where, *, active=False):
             "position": position,
             "scale": scale,
             "color": _enum(part.get("color", "slate"), COLOR_NAMES, f"{label}.color"),
+            **_texture(part, label),
         }
     return result, source_spec
 
 
-def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
+def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, texture_resolver=None):
     where = "world spec.instances"
     items = _require_list(raw, where)
     if len(items) > _MAX_INSTANCES:
@@ -920,6 +958,13 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
             if model not in raw_models:
                 raw_models[model] = resolver(model)
             parts, source_spec = _parse_model(raw_models[model], f"model {model!r}", active=active)
+            if texture_resolver is not None:
+                def resolve_texture(path):
+                    return texture_resolver((Path(model).parent / path).as_posix())
+
+                parts = _map_view_textures(ViewSpec(parts=parts), resolve_texture).parts
+                if source_spec is not None:
+                    source_spec = replace(source_spec, view=_map_view_textures(source_spec.view, resolve_texture))
             models[key] = (parts, replace(source_spec, model_path=model) if source_spec else None)
         parts, source_spec = models[key]
         item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure,
@@ -939,9 +984,13 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
     return tuple(result)
 
 
-def parse_world_spec(text, *, model_resolver=None, structure_resolver=None):
-    """Parse a world; only a trusted local loader may resolve runtime structures."""
-    return _build_spec(_toml_document(text, "world spec"), model_resolver, structure_resolver)
+def parse_world_spec(text, *, model_resolver=None, structure_resolver=None, texture_resolver=None):
+    """Parse a world; only trusted loaders may resolve resource references."""
+    document = _toml_document(text, "world spec")
+    spec = _build_spec(document, model_resolver, structure_resolver, texture_resolver)
+    if texture_resolver is not None and "primary" not in document:
+        spec = replace(spec, view=_map_view_textures(spec.view, texture_resolver))
+    return spec
 
 
 def _read_spec_bytes(target, kind):
@@ -984,8 +1033,24 @@ def load_world_spec(path, *, allow_structures=True, model_root=None, instance_st
         return resolve(relative, "structure")
 
     resolver = Path if instance_structures else resolve_local_structure
+    textures = {}
+
+    def read_texture(relative):
+        if relative not in textures:
+            if len(textures) >= 64:
+                raise WorldSpecError("world references more than 64 textures")
+            image = resolve(relative, "texture")
+            try:
+                with image.open("rb") as stream:
+                    validate_texture(stream.read(MAX_TEXTURE_BYTES + 1), relative)
+            except OSError as exc:
+                raise WorldSpecError(f"cannot read texture {relative!r}: {exc}") from None
+            textures[relative] = str(image)
+        return textures[relative]
+
     spec = parse_world_spec(_read_spec_bytes(target, "world spec"), model_resolver=read_model,
-                            structure_resolver=resolver if allow_structures else None)
+                            structure_resolver=resolver if allow_structures else None,
+                            texture_resolver=read_texture)
     if instance_structures:
         # Cache each copy by its instance ID: two actors can share a SQL basename.
         spec = replace(spec, instances=tuple(
@@ -1005,7 +1070,29 @@ def load_world_spec(path, *, allow_structures=True, model_root=None, instance_st
                    instances=tuple(instances))
 
 
-def _build_spec(document, model_resolver, structure_resolver=None):
+MAX_TEXTURE_BYTES = 2 * 1024 * 1024
+
+
+def validate_texture(raw, relative):
+    from io import BytesIO
+
+    from PIL import Image
+
+    if len(raw) > MAX_TEXTURE_BYTES:
+        raise WorldSpecError(f"texture {relative!r} exceeds 2 MiB")
+    try:
+        fmt = _TEXTURE_FORMATS.get(Path(relative).suffix.lower())
+        if fmt is None:
+            raise ValueError("unsupported file extension")
+        with Image.open(BytesIO(raw), formats=[fmt]) as image:
+            if max(image.size) > 1024:
+                raise ValueError("dimensions exceed 1024×1024")
+            image.load()
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise WorldSpecError(f"invalid texture {relative!r}: {exc}") from None
+
+
+def _build_spec(document, model_resolver, structure_resolver=None, texture_resolver=None):
     _reject_unknown(document, _TOP_LEVEL_KEYS, "world spec")
     if "spec_version" not in document:
         raise WorldSpecError("world spec requires 'spec_version'")
@@ -1023,7 +1110,7 @@ def _build_spec(document, model_resolver, structure_resolver=None):
         _reject_unknown(document, _SCENE_KEYS, "scene with primary")
         primary = _name(document["primary"], "world spec.primary")
         instances = _parse_instances(document.get("instances", []), model_resolver, primary=primary,
-                                     structure_resolver=structure_resolver)
+                                     structure_resolver=structure_resolver, texture_resolver=texture_resolver)
         active = next(instance for instance in instances if instance.id == primary)
         robot = active.source_spec
         x, y, z = active.position
@@ -1039,8 +1126,8 @@ def _build_spec(document, model_resolver, structure_resolver=None):
             raise WorldSpecError("scene.physics: incompatible kinematic support settings")
         dt = _number(document.get("dt", robot.dt), "scene.dt", minimum=1e-6, maximum=0.1)
         view = _require_table(document.get("view", {}), "scene.view")
-        framing = ("camera_distance", "camera_height", "camera_pitch")
-        _reject_unknown(view, framing, "scene.view")
+        visual_overrides = ("camera_distance", "camera_height", "camera_pitch", "light_intensity")
+        _reject_unknown(view, visual_overrides, "scene.view")
         validated_view = _parse_view(view, (), (), "scene.view")
         # Keep legacy floor markers, but never inherit camera targets from a model.
         props = (_parse_props(document["props"], robot.limits, "scene.props")
@@ -1093,7 +1180,7 @@ def _build_spec(document, model_resolver, structure_resolver=None):
     camera = _parse_camera(document.get("camera"), joints, "world spec.camera")
     view = _parse_view(document.get("view"), legs, joints, "world spec.view")
     instances = _parse_instances(document.get("instances", []), model_resolver,
-                                 structure_resolver=structure_resolver)
+                                 structure_resolver=structure_resolver, texture_resolver=texture_resolver)
 
     try:
         events = parse_binding_rules(document["events"], label="model.events") if "events" in document else ()

@@ -45,15 +45,48 @@ def _instance_nodes(item):
     return item.source_spec.view.articulated_parts if item.source_spec else {}
 
 
-def _visuals(mj, scene, data, world, palette, angles):
+def _visuals(mj, model, scene, data, world, palette, angles, primary_joints):
     """Add display parts only; they never add mass or collision surfaces."""
+    from .mujoco_backend import texture_material
+
     types = mj.mjtGeom
 
-    def add(kind, size, pos, rotation, color):
+    def material(geom, texture):
+        if texture:
+            geom.matid = model.material(texture_material(texture)).id
+            geom.rgba[:] = 1
+
+    def add(kind, size, pos, rotation, color, texture=None):
         rgba = np.array([*palette(color), 255], dtype=np.float32) / 255
         mj.mjv_initGeom(scene.geoms[scene.ngeom], kind, np.asarray(size, dtype=float),
                         np.asarray(pos, dtype=float), rotation.flatten(), rgba)
+        material(scene.geoms[scene.ngeom], texture)
         scene.ngeom += 1
+
+    if world.view is not None and world.shape.legs:
+        textures = world.view.textures
+        geoms = {model.body_geomadr[1]: textures.get("body") or world.view.parts.get("body", {}).get("texture")}
+        for index, leg in enumerate(world.shape.legs):
+            for role in ("hip", "thigh", "palm", "left", "right"):
+                texture = textures.get(f"{leg.id}.{role}")
+                if texture:
+                    geom_id = mj.mj_name2id(model, mj.mjtObj.mjOBJ_GEOM, f"{role}{index}")
+                    if geom_id >= 0:
+                        geoms[geom_id] = texture
+        for geom in scene.geoms[:scene.ngeom]:
+            if geom.objtype == mj.mjtObj.mjOBJ_GEOM:
+                material(geom, geoms.get(geom.objid))
+
+    def draw_part(part, position, orientation, origin, rot, scale=1):
+        pos = origin + rot @ (np.asarray(position) * scale)
+        rotation = rot @ orientation
+        size = np.asarray(part["scale"]) * (0.05 * scale)
+        if part["primitive"] == "cylinder" and math.isclose(size[0], size[2]):
+            add(types.mjGEOM_CYLINDER, [size[0], size[1], 0], pos, rotation @ _Y_UP,
+                part["color"], part.get("texture"))
+        else:
+            kind = types.mjGEOM_BOX if part["primitive"] == "cube" else types.mjGEOM_ELLIPSOID
+            add(kind, size, pos, rotation, part["color"], part.get("texture"))
 
     for i, item in enumerate(world.instances):
         if item.rigid_body is not None:
@@ -61,24 +94,29 @@ def _visuals(mj, scene, data, world, palette, angles):
             origin, rot = body.xpos, body.xmat.reshape(3, 3)
         else:
             origin, rot = np.asarray(item.position), _yaw(math.radians(item.yaw_deg))
-        def draw_part(part, position, orientation, *, articulated=False):
-            pos = origin + rot @ (np.asarray(position) * item.scale)
-            rotation = rot @ orientation
-            size = np.asarray(part["scale"]) * (0.05 * item.scale)  # Qt primitive full extent = 100 mm
-            if part["primitive"] == "cylinder" and (not articulated or math.isclose(size[0], size[2])):
-                add(types.mjGEOM_CYLINDER, [size[0], size[1], 0], pos, rotation @ _Y_UP, part["color"])
-            else:
-                # MuJoCo's cylinder primitive cannot have an elliptical cross section.
-                kind = types.mjGEOM_BOX if part["primitive"] == "cube" else types.mjGEOM_ELLIPSOID
-                add(kind, size, pos, rotation, part["color"])
-
         for part in item.parts.values():
-            draw_part(part, part["position"], np.eye(3))
+            draw_part(part, part["position"], np.eye(3), origin, rot, item.scale)
         child = world.instance_worlds.get(item.id)
         nodes = child.articulated_parts() if child is not None else (
             {**part, "id": name, "jointIndex": None} for name, part in _instance_nodes(item).items())
         for part, position, orientation in _part_transforms(nodes, angles.get(item.id, ())):
-            draw_part(part, position, orientation, articulated=True)
+            draw_part(part, position, orientation, origin, rot, item.scale)
+
+    if world.view is not None:
+        origin, rot = data.xpos[1], data.xmat[1].reshape(3, 3)
+        nodes = world.articulated_parts()
+        if any(part.get("texture") for part in nodes):
+            for part, position, orientation in _part_transforms(nodes, primary_joints):
+                draw_part(part, position, orientation, origin, rot)
+        for name, part in world.view.parts.items():
+            if name == "floor" or (world.shape.legs and name == "body"):
+                continue
+            texture = world.view.textures.get(name, part.get("texture"))
+            if texture:
+                visible = {"primitive": "cube", "scale": (1, 1, 1), "color": "white", **part, "texture": texture}
+                if visible["primitive"] == "gimbal_2dof":
+                    visible.update(primitive="cube", scale=(0.32, 0.18, 0.22))
+                draw_part(visible, part.get("position", (0, 0, 0)), np.eye(3), origin, rot)
     floor = world.view.parts.get("floor", {}) if world.view else {}
     step = floor.get("grid_step", 0.2)
     lines = floor.get("grid_lines", 21)
@@ -95,7 +133,8 @@ def _visuals(mj, scene, data, world, palette, angles):
             [x, y + half, z], _Y_UP, prop.color)
 
 
-def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette, instance_joints):
+def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette, instance_joints,
+            primary_joints=()):
     if settings.focal_scale <= 0 or settings.near <= 0:
         raise ValueError("MuJoCo camera requires positive focal_scale and near")
     data = mj.MjData(model)
@@ -115,10 +154,13 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     model.vis.quality.offsamples = 0
     model.geom_rgba[0] = [1, 1, 1, 1]
     model.vis.rgba.fog[:] = [0.93, 0.94, 0.95, 1]
-    model.vis.headlight.ambient[:] = 0.65
-    model.vis.headlight.diffuse[:] = 0.45
-    model.vis.headlight.specular[:] = 0.08
+    intensity = world.view.light_intensity if world.view is not None else 1.0
+    model.vis.headlight.ambient[:] = min(1.0, 0.65 * intensity)
+    model.vis.headlight.diffuse[:] = min(1.0, 0.45 * intensity)
+    model.vis.headlight.specular[:] = min(1.0, 0.08 * intensity)
     count = model.ngeom + len(world.props) + 32
+    if world.view is not None:
+        count += len(world.view.parts) + len(world.view.articulated_parts)
     count += sum(len(item.parts) + len(_instance_nodes(item)) for item in world.instances)
     count += 2 * min(513, parts.get("floor", {}).get("grid_lines", 21))
     option = mj.MjvOption()
@@ -144,7 +186,7 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     with _GL, renderer_type(model, height=height, width=width, max_geom=count) as renderer:
         renderer.update_scene(data, scene_option=option)
         scene = renderer.scene
-        _visuals(mj, scene, data, world, palette, instance_joints)
+        _visuals(mj, model, scene, data, world, palette, instance_joints, primary_joints)
         for cam in scene.camera:
             cam.pos[:], cam.forward[:], cam.up[:] = origin, forward, up
             cam.frustum_near, cam.frustum_far = near, max(near + 1, settings.grid_extent * 3)

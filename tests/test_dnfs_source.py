@@ -472,7 +472,18 @@ def test_dnfs_downloads_relative_models_once_and_repairs_incomplete_cache(dnfs_s
     demos = Path(__file__).resolve().parents[1] / "demos"
     planter = demos / "sim_planter" / "planter.toml"
     spider = demos / "sim_spider" / "spider_world.toml"
-    api._add(models, "planter.toml", planter.read_text(encoding="utf-8"))
+    from base64 import b64encode
+    from io import BytesIO
+    import json
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (16, 16), "green").save(buffer, format="JPEG")
+    images = api._add(models, "textures", "")
+    api._add(images, "pot.jpg", json.dumps({"_sp": "file", "data": b64encode(buffer.getvalue()).decode()}))
+    api._add(models, "planter.toml", planter.read_text(encoding="utf-8").replace(
+        "[view.pot]", '[view.pot]\ntexture = "textures/pot.jpg"'))
     api._add(models, "spider.toml", spider.read_text(encoding="utf-8"))
     entry = ('spec_version = 1\nname = "test-scene"\nprimary = "spider"\n'
              '[[instances]]\nid = "spider"\nmodel = "models/spider.toml"\n'
@@ -496,6 +507,10 @@ def test_dnfs_downloads_relative_models_once_and_repairs_incomplete_cache(dnfs_s
     assert fetched.count("spider.toml") == 1
     instances = spec.instances
     assert len(instances) == 2
+    image_path = layout.world.parent / "models" / "textures" / "pot.jpg"
+    assert image_path.read_bytes() == buffer.getvalue()
+    assert all(item.parts["pot"]["texture"] == str(image_path) for item in instances)
+    assert fetched.count("pot.jpg") == 1
     assert {device.type for device in instances[0].source_spec.devices} == {"bme280", "bh1750"}
     assert fetched.count("planter.toml") == 1
     source.prepare("demo")

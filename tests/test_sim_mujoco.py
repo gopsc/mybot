@@ -287,6 +287,16 @@ def test_qt_link_transforms_match_solver(monkeypatch):
     root.deleteLater()
 
 
+def test_world_view_overrides_light_without_mutating_the_model():
+    text = (DEMO.parent / "multi_model_world.toml").read_text(encoding="utf8")
+    spec = parse_world_spec(text.replace("[view]", "[view]\nlight_intensity = 0.25"),
+                            model_resolver=lambda path: (DEMO.parent / path).read_bytes())
+    assert spec.view.light_intensity == 0.25
+    assert spec.instances[0].source_spec.view.light_intensity == 1.0
+    assert build_rig_from_spec(spec, structure=(DEMO / "spider_sim.sql").read_text(encoding="utf8")).snapshot()[
+        "scene"]["lightIntensity"] == 0.25
+
+
 def test_scene_owns_environment_only():
     spec = scene()
     assert spec.shape.physics.backend == "mujoco"
@@ -314,12 +324,96 @@ def test_shared_world_and_contact_isolation():
 
 def test_planters_stack_and_static_motion():
     pytest.importorskip("mujoco")
-    w = build_rig_from_spec(scene(a="0.42, 0.17, 0.18", b="0.42, 0, 0.18")).world
+    w = build_rig_from_spec(scene(a="0.42, 0.29, 0.18", b="0.42, 0, 0.18")).world
     w.step(0.45)
-    assert w.snapshot()["instance_poses"]["planter-a"]["position"][1] == pytest.approx(0.12, abs=0.01)
+    assert w.snapshot()["instance_poses"]["planter-a"]["position"][1] == pytest.approx(0.24, abs=0.01)
     fixed = build_rig_from_spec(scene(a="0.42, 0.25, 0.18", static=True)).world
     fixed.step(0.3)
     assert fixed.snapshot()["instance_poses"]["planter-a"]["position"][1] == 0.25
+
+
+def test_planter_rolling_friction_slows_a_tipped_pot():
+    from dataclasses import replace
+    import math
+
+    pytest.importorskip("mujoco")
+    spec = scene()
+    pot = spec.instances[0]
+    original = pot.rigid_body
+    assert original["rolling_friction"] > 0
+
+    def roll(rolling):
+        item = replace(pot, position=(0, original["size"][0], 0.6),
+                       rigid_body_override=dict(original, rolling_friction=rolling))
+        world = build_rig_from_spec(replace(spec, instances=(item,))).world
+        engine = world._engine
+        joint = engine.model.joint(engine.model.body_jntadr[engine.instances[item.id]])
+        pose = engine.data.qpos[int(joint.qposadr[0]):][:7]
+        velocity = engine.data.qvel[int(joint.dofadr[0]):][:6]
+        pose[3:] = math.sqrt(0.5), 0, 0, math.sqrt(0.5)  # cylinder axis lies along X
+        velocity[2] = 0.5
+        velocity[4] = -0.5 / original["size"][0]  # free joint angular velocity is body-local
+        engine.mj.mj_forward(engine.model, engine.data)
+        for _ in range(200):
+            world.step(0.01)
+        return abs(velocity[2]), abs(velocity[4]), abs(pose[2] - 0.6)
+
+    free = roll(0)
+    damped = roll(original["rolling_friction"])
+    assert free[0] > 0.3
+    assert damped[0] < 0.03 and damped[1] < 0.6
+    assert damped[2] < free[2] / 2
+
+
+def test_camera_renders_independent_part_textures(tmp_path):
+    import io
+    import os
+    import sys
+
+    pytest.importorskip("mujoco")
+    if sys.platform.startswith("linux") and not os.getenv("DISPLAY") and os.getenv("MUJOCO_GL") not in ("egl", "osmesa"):
+        pytest.skip("requires an offscreen GL provider")
+    import numpy as np
+    from PIL import Image
+
+    from pymybot.sim import render_camera
+
+    Image.new("RGB", (32, 32), (245, 10, 10)).save(tmp_path / "red.png")
+    Image.new("RGB", (32, 32), (10, 245, 10)).save(tmp_path / "green.jpg")
+    model = '''model_version = 1
+[parts.red]
+primitive = "cube"
+position = [-0.1, 0.19, 0]
+texture = "red.png"
+[parts.green]
+primitive = "cylinder"
+position = [0.1, 0.19, 0]
+texture = "green.jpg"
+'''
+    spec = parse_world_spec('''spec_version = 1
+name = "textures"
+joints = []
+[state]
+y = 0.12
+[physics]
+backend = "mujoco"
+[[instances]]
+id = "display"
+model = "parts.toml"
+position = [0, 0, -0.58]
+''', model_resolver=lambda path: model, texture_resolver=lambda path: str(tmp_path / path))
+    world = build_rig_from_spec(spec).world
+    assert world._engine.model.ngeom == 2  # only floor and base; no visual colliders
+    rgb = np.asarray(Image.open(io.BytesIO(render_camera(world, 320, 240))), dtype=float)
+    r, g, b = rgb.transpose(2, 0, 1)
+    assert np.count_nonzero((r > g + 60) & (r > b + 60)) > 100
+    green = (g > r + 60) & (g > b + 60)
+    assert np.count_nonzero(green) > 100
+    from dataclasses import replace
+
+    world.view = replace(world.view, light_intensity=0.2)
+    dim = np.asarray(Image.open(io.BytesIO(render_camera(world, 320, 240))), dtype=float)
+    assert dim[:, :, 1][green].mean() < g[green].mean() / 2
 
 
 def test_camera_uses_solved_instances_and_depth():
@@ -490,10 +584,10 @@ def test_spider_camera_sees_scaled_passive_fuxi():
 
 def test_chassis_lands_on_planter():
     pytest.importorskip("mujoco")
-    w = build_rig_from_spec(scene(a="0, 0, 0", height=0.2)).world
+    w = build_rig_from_spec(scene(a="0, 0, 0", height=0.32)).world
     w.step(0.3)
     assert w.contact
-    assert w.y == pytest.approx(0.12 + 0.03, abs=0.01)
+    assert w.y == pytest.approx(0.24 + 0.03, abs=0.01)
 
 
 # Masses, servo gains, torque limits and friction in the shipped models are

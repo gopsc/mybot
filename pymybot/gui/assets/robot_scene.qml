@@ -14,6 +14,21 @@ View3D {
     property var sceneLegs: []
     property var sceneProps: []
     property var sceneParts: []
+    property var robotTextures: ({})
+
+    component PartMaterial: PrincipledMaterial {
+        property string mapSource: ""
+        property color fallbackColor: "#ffffff"
+        baseColor: mapSource ? "#ffffff" : fallbackColor
+        baseColorMap: mapSource ? imageMap : null
+        Texture {
+            id: imageMap
+            objectName: mapSource ? "partTexture" : ""
+            source: mapSource
+            generateMipmaps: true
+            mipFilter: Texture.Linear
+        }
+    }
     property var articulatedModels: []
     property var articulatedTransforms: ({})
     property var instancePartTransforms: ({})
@@ -187,14 +202,18 @@ View3D {
             }
         }
     }
+    property real lightIntensity: 1.0
+    readonly property real ambientLevel: Math.min(1.0, (80 / 255) * lightIntensity)
     DirectionalLight {
-        eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.4
-        ambientColor: "#505050"
+        objectName: "worldKeyLight"
+        eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.4 * view.lightIntensity
+        ambientColor: Qt.rgba(view.ambientLevel, view.ambientLevel, view.ambientLevel, 1)
     }
     DirectionalLight {
+        objectName: "worldFillLight"
         eulerRotation.x: -120
         eulerRotation.y: -40
-        brightness: 0.5
+        brightness: 0.5 * view.lightIntensity
         color: "#7aa2ff"
     }
 
@@ -218,8 +237,9 @@ View3D {
             y: view.bodyPartY - robot.originY
             scale: view.solved ? view.worldPoint(view.robotGeometry.size).times(0.01)
                                : Qt.vector3d(view.bodyPartScaleX, view.bodyPartScaleY, view.bodyPartScaleZ)
-            materials: PrincipledMaterial {
-                baseColor: "#2563eb"
+            materials: PartMaterial {
+                mapSource: view.robotTextures.body || ""
+                fallbackColor: "#2563eb"
                 metalness: 0.5
                 roughness: 0.35
             }
@@ -230,8 +250,9 @@ View3D {
             y: view.podY - robot.originY
             z: view.podZ
             scale: Qt.vector3d(view.podScaleX, view.podScaleY, view.podScaleZ)
-            materials: PrincipledMaterial {
-                baseColor: "#22d3ee"
+            materials: PartMaterial {
+                mapSource: view.robotTextures.sensor_pod || ""
+                fallbackColor: "#22d3ee"
                 metalness: 0.6
                 roughness: 0.25
             }
@@ -328,8 +349,9 @@ View3D {
                 Model {
                     source: "#Cube"
                     scale: Qt.vector3d(0.28, 0.24, 0.30)
-                    materials: PrincipledMaterial {
-                        baseColor: "#1e293b"
+                    materials: PartMaterial {
+                        mapSource: view.robotTextures.gimbal || ""
+                        fallbackColor: "#1e293b"
                         metalness: 0.5
                         roughness: 0.45
                     }
@@ -430,9 +452,11 @@ View3D {
                         Model {
                             source: "#Cube"
                             position: Qt.vector3d(armLength / 2, -6, 0)
-                            scale: Qt.vector3d(armLength / 100, 0.08, 0.09)
-                            materials: PrincipledMaterial {
-                                baseColor: "#475569"
+                            readonly property real widthScale: (conf.hipDiameter || 9) / 100
+                            scale: Qt.vector3d(armLength / 100, conf.hipDiameter ? widthScale : 0.08, widthScale)
+                            materials: PartMaterial {
+                                mapSource: view.robotTextures[conf.id + ".hip"] || ""
+                                fallbackColor: "#475569"
                                 metalness: 0.7
                                 roughness: 0.35
                             }
@@ -449,9 +473,11 @@ View3D {
                             Model {
                                 source: "#Cylinder"
                                 y: -shinLength / 2
-                                scale: Qt.vector3d(0.10, shinLength / 100, 0.10)
-                                materials: PrincipledMaterial {
-                                    baseColor: "#9aa7b4"
+                                readonly property real widthScale: (conf.thighDiameter || 10) / 100
+                                scale: Qt.vector3d(widthScale, shinLength / 100, widthScale)
+                                materials: PartMaterial {
+                                    mapSource: view.robotTextures[conf.id + ".thigh"] || ""
+                                    fallbackColor: "#9aa7b4"
                                     metalness: 0.7
                                     roughness: 0.4
                                 }
@@ -462,8 +488,9 @@ View3D {
                                     source: "#Cylinder"
                                     y: -4
                                     scale: Qt.vector3d(0.16, 0.10, 0.16)
-                                    materials: PrincipledMaterial {
-                                        baseColor: "#334155"
+                                    materials: PartMaterial {
+                                        mapSource: view.robotTextures[conf.id + ".palm"] || ""
+                                        fallbackColor: "#334155"
                                         metalness: 0.6
                                         roughness: 0.4
                                     }
@@ -474,8 +501,9 @@ View3D {
                                         source: "#Cube"
                                         position: Qt.vector3d(0, -clawLength / 2, 0)
                                         scale: Qt.vector3d(0.07, clawLength / 100, 0.10)
-                                        materials: PrincipledMaterial {
-                                            baseColor: "#94a3b8"
+                                        materials: PartMaterial {
+                                            mapSource: view.robotTextures[conf.id + ".left"] || ""
+                                            fallbackColor: "#94a3b8"
                                             metalness: 0.8
                                             roughness: 0.3
                                         }
@@ -487,8 +515,9 @@ View3D {
                                         source: "#Cube"
                                         position: Qt.vector3d(0, -clawLength / 2, 0)
                                         scale: Qt.vector3d(0.07, clawLength / 100, 0.10)
-                                        materials: PrincipledMaterial {
-                                            baseColor: "#94a3b8"
+                                        materials: PartMaterial {
+                                            mapSource: view.robotTextures[conf.id + ".right"] || ""
+                                            fallbackColor: "#94a3b8"
                                             metalness: 0.8
                                             roughness: 0.3
                                         }
@@ -516,9 +545,10 @@ View3D {
             objectName: geom ? "link:" + geom.leg + ":" + geom.role : ""
             position: geom ? view.worldPoint(geom.position) : Qt.vector3d(0, 0, 0)
             rotation: geom ? view.worldRotation(geom.quat) : Qt.quaternion(1, 0, 0, 0)
-            PrincipledMaterial {
+            PartMaterial {
                 id: alloy
-                baseColor: link.lower ? "#9aa7b4" : (link.geom && (link.geom.role === "left" || link.geom.role === "right") ? "#d49743" : "#475569")
+                mapSource: link.geom ? (view.robotTextures[link.geom.leg + "." + link.geom.role] || "") : ""
+                fallbackColor: link.lower ? "#9aa7b4" : (link.geom && (link.geom.role === "left" || link.geom.role === "right") ? "#d49743" : "#475569")
                 metalness: 0.65
                 roughness: 0.4
             }
@@ -548,6 +578,8 @@ View3D {
                 delegate: Node {
                     required property int index
                     readonly property real sign: index === 0 ? 1 : -1
+                    id: visualFinger
+                    readonly property string fingerRole: index === 0 ? "left" : "right"
                     readonly property real length: Math.min(26, link.half)
                     z: -link.half + length
                     x: sign * link.diameterScale * 45
@@ -556,7 +588,11 @@ View3D {
                         source: "#Cube"
                         z: -parent.length / 2
                         scale: Qt.vector3d(0.045, 0.07, parent.length / 100)
-                        materials: PrincipledMaterial { baseColor: "#334155"; metalness: 0.6 }
+                        materials: PartMaterial {
+                            mapSource: link.geom ? (view.robotTextures[link.geom.leg + "." + visualFinger.fingerRole] || "") : ""
+                            fallbackColor: "#334155"
+                            metalness: 0.6
+                        }
                     }
                 }
             }
@@ -639,8 +675,9 @@ View3D {
         rotation: livePose ? view.worldRotation(livePose.quat)
                            : modelData.quat ? view.worldRotation(modelData.quat) : Qt.quaternion(1, 0, 0, 0)
         scale: view.propScale(modelData.sx, modelData.sy, modelData.sz)
-        materials: PrincipledMaterial {
-            baseColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
+        materials: PartMaterial {
+            mapSource: modelData.texture || ""
+            fallbackColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
             metalness: 0.1
             roughness: 0.85
         }
@@ -664,8 +701,9 @@ View3D {
                                : Qt.vector3d(0, 0, 0)
             rotation: partPose ? view.worldRotation(partPose.quat) : Qt.quaternion(1, 0, 0, 0)
             scale: Qt.vector3d(modelData.scale[0], modelData.scale[1], modelData.scale[2])
-            materials: PrincipledMaterial {
-                baseColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
+            materials: PartMaterial {
+                mapSource: modelData.texture || ""
+                fallbackColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
                 roughness: 0.72
             }
         }

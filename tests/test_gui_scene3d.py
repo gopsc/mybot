@@ -62,6 +62,35 @@ def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
     root.deleteLater()
 
 
+def test_qml_parts_bind_distinct_textures(monkeypatch, tmp_path):
+    from PIL import Image
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from pymybot.gui.scene3d import _QML, _scene_parts
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    parts = {}
+    for name in ("pot", "soil"):
+        image = tmp_path / f"{name}.png"
+        Image.new("RGB", (16, 16)).save(image)
+        parts[name] = {"primitive": "cylinder", "texture": str(image)}
+    assert root.setProperty("sceneParts", _scene_parts(parts))
+    assert root.setProperty("lightIntensity", 0.25)
+    app.processEvents()
+    assert root.findChild(QObject, "worldKeyLight").property("brightness") == pytest.approx(0.35)
+    assert root.findChild(QObject, "worldFillLight").property("brightness") == pytest.approx(0.125)
+    for name in parts:
+        node = root.findChild(QObject, name)
+        image = node.findChild(QObject, "partTexture")
+        assert image.property("source").toLocalFile() == QUrl.fromLocalFile(parts[name]["texture"]).toLocalFile()
+    root.deleteLater()
+
+
 def test_fuxi_arm_pivots_follow_simulated_servos(monkeypatch):
     from pathlib import Path
 
