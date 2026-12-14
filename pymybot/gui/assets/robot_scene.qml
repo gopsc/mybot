@@ -15,6 +15,49 @@ View3D {
     property var sceneProps: []
     property var sceneParts: []
     property var robotTextures: ({})
+    // Weather follows the simulation tick, never a second wall clock.
+    property real rainRate: 0
+    property real weatherTime: 0
+    property real lightning: 0
+    Canvas {
+        id: rainLayer
+        objectName: "rainLayer"
+        anchors.fill: parent
+        visible: view.rainRate > 0
+        onVisibleChanged: if (visible) requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onHeightChanged: if (visible) requestPaint()
+        Connections {
+            target: view
+            function onWeatherTimeChanged() { if (rainLayer.visible) rainLayer.requestPaint() }
+            function onRainRateChanged() { if (rainLayer.visible) rainLayer.requestPaint() }
+        }
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            const t = view.weatherTime
+            const count = Math.min(3500, Math.max(1, Math.round(240 * Math.sqrt(view.rainRate / 50) * width * height / 307200)))
+            ctx.strokeStyle = "rgba(61,111,156,0.43)"
+            ctx.lineWidth = Math.max(1, height / 720)
+            ctx.beginPath()
+            for (let i = 1; i <= count; ++i) {
+                const speed = 0.7 + (i * 0.754877666 % 1)
+                const u = i * 0.618033989 - t * speed * 0.09
+                const x = (u - Math.floor(u)) * width
+                const y = (i * 0.414213562 + t * speed) % 1 * height
+                const len = Math.max(2, height * speed * 0.025)
+                ctx.moveTo(x, y)
+                ctx.lineTo(x - len * 0.12, y + len)
+            }
+            ctx.stroke()
+        }
+    }
+    Rectangle {
+        anchors.fill: parent
+        color: "white"
+        opacity: 0.55 * view.lightning
+        visible: opacity > 0
+    }
 
     component PartMaterial: PrincipledMaterial {
         property string mapSource: ""

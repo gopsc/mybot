@@ -501,6 +501,67 @@ def test_camera_pivot_snap_on_world_switch(monkeypatch):
         widget.close()
 
 
+def test_rain_audio_density_and_energy():
+    import io
+    import wave
+    from array import array
+    from pymybot.gui.scene3d import _rain_wav
+
+    def stats(rate):
+        with wave.open(io.BytesIO(_rain_wav(rate)), "rb") as wav:
+            assert wav.getnframes() == 5 * wav.getframerate()
+            pcm = array("h", wav.readframes(wav.getnframes()))
+        return sum(abs(x) > 1500 for x in pcm), sum(x * x for x in pcm)
+
+    light, medium, heavy = map(stats, (1, 35, 250))
+    assert all(0 < a < b < c for a, b, c in zip(light, medium, heavy))
+
+
+def test_rain_changes_and_silence(monkeypatch):
+    from unittest.mock import Mock, call
+    widget, _ = _patched_scene(monkeypatch)
+    first, second = Mock(), Mock()
+    start = Mock(side_effect=[first, second, ImportError()])
+    monkeypatch.setattr(widget, "_start_rain", start)
+    try:
+        for rate in (0, 5, 5, 90, 0, 0, 10, 10):
+            widget._set_rain(rate)
+        assert start.call_args_list == [call(5), call(90), call(10)]
+        first.stop.assert_called_once()
+        second.stop.assert_called_once()
+        assert widget._rain_sound is None
+    finally:
+        widget.close()
+
+
+def test_weather_updates_without_scene_reset_and_thunder_once(monkeypatch):
+    from pymybot.gui.scene3d import _thunder_pcm
+    widget, recorder = _patched_scene(monkeypatch)
+    from unittest.mock import Mock
+    played = []
+    rain = Mock()
+    monkeypatch.setattr(widget, "_start_rain", rain)
+    monkeypatch.setattr(widget, "_play_thunder", lambda: played.append(True))
+    frame = _scene_snapshot()
+    frame.update(t=1, scene_revision=1, weather=dict(rain_mm_h=25, strike=0, flash=0))
+    try:
+        widget.set_scene(frame)
+        frame["weather"].update(strike=1, flash=0.8)
+        frame["t"] = 2
+        widget.set_scene(frame)
+        widget.set_scene(frame)
+        assert recorder.values["lightning"] == 0.8
+        assert recorder.values["rainRate"] == 25 and recorder.values["weatherTime"] == 2
+        widget.set_scene(dict(_scene_snapshot(), scene_revision=2))
+        assert recorder.values["lightning"] == recorder.values["rainRate"] == 0
+        assert played == [True]
+        rain.assert_called_once_with(25)
+        rain.return_value.stop.assert_called_once()
+        assert any(_thunder_pcm())
+    finally:
+        widget.close()
+
+
 def test_camera_pivot_teleport_aligns_at_once(monkeypatch):
     """A jump beyond the threshold is a teleport, not a walk to animate."""
     widget, recorder = _patched_scene(monkeypatch)

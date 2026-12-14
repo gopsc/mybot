@@ -26,12 +26,12 @@ SPEC_VERSION = 1
 
 # Component types the simulator implements. The behaviour lives in
 # ``pymybot.sim``; this list is the vocabulary a spec may use.
-COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750")
+COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750", "rain_sensor")
 
 # Structure tables that name a sensor a world can simulate, and the component
 # each one maps to. Reading them is what keeps a simulation faithful to the
 # hardware: change a bus or an address in the structure and the world follows.
-_STRUCTURE_SENSORS = (("BME280", "bme280"), ("BH1750", "bh1750"))
+_STRUCTURE_SENSORS = (("BME280", "bme280"), ("BH1750", "bh1750"), ("RainSensor", "rain_sensor"))
 
 # Scene prop kinds a spec may declare.
 PROP_KINDS = ("camera_pillar", "floor_marker")
@@ -316,6 +316,24 @@ class ModelInstance:
 
 
 @dataclass(frozen=True)
+class WeatherSpec:
+    rain_mm_h: float = 0.0
+    thunder_mean_s: float = 0.0
+    seed: int = 0
+
+
+def _parse_weather(raw):
+    table = _require_table(raw, "world.weather")
+    _reject_unknown(table, ("rain_mm_h", "thunder_mean_s", "seed"), "world.weather")
+    rain = _number(table.get("rain_mm_h", 0), "weather.rain_mm_h", minimum=0, maximum=500)
+    mean = _number(table.get("thunder_mean_s", 0), "weather.thunder_mean_s", minimum=0, maximum=86400)
+    if 0 < mean < 2:
+        raise WorldSpecError("weather.thunder_mean_s must be zero or at least 2 seconds")
+    seed = _integer(table.get("seed", 0), "weather.seed", minimum=0, maximum=2**31 - 1)
+    return WeatherSpec(rain, mean, seed)
+
+
+@dataclass(frozen=True)
 class WorldSpec:
     """A parsed world: the body it simulates and the devices it exposes."""
 
@@ -335,15 +353,16 @@ class WorldSpec:
     primary: str | None = None
     events: tuple[BindingRule, ...] = ()
     model_path: str | None = None
+    weather: WeatherSpec = field(default_factory=WeatherSpec)
 
 
 # ---------------------------------------------------------------- parsing
 
 _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
                    "limits", "state", "physics", "joints", "legs", "devices",
-                   "bindings", "props", "camera", "view", "instances", "primary", "events")
+                   "bindings", "props", "camera", "view", "instances", "primary", "events", "weather")
 _SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt",
-               "physics", "view", "props")
+               "physics", "view", "props", "weather")
 _ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
 _BODY_SCALARS = ("chassis_mass", "hip_mass", "thigh_mass", "hip_radius", "thigh_radius",
                  "servo_kp", "servo_kv", "max_torque")
@@ -848,6 +867,8 @@ def _map_view_textures(view, resolve):
 def _parse_model(text, where, *, active=False):
     document = _toml_document(text, where)
     source_spec = None
+    if "weather" in document:
+        raise WorldSpecError(f"{where}: weather belongs to the world, not an instance model")
     if "spec_version" in document:
         if document.get("instances") or "primary" in document:
             raise WorldSpecError(f"{where} cannot contain nested instances or a primary reference")
@@ -1101,6 +1122,7 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         raise WorldSpecError(f"world spec.spec_version {version} is not supported (expected {SPEC_VERSION})")
     if "name" not in document:
         raise WorldSpecError("world spec requires 'name'")
+    weather = _parse_weather(document.get("weather", {}))
     name = _name(document["name"], "world spec.name")
     seed = _integer(document.get("seed", 0), "world spec.seed", minimum=0, maximum=2**31 - 1)
     description = document.get("description", "")
@@ -1135,7 +1157,7 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         return replace(robot, name=name, description=description, state=state, dt=dt, props=props,
                        view=replace(robot.view, **{key: getattr(validated_view, key) for key in view}),
                        shape=replace(robot.shape, physics=physics),
-                       primary=primary,
+                       primary=primary, weather=weather,
                        instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
 
@@ -1189,7 +1211,7 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
     shape = BodyShape(joints=joints, legs=legs, physics=physics)
     return WorldSpec(name=name, seed=seed, description=description, dt=dt, limits=limits,
                       state=state, shape=shape, devices=devices, bindings=bindings,
-                      props=props, camera=camera, view=view, instances=instances, events=events)
+                      props=props, camera=camera, view=view, instances=instances, events=events, weather=weather)
 
 
 # ------------------------------------------------------- structure topology

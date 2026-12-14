@@ -1182,6 +1182,7 @@ class App(QMainWindow):
         workspace = self.cfg.workspace or default_workspace()
         robot = self._robot_path()
         name = Path(robot).name
+        self.scene3d.stop_weather_audio()
         self.scene3d.show_activity(f"正在激活结构：{name}" if robot else "当前未选择结构")
         hardware = bool(robot and self.hardware_toggle.isChecked())
         denied = hardware and not self._confirm_hardware()
@@ -1524,6 +1525,7 @@ class App(QMainWindow):
         self.mcp_available = False
         self.generation += 1
         self._dismiss_approvals()
+        self.scene3d.stop_weather_audio()
         self.serve_state = "重新启动…"
         self.scene3d.show_activity("正在重新启动模拟器后端…")
         if self.busy:
@@ -1547,6 +1549,7 @@ class App(QMainWindow):
         self.agent_available = False
         self.mcp_available = False
         self._dismiss_approvals()
+        self.scene3d.stop_weather_audio()
         self.serve_state = f"已退出（{code}）"
         self.scene3d.show_activity(f"模拟器后端已退出（{code}）")
         if self.busy:
@@ -2292,6 +2295,7 @@ class App(QMainWindow):
             if self._stopping:
                 return
             self._stopping = True
+            self.scene3d.stop_weather_audio()
             self.editor.stop()
             clients = [client for client, event in self._clients.items() if event is None]
             if self.serve is not None and self.serve not in self._clients:

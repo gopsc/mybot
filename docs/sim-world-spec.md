@@ -118,6 +118,36 @@
 
 用 `python -m pytest -q tests/test_sim_mujoco.py -k transports` 复现 `demos/claw_world.toml` 和 `demos/sim_spider/spider_sim.sql` 的抓取循环。6 g 物块初始在右后爪内；按 10 ms 步进，依次设定 s11 25°（0.3 s）、s11 0°（0.2 s）、s2 35°（0.8 s，含保持）、s1 75°（0.4 s）、s11 60°（0.6 s）。动作只写舵机目标，不绑定物体。保持与移位期间逐帧检查旋转后方块最低点、两指接触和无其他支撑，释放后检查仅地面接触。此例不包含自主寻物或对准；修改物块几何、质量或接触参数后须重新验证。
 
+#### 场景天气 `[weather]`（可选）
+
+在 World 入口添加下表；可用于带 `primary` 的场景或独立运行的单文件世界，不写入被引用的模型。旧场景默认晴天。示例见 [`weather_world.toml`](../demos/weather_world.toml)。
+
+```toml
+[weather]
+rain_mm_h = 35.0      # 0–500 毫米/小时，0 停雨
+thunder_mean_s = 8.0  # 平均雷电间隔（仿真秒），2–86400；0 关闭
+seed = 7              # 0–2147483647；默认 0，可复现雷电时序
+```
+
+两种事件互相独立，省略的字段均为 0。第一次和后续雷电均在平均间隔的 0.5–1.5 倍之间均匀随机取样，例中为 4–12 秒。只在世界步进时推进，暂停、截图或读取传感器不会触发新事件。天气启用时快照顶层 `weather` 给出 `rain_mm_h`、累计雷击序号 `strike` 和闪光强度 `flash`（约 0.8 秒衰减至 0）。
+
+Qt 第三人称与 Pillow、MuJoCo 第一人称使用屏幕空间雨丝和闪光，不模拟遮雨、积水、摩擦或湿度变化。GUI 在降雨时循环播放合成雨声，`rain_mm_h` 越大，雨点越密、背景雨声越响；雷声独立叠加。停雨、切换场景或关闭模拟器时停止原雨声。无音频输出时仍显示天气，PNG 图传不带音轨。低帧率相机可能错过短暂闪光。
+
+从仓库根目录运行：
+
+```sh
+python -m pymybot gui --source filesystem --robot demos/sim_spider/spider_sim.sql --world demos/weather_world.toml --module-path demos/sim_spider/modules --module-path tests/fixtures/basic
+```
+
+仅看天气不用修改结构。需要脚本读雨强时，在仿真结构 SQL 的 `i2c-sim` 总线定义后加入以下两句，驱动目录包含 [`RainSensor.py`](../demos/sim_spider/modules/RainSensor.py)。选择总线未占用的地址。
+
+```sql
+CREATE TABLE RainSensor (name String, I2C String, address String);
+INSERT INTO RainSensor (name, I2C, address) VALUES ('rain', '$i2c-sim', '0x31');
+```
+
+读取 `rain` 返回 `rain_mm_h`（毫米/小时），晴天为 0。模拟器件 `rain_sensor` 纯读 2 字节，大端无符号数除以 100，分辨率 0.01 mm/h。挂载结构的附属实例读取同一个场景雨强。
+
 ### 4.3 `[[joints]]`
 
 | 字段 | 类型 | 必填 | 说明 |

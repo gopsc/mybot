@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import io
 import math
+import random
 import threading
 import time
 from dataclasses import dataclass, field, replace
 
 from .security import SecurityError, read_file
 from .world_spec import (BindingSpec, BodyShape, CameraSpec, DeviceSpec,
-                         JointSpec, LegSpec, PhysicsSpec, PropSpec, ViewSpec,
+                         JointSpec, LegSpec, PhysicsSpec, PropSpec, ViewSpec, WeatherSpec,
                          WorldSpec, WorldSpecError, apply_structure, validate_topology)
 
 MAX_JOINTS = 16
@@ -271,11 +272,13 @@ class SimWorld:
     t: float = 0.0
     max_rate: float = 180.0  # degrees per second
     instances: tuple = ()
+    weather: WeatherSpec = field(default_factory=WeatherSpec)
     instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     # Driver threads write targets while the scene clock steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def __post_init__(self):
+        self._init_weather()
         if self.shape is None:
             self.shape = SPIDER_SHAPE
         if self.joints is None:
@@ -291,6 +294,24 @@ class SimWorld:
             self._engine = MujocoBackend(self)
         elif self.shape.physics.backend != "kinematic":
             raise WorldSpecError("unknown physics backend")
+
+    def _init_weather(self):
+        self._strikes = 0
+        self._last_strike = -math.inf
+        self._next_strike = math.inf
+        if self.weather.thunder_mean_s:
+            self._storm = random.Random(self.weather.seed)
+            self._next_strike = self.t + self._strike_interval()
+
+    def _strike_interval(self):
+        return self.weather.thunder_mean_s * self._storm.uniform(0.5, 1.5)
+
+    def _weather_locked(self):
+        if not (self.weather.rain_mm_h or self.weather.thunder_mean_s):
+            return None
+        age = self.t - self._last_strike
+        return {"rain_mm_h": self.weather.rain_mm_h, "strike": self._strikes,
+                "flash": round(max(0.0, 1.0 - age / 0.8), 4)}
 
     def _tilt(self):
         """Roll and pitch a body would take from its legs' support heights.
@@ -436,11 +457,16 @@ class SimWorld:
                     self._advance(span)
                     remaining -= span
             self.t += dt
+            while self.t >= self._next_strike:
+                self._strikes += 1
+                self._last_strike = self._next_strike
+                self._next_strike += self._strike_interval()
             for world in self.instance_worlds.values():
                 with world._lock:
                     # Fixed-base actors share the tick, not the contact solver.
                     world._advance_joints(dt)
                     world.t = self.t
+                    world._last_strike, world._strikes = self._last_strike, self._strikes
         return dt
 
     def _advance(self, span):
@@ -704,6 +730,7 @@ class SimWorld:
                 gimbal[joint.role] = self._joint_value(joint)
         return {
             "schema_version": 2,
+            **({"weather": weather} if (weather := self._weather_locked()) else {}),
             "t": round(self.t, 4),
             "pose": {"x": round(self.x, 4), "y": round(self.y, 4),
                      "z": round(self.z, 4), "yaw": round(self.yaw, 4),
@@ -749,6 +776,20 @@ class PoseSensor:
 
     def i2c_write(self, address, data):
         return True  # read-only sensor ignores writes
+
+
+class RainSensorSim:
+    """Read-only big-endian hundredths of a millimetre per hour."""
+
+    def __init__(self, world):
+        self.world = world
+
+    def i2c_read(self, address, count):
+        raw = round(self.world.weather.rain_mm_h * 100).to_bytes(2, "big")
+        return list(raw[:count].ljust(count, b"\0"))
+
+    def i2c_write(self, address, data):
+        return True
 
 
 class Bme280Sim:
@@ -1011,6 +1052,7 @@ RIG_PROFILES = ("default", "spider")
 # registry is trusted code in the repository; a spec only picks a name and
 # fills in parameters, so a remote world cannot introduce new behaviour.
 COMPONENT_REGISTRY = {
+    "rain_sensor": lambda world, device, spec: RainSensorSim(world),
     "pose_sensor": lambda world, device, spec: PoseSensor(
         world, base=device.params.get("base", 0x40)),
     "servo_bank": lambda world, device, spec: ServoBank(world),
@@ -1053,7 +1095,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     if world is None:
         physics = spec.shape.physics
         world = SimWorld(dt=spec.dt, shape=spec.shape, props=spec.props, view=spec.view,
-                         instances=spec.instances,
+                         instances=spec.instances, weather=spec.weather,
                          max_objects=spec.limits.get("max_objects", 64),
                          max_rate=physics.max_rate, gravity=physics.gravity,
                          friction=physics.friction, **spec.state)
@@ -1088,7 +1130,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
             if item.structure not in structures:
                 structures[item.structure] = read_file(item.structure, cap=64 * 1024)
             text = structures[item.structure]
-            local_spec = replace(item.source_spec, dt=world.dt, state={
+            local_spec = replace(item.source_spec, dt=world.dt, weather=world.weather, state={
                 **item.source_spec.state, **dict(zip("xyz", item.position)),
                 "yaw": -math.radians(item.yaw_deg),
             })
@@ -1226,6 +1268,28 @@ def palette_rgb(name, fallback=(148, 163, 184)):
     return PALETTE.get(name, fallback)
 
 
+def _camera_weather(image, weather, t):
+    """Screen-space precipitation for either camera; no simulation side effects."""
+    if not weather:
+        return image
+    from PIL import Image, ImageDraw
+    w, h = image.size
+    if weather["rain_mm_h"]:
+        draw = ImageDraw.Draw(image, "RGBA")
+        density = math.sqrt(weather["rain_mm_h"] / 50)
+        count = min(3500, max(1, round(240 * density * w * h / (640 * 480))))
+        for i in range(1, count + 1):
+            speed = 0.7 + (i * 0.754877666 % 1)
+            x = (i * 0.618033989 - t * speed * 0.09) % 1 * w
+            y = (i * 0.414213562 + t * speed) % 1 * h
+            length = max(2, h * speed * 0.025)
+            draw.line((x, y, x - length * 0.12, y + length), (61, 111, 156, 110),
+                      width=max(1, round(h / 720)))
+    if weather["flash"]:
+        image = Image.blend(image, Image.new("RGB", image.size, "white"), 0.55 * weather["flash"])
+    return image
+
+
 def render_camera(world, width=640, height=480, *, device="sim://camera", camera=None):
     """Render one deterministic first-person PNG from the gimbal camera.
 
@@ -1253,6 +1317,7 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
     # time the simulation clock would have to wait for.
     with world._lock:
         state = world._calm_state_locked()
+        weather, t = world._weather_locked(), world.t
         engine = world._engine
         if engine is not None:
             from copy import copy
@@ -1279,7 +1344,7 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
         image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb,
                         instance_joints, state["joints"])
         buffer = io.BytesIO()
-        Image.fromarray(image).save(buffer, format="PNG")
+        _camera_weather(Image.fromarray(image), weather, t).save(buffer, format="PNG")
         return buffer.getvalue()
     cam_x = float(pose.get("x", 0.0))
     cam_y = float(pose.get("y", 0.12)) + settings.eye_height
@@ -1346,5 +1411,5 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
                          fill=color)
 
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
+    _camera_weather(image, weather, t).save(buffer, format="PNG")
     return buffer.getvalue()
