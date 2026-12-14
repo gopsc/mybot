@@ -1875,3 +1875,20 @@ def test_splash_can_be_disabled(monkeypatch):
     assert gui_app._splash_enabled(SimpleNamespace(no_splash=True)) is False
     monkeypatch.setenv("MYBOT_GUI_SPLASH", "0")
     assert gui_app._splash_enabled(SimpleNamespace()) is False
+
+
+def test_bindings_panel_tracks_configure(ui, tmp_path):
+    """The event-binding panel is the only place a rule list is visible."""
+    _gui, app = ui
+    (tmp_path / "a.mt").write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    path = tmp_path / "bindings.toml"
+    path.write_text('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+Alt+Shift+9"\n'
+                    'script = "a.mt"\nvars = {SPEED = "30"}\n', encoding="utf-8")
+    assert app.bindings_panel.list.count() == 0
+    app.bindings.configure(path, tmp_path)
+    assert app.bindings_panel.list.count() == 1
+    assert app.bindings_panel.list.item(0).text() == "Ctrl+Alt+Shift+9 → a.mt · SPEED=30"
+    assert app.bindings_panel.bindings_path == str(path)
+    # Clearing the robot's bindings empties the panel instead of keeping stale rules.
+    app.bindings.shutdown()
+    assert app.bindings_panel.list.count() == 0

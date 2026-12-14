@@ -3,10 +3,11 @@ import pytest
 pytest.importorskip("PySide6.QtWidgets")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QKeyEvent  # noqa: E402
+from PySide6.QtGui import QColor, QKeyEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit  # noqa: E402
 
-from pymybot.gui.bindings import BindingController  # noqa: E402
+from pymybot.bindings import BindingRule  # noqa: E402
+from pymybot.gui.bindings import BindingController, BindingPanel, ROLE_KIND  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -182,3 +183,116 @@ def test_configure_without_scripts_dir_disables_everything(app, tmp_path):
     controller.configure(path, None)
     assert controller.rules == () and controller._keys == {}
     assert controller.scripts_dir is None
+
+
+def _rows(panel):
+    return [panel.list.item(index).text() for index in range(panel.list.count())]
+
+
+def _kinds(panel):
+    return [panel.list.item(index).data(ROLE_KIND) for index in range(panel.list.count())]
+
+
+def test_panel_lists_key_and_camera_rules(app):
+    rules = (
+        BindingRule(event="key", script="spider/std.mt", key="Ctrl+1", vars={"SPEED": "30"}),
+        BindingRule(event="camera_orbit", script="PTU_2/head-mv.mt", throttle_ms=120,
+                    deadzone_deg=1.5, yaw_var="H", pitch_var="V"),
+    )
+    panel = BindingPanel()
+    panel.set_rules(rules, path="C:/cache/robot/bindings.toml")
+    assert _kinds(panel) == ["key", "camera"]
+    assert _rows(panel) == [
+        "Ctrl+1 → spider/std.mt · SPEED=30",
+        "视角转动 → PTU_2/head-mv.mt · H,V · 120ms · 1.5°",
+    ]
+    assert "按键 1 条" in panel.note.text()
+    assert "视角 1 条" in panel.note.text()
+    assert panel.bindings_path == "C:/cache/robot/bindings.toml"
+
+
+def test_panel_marks_skipped_rules(app):
+    panel = BindingPanel()
+    panel.set_rules((), skipped=("key Ctrl+1: already used or invalid",), path="bindings.toml")
+    assert _kinds(panel) == ["skipped"]
+    assert _rows(panel) == ["已跳过 · key Ctrl+1: already used or invalid"]
+    assert panel.list.item(0).foreground().color() == QColor("#b42318")
+    assert "已跳过 1 条" in panel.note.text()
+
+
+def test_panel_fits_the_settings_column(app):
+    """The side column is ~280 px: no horizontal scroll, no elided script name."""
+    panel = BindingPanel()
+    panel.resize(280, 260)
+    panel.set_rules((
+        BindingRule(event="key", script="spider/stand.mt", key="Ctrl+Shift+S"),
+        BindingRule(event="camera_orbit", script="PTU_2/head-mv.mt", yaw_var="H", pitch_var="V"),
+    ))
+    try:
+        panel.show()
+        app.processEvents()
+        view = panel.list
+        assert view.wordWrap() is True
+        assert view.textElideMode() == Qt.TextElideMode.ElideNone
+        assert not view.horizontalScrollBar().isVisible()
+        # Wrapping must actually happen, or the long camera rule is just clipped.
+        assert view.visualItemRect(view.item(1)).height() > view.fontMetrics().height()
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
+def test_panel_bounds_its_height_for_many_rules(app):
+    """32 rules must not push the permission toggles out of the side column."""
+    panel = BindingPanel()
+    panel.resize(300, 600)
+    panel.set_rules(tuple(
+        BindingRule(event="key", script=f"spider/very-long-script-name-{index}.mt",
+                    key=f"Ctrl+{index}")
+        for index in range(1, 12)))
+    try:
+        panel.show()
+        app.processEvents()
+        assert panel.list.height() <= panel.list.maximumHeight()
+        assert panel.list.height() < 600
+        assert panel.list.verticalScrollBar().isVisible()
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
+def test_panel_empty_state_names_the_gap(app):
+    panel = BindingPanel()
+    assert panel.list.count() == 0
+    assert "没有事件绑定" in panel.note.text()
+    assert not panel.copy_button.isEnabled()
+    panel.set_rules((BindingRule(event="key", script="a.mt", key="F9"),), path="b.toml")
+    assert _rows(panel) == ["F9 → a.mt"]  # no dangling separator
+    assert panel.copy_button.isEnabled()
+    panel.clear()
+    assert panel.list.count() == 0
+    assert not panel.copy_button.isEnabled()
+    assert panel.bindings_path is None
+
+
+def test_panel_copies_bindings_path(app):
+    panel = BindingPanel()
+    panel.set_rules((), path="/tmp/robot/bindings.toml")
+    panel.copy_button.click()
+    assert QApplication.clipboard().text() == "/tmp/robot/bindings.toml"
+
+
+def test_controller_announces_rule_changes(app, tmp_path):
+    window = QMainWindow()
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n')
+    controller = BindingController(window, FakeScene(), lambda rule, vars: True)
+    seen = []
+    controller.changed.connect(lambda: seen.append(tuple(rule.key for rule in controller.rules)))
+    controller.configure(path, tmp_path)
+    assert seen == [("Ctrl+1",)]
+    assert controller.path == str(path)
+    controller.configure(path, None)  # no scripts dir: the panel must go empty too
+    assert seen[-1] == () and controller.path is None
+    controller.configure(path, tmp_path)
+    controller.shutdown()
+    assert seen[-1] == () and controller.path is None

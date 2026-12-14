@@ -13,6 +13,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Event bindings delivered by dnfs per robot: keyboard shortcuts and a
   throttled 3D camera-orbit trigger run local `.mt` scripts through `gui.run`,
   with the live camera yaw/pitch injected as one-shot script variables.
+- The GUI lists a robot's event bindings in the settings column: trigger,
+  script, injected variables and the camera throttle/dead zone, plus every rule
+  dropped at load time with its reason. The rule list was previously invisible —
+  the log only counted how many had loaded.
 
 ### Changed
 

@@ -152,6 +152,10 @@ pitch_var = "V"
 - Bindings are part of the dnfs fingerprint: use **同步 dnfs** to pick up
   changes, then reload the structure (F5). Bad files disable bindings only
   and are reported in the log; every rule dropped at load time is logged too.
+- The **事件绑定** panel under the hardware tree lists the rules that actually
+  took effect — trigger, script, injected variables, throttle and dead zone —
+  plus every rule dropped at load time with its reason. **复制路径** puts the
+  `bindings.toml` path on the clipboard so the file can be edited in place.
 
 ## Management console
 

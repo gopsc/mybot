@@ -33,7 +33,7 @@ from ..config import ConfigError as UserConfigError, default_path as user_config
 from .config import GuiConfig, default_workspace, merge_args
 from .dialogs import (AboutDialog, CommandDialog, DoctorDialog, McpConfigDialog,
                       PromptPanel, ResourcePanel, SessionsDialog)
-from .bindings import BindingController
+from .bindings import BindingController, BindingPanel
 from .editor import ParallelOptions, ScriptEditorPanel
 from .scene3d import RobotScene3D
 from ..sim import spider_joint_args
@@ -298,6 +298,7 @@ class App(QMainWindow):
         self.center_tabs.setMinimumWidth(260)
         self.scene3d = RobotScene3D()
         self.bindings = BindingController(self, self.scene3d, self._fire_binding, log=self._log)
+        self.bindings.changed.connect(self._refresh_bindings_panel)
         self.udp_preview = UdpPreview()
         self.center_tabs.addTab(self.scene3d, "3D 场景")
         self.center_tabs.addTab(self.udp_preview, "图传")
@@ -485,6 +486,11 @@ class App(QMainWindow):
         hw_layout.addWidget(self.hardware_note)
         layout.addWidget(hardware)
 
+        # The rule list lives here because nothing else reports it: the log
+        # only counts how many rules loaded, never which key runs what.
+        self.bindings_panel = BindingPanel()
+        layout.addWidget(self.bindings_panel)
+
         guard = QGroupBox("权限与预算（每次启动重新确认）")
         form = QFormLayout(guard)
         self.hardware_toggle = QCheckBox("允许硬件（--allow-hardware）")
@@ -631,6 +637,11 @@ class App(QMainWindow):
                                 robots_root=self._robots_root(), module_paths=self._module_paths(),
                                 camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace),
                                 cached_only=self._is_dnfs())
+
+    def _refresh_bindings_panel(self):
+        """Mirror the installed rules into the side panel after every reload."""
+        self.bindings_panel.set_rules(self.bindings.rules, self.bindings.skipped,
+                                      self.bindings.path)
 
     def _fire_binding(self, rule, vars):
         """Dispatch a keyboard/camera binding on the active simulator robot.
