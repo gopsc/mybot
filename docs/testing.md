@@ -18,8 +18,9 @@
 The suite must run without physical hardware. The `test` extra includes
 PySide6; GUI tests use Qt's offscreen platform and run on headless CI. When the
 migrated top-level assets (`modules/`, `robots/`, `scripts/`) are absent,
-`tests/conftest.py` skips `tests/test_gui.py` as a whole plus the tests listed in
-`tests/known_missing_assets.txt`. Agent tests are not allowed to silently skip
+`tests/conftest.py` skips the legacy cases in `tests/test_gui.py` and the tests
+listed in `tests/known_missing_assets.txt`; the self-contained GUI cases still
+run. Agent tests are not allowed to silently skip
 when dependencies are missing in the
 agent channel—`ci_smoke.py agent` fails instead. The agent channel installs
 `.[agent,mcp,web,test]` so `tests/test_mcp*.py` and the web-tool tests run there rather than skip.

@@ -7,7 +7,7 @@
 | Python | 3.11–3.14 |
 | Lua runtime | provided by the `lupa` wheel; LuaJIT where available, otherwise standard Lua (FFI drivers require LuaJIT) |
 | PySide6 | 6.10–6.x, included in `gui`, `test` and `package` extras |
-| MCP SDK | 1.30–1.x, included in `mcp` and `agent` extras |
+| MCP SDK | `>=1.30,<3` is the declared range for the `mcp` and `agent` extras; the stdio server is verified with SDK 1.30.0, not with SDK 2.x |
 | Node/npm | not required |
 | PyInstaller | 6.x, only for frozen builds |
 

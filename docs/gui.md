@@ -57,9 +57,10 @@ About dialog mark.
   closes the previous robot first. Physical hardware still requires explicit approval.
   Discovery alone does not select a file. Only load trusted drivers: activation runs code.
   With the `dnfs` content source the window syncs the cache once at launch and then
-  reads it, so activation, chat turns, the editor's **检查** and the command panel cost
-  no remote walk; the **同步 dnfs** menu in this panel re-checks the fingerprint
-  (下载只在远端变化时发生) or forces a full re-download.
+  reuses a complete cache for activation, chat turns, the editor's **检查** and
+  the command panel. An incomplete cache can still trigger a download. The
+  **同步 dnfs** menu re-checks the fingerprint or forces a full re-download.
+  The GUI manages this internally; `pymybot gui` does not accept `--cached-only`.
 - **Permissions and budgets** — allow hardware, auto-approve actions, read
   variables, camera variables, timeout/model-request/tool-call/history budgets.
   设置 → 模型与预算 caps the model context window (64000 tokens by default)
@@ -106,7 +107,7 @@ releases the port. No CLI receiver or intermediate image file is needed.
 For a device on a trusted LAN, use **接收设置** while stopped: select the
 computer's local listening IP and port, enter the device's IP (and optionally
 its source port), and explicitly enable LAN reception. UDP video is not
-encrypted or authenticated. The listener never starts on its own, and these
+encrypted or authenticated. LAN reception must be started manually, and these
 settings apply only to the current app session.
 
 ## Event bindings
@@ -173,8 +174,9 @@ pitch_var = "V"
 - The **事件绑定** panel under the hardware tree lists the rules that actually
   took effect — trigger, script, hold mode and its final action, injected
   variables, throttle and dead zone — plus every rule dropped at load time with
-  its reason. **复制路径** puts the `bindings.toml` path on the clipboard so the
-  file can be edited in place.
+  its reason. **复制路径** copies the path of the local cached `bindings.toml`
+  for inspection. For persistent changes, edit the dnfs source, then sync and
+  reload the structure; a full re-download can overwrite local edits.
 
 ## Management console
 
@@ -243,10 +245,12 @@ is not interrupted by new tokens.
 ## Agent roles
 
 The toolbar's **角色** selector chooses either the global default or a role from
-`~/.mybot/roles`. **新建** copies the bundled prompt baseline and imports the
-currently configured Skills/MCP when present. Role-owned paths replace the
-Skills/MCP context fields; the MCP editor and Prompt settings operate on the
-selected role. The role name is a saved preference, never a permission grant.
+`~/.mybot/roles`. **新建** copies a trusted local prompt baseline and imports the
+currently configured Skills/MCP when present. Standard installs do not include
+that bundle: set `PYMB_PROMPTS_BUNDLE` before launching the GUI (see
+[role setup](roles.md#directory-format)). Role-owned paths replace the Skills/MCP
+context fields; the MCP editor and Prompt settings operate on the selected role.
+The role name is a saved preference, never a permission grant.
 
 Each successful turn updates the role's resumable model history. Switching roles
 preserves both roles' histories. **新对话** clears the selected role's saved

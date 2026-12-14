@@ -28,7 +28,7 @@ the state of the repository.
    tags containing `rc` or `beta` are published as GitHub prereleases.
 6. The release workflow builds:
    - `pymybot-X.Y.Z.tar.gz` (sdist);
-   - `pymybot-X.Y.Z-py3-none-any.whl`;
+   - `pymybot-X.Y.Z-<python>-<abi>-<platform>.whl` (the build declares an optional C extension, so do not assume a universal `py3-none-any` tag);
    - `pymybot-X.Y.Z-windows-x64.zip` (GUI + console, with PyAV camera support);
    - `SHA256SUMS`.
 7. Verify the published assets and the Windows `doctor` output, which must

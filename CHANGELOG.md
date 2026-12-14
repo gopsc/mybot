@@ -8,8 +8,9 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `--cached-only` (CLI, GUI argv, MCP) reuses a complete dnfs cache without
-  contacting the server, and is mutually exclusive with `--refresh`.
+- `--cached-only` on dnfs-aware CLI commands (including `pymybot mcp`) reuses a
+  complete dnfs cache without contacting the server and is mutually exclusive
+  with `--refresh`. An incomplete cache still requires a download.
 - Event bindings delivered by dnfs per robot: keyboard shortcuts and a
   throttled 3D camera-orbit trigger run local `.mt` scripts through `gui.run`,
   with the live camera yaw/pitch injected as one-shot script variables.
@@ -39,6 +40,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Rules dropped at load time (invalid key, key owned by a menu action or a
   widget shortcut, duplicate camera binding) are logged, and clearing a
   robot's bindings releases the old rules instead of keeping them installed.
+- The source distribution includes the operator config, dnfs mapping and
+  simulation world templates linked from the documentation index.
 
 ## [0.11.2] – 2026-12-13
 

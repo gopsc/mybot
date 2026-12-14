@@ -20,6 +20,7 @@ ASSET_SUFFIXES = {"modules": (".lua", ".py"), "robots": (".sql",), "scripts": ("
 GUI_ASSETS = ("gui/assets/logo.svg", "gui/assets/robot_scene.qml")
 SDIST_REQUIRED_FILES = (
     *(f"pymybot/{path}" for path in GUI_ASSETS),
+    "docs/config.toml.example", "docs/dnfs.toml.example", "docs/sim-world-spec.example.toml",
     "demos/claw_world.toml", "demos/claw_block.toml",
     "demos/mujoco_collision_world.toml", "demos/collision_push.mt",
     "demos/sim_spider/spider_world.toml", "demos/sim_spider/spider_sim.sql",

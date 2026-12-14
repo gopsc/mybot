@@ -31,9 +31,15 @@ def test_asset_plan_covers_all_runtime_roots():
             assert f"pymybot/assets/{name}" in destinations
 
 
-def test_sdist_requires_simulator_and_offline_fixtures(tmp_path):
+@pytest.mark.parametrize("missing", [
+    "demos/claw_block.toml",
+    "tests/fixtures/sim_baseline.json",
+    "docs/config.toml.example",
+    "docs/dnfs.toml.example",
+    "docs/sim-world-spec.example.toml",
+])
+def test_sdist_requires_examples_and_offline_fixtures(tmp_path, missing):
     path = tmp_path / "pymybot-test.tar.gz"
-    missing = "demos/claw_block.toml"
 
     def build_archive(omit=None):
         with tarfile.open(path, "w:gz") as archive:

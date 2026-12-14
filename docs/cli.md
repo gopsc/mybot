@@ -102,7 +102,8 @@ pymybot run --robot robot.sql --input action.mt --parallel-depth=path --parallel
 ## Agent roles
 
 See [roles.md](roles.md) for the directory format, GUI behavior and history
-semantics. Typical usage:
+semantics. Set `PYMB_PROMPTS_BUNDLE` to a trusted local bundle before creating a
+role with a standard install. Typical usage:
 
 ```sh
 pymybot roles create technician --description "Field technician"
@@ -112,8 +113,8 @@ pymybot agent --role technician --robot robots/mybot-arm.sql --task "列出硬�
 pymybot roles clear-history technician --yes
 ```
 
-Creation copies the bundled prompt baseline. Optional `--skills-dir` and
-`--mcp-config` on `roles create` import those capabilities into the role. Once
+Creation copies the trusted local prompt baseline. Optional `--skills-dir` and
+`--mcp-config` on `roles create` import those resources into the role. Once
 loaded, `--role` owns these resources and is therefore not combined with the
 agent-level `--skills-dir`/`--mcp-config` overrides.
 
@@ -480,9 +481,9 @@ without `jsonrpc`.
 | `sim.subscribe` | optional `intervalMs` (16–1000, default 66) | starts or keeps a throttled `sim.state` notification stream; returns `ok`, `intervalMs` |
 | `sim.unsubscribe` | — | stops the `sim.state` stream; returns `ok` |
 | `agent.ask` | `task`, `robot`, `scriptsDir`, optional `role`, `vars`, `mcpConfig`, `allowMcpTools`, `historyTurns`, `maxHistoryBytes`, `maxContextTokens`, `contextReserveTokens`, `summarizeContext` (boolean; requires `maxContextTokens`), `summaryTargetTokens` (128–4096, default 1024), `summaryKeepRecentTurns` (0–10, default 2), `promptFile`, `autoStats` (boolean, default `true`), `contextBytes`, `intent`, `sandbox`, `enableWeb`, `allowWeb`, `searchEndpoint`, `workspaceDir`, `enableShell`, `allowShell`, `allowFileWrites`, agent options; with `source="dnfs"`, also `dnfsConfig`/`dnfsRobot`/`refresh` | multi-turn result with `intent` metadata and `agent.event` notifications |
-| `agent.reset` | optional `role`, `clearHistory` | closes the conversation and releases hardware; clears role history only when requested |
+| `agent.reset` | optional `role`, `clearHistory` | closes the conversation and releases any Agent-owned robot; a running GUI-owned robot and its Daemons remain active. Clears role history only when requested |
 | `roles.list` / `roles.show` | optional `name` for `show` | list or inspect role-owned resources |
-| `roles.create` | `name`, optional `description`, `skillsDir`, `mcpConfig` | create from the bundled prompt baseline |
+| `roles.create` | `name`, optional `description`, `skillsDir`, `mcpConfig` | create from the [trusted local prompt baseline](roles.md#directory-format) |
 | `roles.clear_history` | `name` | clear an inactive role's resumable history |
 | `cancel` | `id` | cancels a request (`-32800` for the cancelled request) |
 | `shutdown` | — | cleanup and exit |

@@ -248,12 +248,13 @@ python -m pymybot gui --source filesystem --robot demos/sim_spider/spider_sim.sq
 
 ## 6. 完整示例
 
-[`sim-world-spec.example.toml`](sim-world-spec.example.toml) 把当前 `default_spider_rig()` 的世界**逐字段等价表达**为 v1 spec：14 joints、4 legs、14 bindings、2 组 props、相机与呈现参数。该文件可被 `tomllib.load()` 直接解析，未来可直接作为 P1 的 fixture。
+[`sim-world-spec.example.toml`](sim-world-spec.example.toml) 是内置蜘蛛世界的 v1 TOML 示例：14 个关节、4 条腿、14 条绑定及相机和呈现参数。道具只有四个地面标记；标定柱只在独立的 [`camera_calibration_world.toml`](../demos/camera_calibration_world.toml) 场景中声明。
 
-校验命令（草案阶段可手工验证）：
+回归测试用正式的 spec 加载器解析示例，并与内置蜘蛛世界比对：
 
 ```sh
-python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml','rb')); print(d['name'], len(d['joints']), len(d['bindings']))"
+python -m pytest tests/test_world_spec.py -q -k shipped_example
+python -m pytest tests/test_world_spec.py::test_the_example_matches_the_built_in_spider_world -q
 ```
 
 ---
