@@ -1,0 +1,25 @@
+# Main-character showcase scene: a lone wayfarer with a spear.
+# The hero is the primary instance, so it loads as the active robot rather
+# than as a passive prop. Physics, joints and appearance come from its model.
+spec_version = 1
+name = "hero-showcase"
+description = "A weathered wayfarer in layered charcoal robes, carrying a long spear"
+primary = "hero"
+
+[physics]
+backend = "kinematic"
+gravity = 9.81
+friction = 2.5
+substep_hz = 120
+
+[view]
+background_color = "#a7a5a0"
+camera_distance = 3.65
+camera_height = 1.03
+camera_pitch = -4.0
+
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+yaw_deg = 0
