@@ -35,8 +35,8 @@ def test_biped_spec_defaults_scale_and_visual_pivots():
     assert biped["shin"] == pytest.approx(0.23)
     assert biped["ankle_height"] == pytest.approx(0.12)
     assert biped["hip_height"] == pytest.approx(0.90)
-    assert biped["foot_length"] == pytest.approx(0.44)
-    assert biped["foot_width"] == pytest.approx(0.32)
+    assert biped["foot_length"] == pytest.approx(0.80)
+    assert biped["foot_width"] == pytest.approx(0.50)
     assert biped["waist_sway"] == pytest.approx(0.20)
     assert [joint.id for joint in spec.shape.joints[6:]] == ["waist_roll", "waist_pitch"]
     assert all(joint.internal for joint in spec.shape.joints[6:])
@@ -71,7 +71,7 @@ def test_biped_spec_defaults_scale_and_visual_pivots():
 def test_biped_table_is_strict_and_requires_two_legs():
     text = HERO.read_text(encoding="utf-8")
     with pytest.raises(WorldSpecError, match="unknown key"):
-        parse_world_spec(text.replace("foot_width = 0.32", "foot_width = 0.32\nbogus = 1"),
+        parse_world_spec(text.replace("foot_width = 0.50", "foot_width = 0.50\nbogus = 1"),
                          model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
     with pytest.raises(WorldSpecError, match="hip_height must equal"):
         parse_world_spec(text.replace("hip_height = 0.90", "hip_height = 0.95"))

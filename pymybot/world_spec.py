@@ -464,11 +464,11 @@ def _rigid_body(raw, where):
 # with the instance so the same command script keeps the same dynamics.
 _BIPED_LENGTHS = {
     "thigh": 0.55, "shin": 0.23, "ankle_height": 0.12,
-    "hip_height": 0.90, "foot_length": 0.44, "foot_width": 0.32,
+    "hip_height": 0.90, "foot_length": 0.80, "foot_width": 0.50,
     "foot_height": 0.10, "foot_forward": 0.02,
 }
 _BIPED_MASSES = {
-    "pelvis_mass": 1.4, "torso_mass": 0.9, "head_mass": 0.15,
+    "pelvis_mass": 1.8, "torso_mass": 0.6, "head_mass": 0.10,
     "spear_mass": 0.15, "thigh_mass": 0.35, "shin_mass": 0.22,
     "foot_mass": 0.15,
 }

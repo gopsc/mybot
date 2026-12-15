@@ -120,9 +120,9 @@
 | --- | --- | --- |
 | `thigh` / `shin` / `ankle_height` | `0.55` / `0.23` / `0.12` | 髋→膝、膝→踝、踝关节到鞋底的长度（米，随实例 `scale` 缩放） |
 | `hip_height` | `0.90` | 站立时髋关节离地高度；必须等于 `thigh + shin + ankle_height` 且不低于 `stand_height` |
-| `foot_length` / `foot_width` / `foot_height` | `0.44` / `0.32` / `0.10` | 脚底碰撞盒尺寸（米，随 `scale` 缩放）；宽长脚底作为隐藏的稳定支撑面（`group = 3`，不参与视觉叠加） |
+| `foot_length` / `foot_width` / `foot_height` | `0.80` / `0.50` / `0.10` | 脚底碰撞盒尺寸（米，随 `scale` 缩放）；宽长脚底作为隐藏的稳定支撑面（`group = 3`，不参与视觉叠加） |
 | `foot_forward` | `0.02` | 脚底碰撞盒相对踝关节的前向偏移（米，随 `scale` 缩放） |
-| `pelvis_mass` / `torso_mass` / `head_mass` / `spear_mass` | `1.4` / `0.9` / `0.15` / `0.15` | 上身与骨盆质量（kg，单位尺度值，后端按 `scale³` 缩放） |
+| `pelvis_mass` / `torso_mass` / `head_mass` / `spear_mass` | `1.8` / `0.6` / `0.10` / `0.15` | 上身与骨盆质量（kg，单位尺度值，后端按 `scale³` 缩放） |
 | `thigh_mass` / `shin_mass` / `foot_mass` | `0.35` / `0.22` / `0.15` | 腿部质量（kg，同上） |
 | `kp` / `kv` / `torque` | `800` / `35` / `80` | 舵机位置伺服刚度、阻尼系数与力矩上限（单位尺度值，后端按 `scale⁴`/`scale⁴·⁵` 缩放） |
 | `waist_sway` | `0.20` | 行走时腰部左右 roll 目标相对左右髋参考角差的比例（弧度/弧度），驱动分层上身、双手和长矛同步晃动 |

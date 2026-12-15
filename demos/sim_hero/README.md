@@ -21,7 +21,7 @@ FT-SCS 帧（PING / READ / WRITE）驱动关节目标。
 | --- | --- |
 | `hero.toml` | 双足模型：6 路 SCSCL 关节（左右髋/膝/踝）、2 个内部腰关节（`waist_roll`/`waist_pitch`）、`[physics.biped]` 参数、分层服饰/踝/腰枢轴与双手持矛视觉 |
 | `hero_sim.sql` | 仿真等效结构：1 路 `sim://hero` UART + 6 路 SCSCL（站号 1..6）+ Timer `beat`；**不需要增加舵机行** |
-| `scripts/walk.mt` | 前进动作：4 个完整步态周期（8 步）+ 收步回到中立站姿，共 244 行（120 ms 一行，末行停留 2500 ms，约 31.7 秒） |
+| `scripts/walk.mt` | 快走前进动作：8 步 + 收步回到中立站姿，共 64 行（每步 7 行 × 120 ms = 0.84 s，末行停留 2500 ms，约 10.1 秒；满尺寸约走 2.53 m） |
 | `scripts/stand.mt` | 回到中立站姿 |
 | `../hero_world.toml` | 场景入口：hero 主实例（MuJoCo 后端）+ 蜘蛛挂载实例 |
 

@@ -22,6 +22,12 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pose during walking.
 - New hero `walk.mt` (8 alternating quasi-static steps plus a closing step and
   final stand settle) and `hero_world.toml` now selects the MuJoCo backend.
+- Faster hero walk: `walk.mt` uses a 0.84 s step (7 rows, 64 rows total,
+  ±13° hip swing with a 60° knee lift over the first 70% of swing) and the
+  default biped fixture uses a longer/wider hidden sole (0.80 × 0.50 m) with a
+  heavier pelvis and lighter torso/head. The script now walks ~2.53 m at full
+  scale (~0.64 m at 0.25 scale) in ~10.1 s, over five times faster than before,
+  while keeping the path, heading, waist sway and stand recovery.
 
 - Simulator UART `sim://` backend and `SCSCL` bus-servo endpoint (`[[devices]] type = "scscl"`):
   structure SQL `UART` + `SCSCL` tables derive the device and station-id bindings, HAL routes
