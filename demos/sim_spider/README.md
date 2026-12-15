@@ -52,6 +52,8 @@ dnfs 运行时不会加载 `sim_spider/modules`（旧 Python 驱动节点保留�
 | `spider_sim.sql` | `sim://spider` 总线 + PCA9685 + 14 路舵机 + Timer + 相机，与真机结构同构 |
 | `spider_scene.sql` | 场景附属实例用的薄包装：`INCLUDE 'spider_sim.sql';` 并追加 `Daemon` 周期执行 `walk-fl.mt` |
 | `scripts/walk-fl.mt` | 标准舵机列名的前进爬行步态动作脚本，可由 Daemon 直接周期执行 |
+| `scripts/left-turn.mt` | 原地左转动作：右侧腿反向推进，16 行 × 50 ms 为一个周期，5 个周期约 90° |
+| `scripts/right-turn.mt` | 原地右转动作：左侧腿反向推进，16 行 × 50 ms 为一个周期，5 个周期约 90° |
 | `modules/Camera.py` | 离线测试用的仿真相机（dnfs 运行时改用操作员映射的相机驱动） |
 | `modules/Motion.py` | 仅模拟器可用的移动驱动：向 world 的 `motion` 器件写前进/侧向速度与离地高度（只写动作里出现的轴） |
 | `modules/Steer.py` | 仅模拟器可用的转向驱动：向同一个 `motion` 器件写偏航角速度（`yaw_rate`/`turn` 有符号，正值左转；或用 `left`/`right` 无符号列） |
@@ -81,7 +83,7 @@ motion.forward steer.left;
 接受有符号值；正值为左转（俯视逆时针，仿真的 +yaw），负值为右转。写 `0` 只清除偏航保持，不影响前进速度。
 
 动作脚本可复用真机脚本（由 dnfs 映射提供）：`std.mt`、`walk-fl.mt`、
-`left-turn.mt`、`clawd-r.mt`、`head-mv.mt` 等，列名是 `s1.A … s14.A`、`spk.F spk.delay`。
+`left-turn.mt`、`right-turn.mt`、`clawd-r.mt`、`head-mv.mt` 等，列名是 `s1.A … s14.A`、`spk.F spk.delay`。
 
 ## 运行
 
@@ -172,6 +174,11 @@ python -m pymybot gui --source filesystem \
 真实 `walk-fl.mt` 在 sim 里同样是交替爬行步态（wave gait）：四条腿相位错开 90°，同一时刻只有
 一条腿抬起前摆，其余三条钉地缓慢后蹬，机身因此前进。单腿离地会带来约 ±1.5° 的横滚/俯仰，属于
 该模型的正常现象。GUI 把 `pose.x/z/roll/pitch/y` 接到三维场景，相机跟随机身。
+
+`left-turn.mt` / `right-turn.mt` 沿用同一波步结构实现原地转向：一侧的两条腿按正常方向后蹬，
+另一侧两条腿反向推地，四腿相位仍错开 90°。每个周期 16 行 × 50 ms = 0.8 s，约转 18°；
+脚本内含 5 个周期（约 4 s），在 kinematic 仿真中约转 ±90°，前后位移很小。与 `walk-fl.mt`
+一样只驱动 `s1..s8`，云台和爪夹保持原位。
 
 ## 在 GUI 里看
 
