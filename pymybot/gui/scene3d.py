@@ -357,6 +357,9 @@ class RobotScene3D(QWidget):
         # yet": the first pose sample snaps instead of easing from the origin.
         self._follow_x = None
         self._follow_z = None
+        self._stand_height = 0.12
+        self._pose_height = None
+        self._scene_scale = 1.0
         if _use_3d():
             try:
                 from PySide6.QtQuickWidgets import QQuickWidget
@@ -468,7 +471,7 @@ class RobotScene3D(QWidget):
         ok = self._set("gridLines", int(lines) if lines is not None else 21) and ok
         return ok
 
-    def _push_body_geometry(self, parts):
+    def _push_body_geometry(self, parts, primaryScale=1.0):
         """Place the body, sensor pod and gimbal where the world says.
 
         A legged world draws its body from the view's own nodes, because those
@@ -502,7 +505,8 @@ class RobotScene3D(QWidget):
             ok = self._set("gimbalY", position[1] * 1000.0) and ok
             # The pedestal sits a little below the yaw drum; keep the gap the
             # built-in view uses so a moved gimbal still has its mount.
-            ok = self._set("gimbalBaseY", position[1] * 1000.0 - 5.0) and ok
+            ok = self._set("gimbalBaseY",
+                           position[1] * 1000.0 - 5.0 * primaryScale) and ok
         if position[2] is not None:
             ok = self._set("gimbalZ", position[2] * 1000.0) and ok
         return ok
@@ -648,6 +652,13 @@ class RobotScene3D(QWidget):
 
     def _describe_scene(self, scene, legs):
         ok = self._set("sceneLegs", legs)
+        self._scene_scale = float(scene.get("scale", 1.0))
+        ok = self._set("primaryScale", self._scene_scale) and ok
+        if legs and legs[0].get("y") is not None:
+            self._stand_height = float(legs[0]["y"]) / 1000.0
+            if self._pose_height is not None:
+                ok = self._set("bodyLift",
+                               (self._pose_height - self._stand_height) * 1000.0) and ok
         ok = self._set("lightIntensity", scene.get("lightIntensity", 1.0)) and ok
         ok = self._set("backgroundColor", scene.get("backgroundColor", "#edf0f3")) and ok
         old = getattr(self, "_surface_factory", None)
@@ -679,7 +690,7 @@ class RobotScene3D(QWidget):
         if scene.get("cameraPitch") is not None:
             ok = self._set("cameraPitch", float(scene["cameraPitch"])) and ok
         ok = self._push_floor(scene.get("parts") or {}) and ok
-        ok = self._push_body_geometry(scene.get("parts") or {}) and ok
+        ok = self._push_body_geometry(scene.get("parts") or {}, self._scene_scale) and ok
         # Re-frame after a swap: the orbit controller keeps the angle the user
         # last dragged to, which belongs to the previous world's scale.
         self._reset_view()
@@ -776,7 +787,8 @@ class RobotScene3D(QWidget):
         ok = self._set("bodyRoll", math.degrees(float(roll)))
         ok = self._set("bodyPitch", math.degrees(float(pitch))) and ok
         if height is not None:
-            ok = self._set("bodyLift", (float(height) - 0.12) * 1000.0) and ok
+            self._pose_height = float(height)
+            ok = self._set("bodyLift", (self._pose_height - self._stand_height) * 1000.0) and ok
         if x is not None:
             ok = self._set("bodyX", float(x) * 1000.0) and ok
         if z is not None:

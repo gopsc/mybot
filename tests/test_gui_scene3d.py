@@ -24,6 +24,31 @@ def test_scene3d_falls_back_offscreen(monkeypatch):
     widget.close()
 
 
+def test_qml_accepts_primary_scale_for_hardcoded_geometry(monkeypatch):
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from pymybot.gui.scene3d import _QML
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    assert root.property("primaryScale") == 1
+    assert root.setProperty("primaryScale", 0.5)
+    assert root.property("primaryScale") == pytest.approx(0.5)
+    assert root.setProperty("sceneLegs", [{
+        "id": "lf", "x": 36.0, "z": 44.0, "y": 60.0, "yaw": 0.0,
+        "armLength": 40.0, "limbLength": 34.0, "clawLength": 13.0,
+        "hipNeutral": 90.0, "thighNeutral": 0.0, "clawNeutral": 25.0,
+        "hipMirror": False, "thighMirror": False,
+    }])
+    _app().processEvents()
+    root.deleteLater()
+
+
 def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
     from PySide6.QtCore import QUrl
     from PySide6.QtQml import QQmlComponent, QQmlEngine
@@ -515,6 +540,30 @@ def test_set_scene_keeps_defaults_without_view_parts(monkeypatch):
         assert "gimbalY" not in recorder.values
         assert "bodyPartY" not in recorder.values
         assert "podY" not in recorder.values
+    finally:
+        widget.close()
+
+
+def test_primary_scale_reaches_scene_view_and_stand_height(monkeypatch):
+    widget, recorder = _patched_scene(monkeypatch)
+    frame = _scene_snapshot(parts={
+        "body": {"primitive": "cube", "position": [0.0, 0.075, 0.0],
+                 "scale": [0.8, 0.3, 1.0]},
+        "gimbal": {"primitive": "gimbal_2dof", "position": [0.0, 0.107, -0.0275]},
+    })
+    frame["scene"]["scale"] = 0.5
+    frame["scene"]["legs"] = [{"id": "lf", "x": 0.1, "z": 0.1, "yaw": 0.0, "y": 60.0}]
+    try:
+        assert widget.set_scene(frame) is True
+        assert recorder.values["primaryScale"] == pytest.approx(0.5)
+        assert recorder.values["bodyPartY"] == pytest.approx(75.0)
+        assert recorder.values["gimbalY"] == pytest.approx(107.0)
+        # The built-in 5 mm pedestal gap scales with the model.
+        assert recorder.values["gimbalBaseY"] == pytest.approx(104.5)
+        widget.set_pose(height=0.06)
+        assert recorder.values["bodyLift"] == pytest.approx(0.0)
+        widget.set_pose(height=0.07)
+        assert recorder.values["bodyLift"] == pytest.approx(10.0)
     finally:
         widget.close()
 

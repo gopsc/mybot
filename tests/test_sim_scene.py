@@ -270,6 +270,71 @@ def test_the_rendered_leg_reaches_as_far_as_the_simulated_one():
             leg["limbLength"] * math.cos(math.radians(10.0)), abs=1.0)
 
 
+def test_scaled_primary_legs_and_scene_values_follow_the_scale():
+    from pymybot.world_spec import parse_world_spec
+
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    scene = '''spec_version = 1
+name = "scaled-primary"
+primary = "spider"
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [0.0, 0.06, 0.0]
+scale = 0.5
+'''
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (demo / path).read_bytes())
+    rig = build_rig_from_spec(spec)
+    world = rig.world
+    for _ in range(120):
+        world.step(1 / 60)
+    assert world.y == pytest.approx(0.06, abs=0.005)
+    assert world._support_height() == pytest.approx(0.06)
+    snapshot = world.snapshot()
+    assert snapshot["scene"]["scale"] == 0.5
+    leg = snapshot["scene"]["legs"][0]
+    assert leg["x"] == pytest.approx(36.0)
+    assert leg["z"] == pytest.approx(44.0)
+    assert leg["y"] == pytest.approx(60.0)
+    assert leg["armLength"] == pytest.approx(40.0)
+    assert leg["limbLength"] == pytest.approx(34.0)
+    assert leg["clawLength"] == pytest.approx(13.0)
+    assert leg["hipDiameter"] == pytest.approx(13.0)
+    assert snapshot["scene"]["parts"]["body"]["position"] == pytest.approx((0.0, 0.075, 0.0))
+    assert snapshot["scene"]["parts"]["body"]["scale"] == pytest.approx((0.8, 0.3, 1.0))
+
+
+def test_scaled_primary_fuxi_scales_articulated_parts():
+    from pymybot.world_spec import parse_world_spec
+
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    original = (demo / "instance_events_world.toml").read_text(encoding="utf-8")
+
+    def rig_for(scale_line):
+        text = original.replace(
+            'id = "fuxi-left"\nmodel = "sim_fuxi/fuxi.toml"\nposition = [0.0, 0.0, 0.0]',
+            'id = "fuxi-left"\nmodel = "sim_fuxi/fuxi.toml"\nposition = [0.0, 0.0, 0.0]'
+            + scale_line)
+        spec = parse_world_spec(
+            text, model_resolver=lambda path: (demo / path).read_bytes(),
+            structure_resolver=lambda path: (demo / path))
+        return build_rig_from_spec(spec)
+
+    plain = rig_for("").world.snapshot()["scene"]
+    scaled = rig_for("\nscale = 0.5").world.snapshot()["scene"]
+    assert "scale" not in plain and scaled["scale"] == 0.5
+    assert not plain["legs"] and not scaled["legs"]
+    plain_parts = {part["id"]: part for part in plain["articulatedParts"]}
+    scaled_parts = {part["id"]: part for part in scaled["articulatedParts"]}
+    assert set(plain_parts) == set(scaled_parts)
+    for ident, part in plain_parts.items():
+        assert scaled_parts[ident]["position"] == pytest.approx(
+            tuple(value * 0.5 for value in part["position"]), abs=1e-6)
+        assert scaled_parts[ident]["scale"] == pytest.approx(
+            tuple(value * 0.5 for value in part["scale"]), abs=1e-6)
+
+
 def test_the_qml_draws_the_legs_the_world_sends():
     """The scene must not go back to a hard-coded four-leg layout."""
     from pathlib import Path

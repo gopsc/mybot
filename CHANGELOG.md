@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Scene primary instances (`primary = "..."`) accept `scale` just like passive
+  instances. Scaling a primary scales its 3D geometry, articulated parts, camera
+  mount and physics lengths on both kinematic and MuJoCo backends, so the
+  default controlled object can be resized without a placeholder body.
 - Structure `INCLUDE 'file.sql';` merges another structure declaration in place,
   so a scene wrapper can reuse an existing structure (such as
   `demos/sim_spider/spider_sim.sql`) without copying its tables. A `Daemon`

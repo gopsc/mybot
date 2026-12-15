@@ -296,6 +296,7 @@ class SimWorld:
     max_rate: float = 180.0  # degrees per second
     instances: tuple = ()
     weather: WeatherSpec = field(default_factory=WeatherSpec)
+    scale: float = 1.0
     instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     # (vx, vz, yaw_rate) commanded by a sim-only MotionSim. The hold stays
     # active until the script writes zero to the same axis.
@@ -375,7 +376,8 @@ class SimWorld:
             right = group_support("right")
             front = group_support("front")
             back = group_support("back")
-            return ((right - left) * 2.2, (front - back) * 2.2)
+            gain = TILT_GAIN / self.scale
+            return ((right - left) * gain, (front - back) * gain)
 
         # Least squares on the support heights, centred so the fit is stable
         # for a body whose legs are not symmetric about the origin.
@@ -417,7 +419,8 @@ class SimWorld:
         # roll), while one rising towards +z lifts the tail and drops the nose
         # (negative pitch). The ``support_groups`` formula reads pitch as
         # front minus back, which agrees with that sign.
-        return (slope_x * TILT_GAIN, -slope_z * TILT_GAIN)
+        gain = TILT_GAIN / self.scale
+        return (slope_x * gain, -slope_z * gain)
 
     def _leg_support(self, leg):
         """Height the body can rest at when this leg's joints are at target."""
@@ -444,7 +447,7 @@ class SimWorld:
         height = (physics.stand_height
                   - physics.body_drop * (1.0 - math.cos(theta))
                   - physics.limb * (math.cos(neutral) - math.cos(phi)))
-        return max(0.03, min(0.30, height))
+        return max(0.03 * self.scale, min(0.30 * self.scale, height))
 
     def _support_height(self):
         legs = self.shape.legs
@@ -560,7 +563,7 @@ class SimWorld:
                 sdz += dz
                 sdxz += dx * pz - dz * px
             bx, bz, dyaw = _solve_twist(count, sx, sz, sr2, sdx, sdz, sdxz)
-            cap = 0.01
+            cap = 0.01 * self.scale
             bx = max(-cap, min(cap, bx))
             bz = max(-cap, min(cap, bz))
             dyaw = max(-0.08, min(0.08, dyaw))
@@ -730,6 +733,9 @@ class SimWorld:
             # Preserve legacy snapshots for models with the default link radii.
             if (physics.hip_radius, physics.thigh_radius) != (PhysicsSpec.hip_radius, PhysicsSpec.thigh_radius):
                 legs[-1].update(hipDiameter=physics.hip_radius * 2000, thighDiameter=physics.thigh_radius * 2000)
+            if self.scale != 1.0:
+                legs[-1]["clawLength"] = round(
+                    (physics.claw or {}).get("length", 0.026) * 1000.0, 1)
         props = [{"id": prop.id, "kind": prop.kind,
                   "position": [round(prop.position[0] * 1000.0, 1),
                                round(prop.position[1] * 1000.0, 1),
@@ -742,6 +748,8 @@ class SimWorld:
                  "cameraDistance": view.camera_distance,
                  "cameraHeight": view.camera_height,
                  "cameraPitch": view.camera_pitch}
+        if self.scale != 1.0:
+            scene["scale"] = self.scale
         if view.background_color:
             scene["backgroundColor"] = "#%02x%02x%02x" % palette_rgb(view.background_color)
         if view.light_intensity != 1.0:
@@ -1303,7 +1311,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     if world is None:
         physics = spec.shape.physics
         world = SimWorld(dt=spec.dt, shape=spec.shape, props=spec.props, view=spec.view,
-                         instances=spec.instances, weather=spec.weather,
+                         instances=spec.instances, weather=spec.weather, scale=spec.scale,
                          max_objects=spec.limits.get("max_objects", 64),
                          max_rate=physics.max_rate, gravity=physics.gravity,
                          friction=physics.friction, **spec.state)

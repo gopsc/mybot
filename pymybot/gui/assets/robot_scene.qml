@@ -66,10 +66,12 @@ View3D {
     }
 
     property var surfaceFactory: null
+    property real primaryScale: 1
     component SurfaceModel: Model {
         property var surface: materials.length ? materials[0].surface : null
         property string shape: "cube"
-        readonly property real instanceScale: surface && surface.instanceScale ? surface.instanceScale : 1
+        property real meshScale: 1
+        readonly property real instanceScale: (surface && surface.instanceScale ? surface.instanceScale : 1) * meshScale
         geometry: view.surfaceFactory && surface && surface.texture && scale.x && scale.y && scale.z
                   ? view.surfaceFactory.mesh(surface.texture, shape, scale.times(instanceScale), surface.tileWidth)
                   : null
@@ -327,7 +329,8 @@ View3D {
             source: "#Cylinder"
             y: view.gimbalBaseY - robot.originY
             z: view.gimbalZ
-            scale: Qt.vector3d(0.30, 0.10, 0.30)
+            scale: Qt.vector3d(0.30 * view.primaryScale, 0.10 * view.primaryScale,
+                               0.30 * view.primaryScale)
             materials: PrincipledMaterial {
                 baseColor: "#0f172a"
                 metalness: 0.6
@@ -338,6 +341,7 @@ View3D {
             id: gimbalYawNode
             y: view.gimbalY - robot.originY
             z: view.gimbalZ
+            scale: Qt.vector3d(view.primaryScale, view.primaryScale, view.primaryScale)
             eulerRotation.y: view.gimbalYaw
 
             Model {
@@ -408,6 +412,7 @@ View3D {
                     }
                 }
                 SurfaceModel {
+                    meshScale: view.primaryScale
                     scale: Qt.vector3d(0.28, 0.24, 0.30)
                     materials: PartMaterial {
                         surface: view.robotTextures.gimbal || ""
@@ -474,14 +479,16 @@ View3D {
                 // The claws are a fixed visual size; the shin takes the rest.
                 // Counting the claws twice would put the foot short of the
                 // floor by half their length.
-                property real clawLength: 26
-                property real shinLength: Math.max(8, dropLength - clawLength)
+                property real clawLength: conf.clawLength !== undefined
+                                          ? conf.clawLength : 26 * view.primaryScale
+                property real shinLength: Math.max(8 * view.primaryScale, dropLength - clawLength)
 
                 // hip servo body, fixed to the chassis, shaft along X
                 Model {
                     source: "#Cube"
-                    y: -10
-                    scale: Qt.vector3d(0.30, 0.18, 0.20)
+                    y: -10 * view.primaryScale
+                    scale: Qt.vector3d(0.30 * view.primaryScale, 0.18 * view.primaryScale,
+                                       0.20 * view.primaryScale)
                     materials: PrincipledMaterial {
                         baseColor: "#1f2937"
                         metalness: 0.6
@@ -489,7 +496,7 @@ View3D {
                     }
                 }
                 Node {
-                    y: -12
+                    y: -12 * view.primaryScale
                     // The hip swings its whole leg around a vertical shaft, so
                     // the foot travels in the floor plane. Turning it about a
                     // horizontal axis would lift the leg instead, which reads
@@ -499,7 +506,8 @@ View3D {
                     Model {
                         source: "#Cylinder"
                         eulerRotation.z: 90
-                        scale: Qt.vector3d(0.09, 0.10, 0.09)
+                        scale: Qt.vector3d(0.09 * view.primaryScale, 0.10 * view.primaryScale,
+                                           0.09 * view.primaryScale)
                         materials: PrincipledMaterial {
                             baseColor: "#94a3b8"
                             metalness: 0.8
@@ -510,9 +518,12 @@ View3D {
                         eulerRotation.y: conf.yaw
 
                         SurfaceModel {
-                            position: Qt.vector3d(armLength / 2, -6, 0)
-                            readonly property real widthScale: (conf.hipDiameter || 9) / 100
-                            scale: Qt.vector3d(armLength / 100, conf.hipDiameter ? widthScale : 0.08, widthScale)
+                            position: Qt.vector3d(armLength / 2, -6 * view.primaryScale, 0)
+                            readonly property real widthScale: conf.hipDiameter
+                                ? conf.hipDiameter / 100 : 0.09 * view.primaryScale
+                            scale: Qt.vector3d(armLength / 100,
+                                               conf.hipDiameter ? widthScale : 0.08 * view.primaryScale,
+                                               widthScale)
                             materials: PartMaterial {
                                 surface: view.robotTextures[conf.id + ".hip"] || ""
                                 fallbackColor: "#475569"
@@ -532,7 +543,8 @@ View3D {
                             SurfaceModel {
                                 shape: "cylinder"
                                 y: -shinLength / 2
-                                readonly property real widthScale: (conf.thighDiameter || 10) / 100
+                                readonly property real widthScale: conf.thighDiameter
+                                    ? conf.thighDiameter / 100 : 0.10 * view.primaryScale
                                 scale: Qt.vector3d(widthScale, shinLength / 100, widthScale)
                                 materials: PartMaterial {
                                     surface: view.robotTextures[conf.id + ".thigh"] || ""
@@ -545,8 +557,9 @@ View3D {
                                 y: -shinLength
                                 SurfaceModel {
                                     shape: "cylinder"
-                                    y: -4
-                                    scale: Qt.vector3d(0.16, 0.10, 0.16)
+                                    y: -4 * view.primaryScale
+                                    scale: Qt.vector3d(0.16 * view.primaryScale, 0.10 * view.primaryScale,
+                                                       0.16 * view.primaryScale)
                                     materials: PartMaterial {
                                         surface: view.robotTextures[conf.id + ".palm"] || ""
                                         fallbackColor: "#334155"
@@ -558,7 +571,8 @@ View3D {
                                     eulerRotation.z: view.clawOf(conf.id) * 0.5
                                     SurfaceModel {
                                         position: Qt.vector3d(0, -clawLength / 2, 0)
-                                        scale: Qt.vector3d(0.07, clawLength / 100, 0.10)
+                                        scale: Qt.vector3d(0.07 * view.primaryScale, clawLength / 100,
+                                                           0.10 * view.primaryScale)
                                         materials: PartMaterial {
                                             surface: view.robotTextures[conf.id + ".left"] || ""
                                             fallbackColor: "#94a3b8"
@@ -571,7 +585,8 @@ View3D {
                                     eulerRotation.z: -view.clawOf(conf.id) * 0.5
                                     SurfaceModel {
                                         position: Qt.vector3d(0, -clawLength / 2, 0)
-                                        scale: Qt.vector3d(0.07, clawLength / 100, 0.10)
+                                        scale: Qt.vector3d(0.07 * view.primaryScale, clawLength / 100,
+                                                           0.10 * view.primaryScale)
                                         materials: PartMaterial {
                                             surface: view.robotTextures[conf.id + ".right"] || ""
                                             fallbackColor: "#94a3b8"
@@ -637,13 +652,14 @@ View3D {
                     readonly property real sign: index === 0 ? 1 : -1
                     id: visualFinger
                     readonly property string fingerRole: index === 0 ? "left" : "right"
-                    readonly property real length: Math.min(26, link.half)
+                    readonly property real length: Math.min(26 * view.primaryScale, link.half)
                     z: -link.half + length
                     x: sign * link.diameterScale * 45
                     eulerRotation.y: link.geom ? -sign * (view.clawOf(link.geom.leg) || 0) / 2 : 0
                     SurfaceModel {
                         z: -parent.length / 2
-                        scale: Qt.vector3d(0.045, 0.07, parent.length / 100)
+                        scale: Qt.vector3d(0.045 * view.primaryScale,
+                                           0.07 * view.primaryScale, parent.length / 100)
                         materials: PartMaterial {
                             surface: link.geom ? (view.robotTextures[link.geom.leg + "." + visualFinger.fingerRole] || "") : ""
                             fallbackColor: "#334155"

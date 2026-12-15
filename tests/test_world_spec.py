@@ -209,6 +209,82 @@ def test_scene_primary_owns_joints_physics_and_spawn():
         parse_world_spec(scene, model_resolver=lambda _: MODEL)
 
 
+def test_scene_primary_scale_scales_geometry_physics_and_camera():
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    scene = '''spec_version = 1
+name = "scaled-primary"
+primary = "spider"
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [1.0, 0.12, -2.0]
+yaw_deg = 30
+scale = 0.5
+'''
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (demo / path).read_bytes())
+    assert spec.scale == 0.5
+    # Placement and heading stay as written; the model scales around its origin.
+    assert spec.state == pytest.approx({
+        "x": 1.0, "y": 0.12, "z": -2.0, "yaw": -0.5235987756,
+        "roll": 0.0, "pitch": 0.0})
+    physics = spec.shape.physics
+    assert physics.stand_height == pytest.approx(0.06)
+    assert physics.hip_arm == pytest.approx(0.04)
+    assert physics.limb == pytest.approx(0.034)
+    assert physics.stance_tolerance == pytest.approx(0.0015)
+    assert physics.chassis_size == pytest.approx((0.08, 0.03, 0.10))
+    assert physics.hip_radius == pytest.approx(0.0065)
+    assert physics.thigh_radius == pytest.approx(0.005)
+    assert physics.claw["length"] == pytest.approx(0.013)
+    assert physics.claw["radius"] == pytest.approx(0.0015)
+    assert physics.claw["outset"] == pytest.approx(0.008)
+    assert physics.claw["mass"] == pytest.approx(0.004)
+    expected_legs = {"rb": (0.036, 0.044), "lb": (-0.036, 0.044),
+                     "lf": (-0.036, -0.044), "rf": (0.036, -0.044)}
+    for leg in spec.shape.legs:
+        assert (leg.hip_x, leg.hip_z) == pytest.approx(expected_legs[leg.id])
+    body = spec.view.parts["body"]
+    assert body["position"] == pytest.approx((0.0, 0.075, 0.0))
+    assert body["scale"] == pytest.approx((0.8, 0.3, 1.0))
+    assert spec.view.parts["floor"]["grid_step"] == pytest.approx(0.2)
+    assert spec.camera.eye_height == pytest.approx(0.05)
+    assert spec.camera.near == pytest.approx(0.04)
+    assert spec.camera.focal_scale == pytest.approx(0.9)
+
+
+def test_primary_scale_scales_articulated_parts_and_rigid_body_only():
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    scene = '''spec_version = 1
+name = "scaled-hero"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+scale = 0.5
+'''
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (demo / path).read_bytes())
+    rigid = spec.shape.physics.rigid_body
+    assert rigid["size"] == pytest.approx((0.11, 0.90))
+    assert rigid["center"] == pytest.approx((0.0, 0.45, 0.0))
+    assert rigid["mass"] == pytest.approx(1.0)
+    source = (demo / "sim_hero" / "hero.toml").read_text(encoding="utf-8")
+    assert "scale = [1.1, 0.98, 2.4]" in source
+    boot = spec.view.articulated_parts["left_boot"]
+    assert boot["position"] == pytest.approx((0.0525, 0.0245, 0.026))
+    assert boot["scale"] == pytest.approx((0.55, 0.49, 1.2))
+
+
+def test_scene_primary_scale_range_is_validated():
+    scene = ('spec_version = 1\nname = "bad"\nprimary = "a"\n'
+             '[[instances]]\nid = "a"\nmodel = "m.toml"\n'
+             'position = [0, 0, 0]\nscale = 0.001\n')
+    with pytest.raises(WorldSpecError, match=r"instances\[0\]\.scale"):
+        parse_world_spec(scene, model_resolver=lambda _: MINIMAL)
+
+
 def test_scene_props_are_explicit_and_do_not_inherit_old_camera_targets():
     scene = 'spec_version = 1\nname = "scene"\nprimary = "pot-a"\n'
     old_target = ('\n[[props]]\nid = "old-pillar"\nkind = "camera_pillar"\n'

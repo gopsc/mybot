@@ -359,6 +359,7 @@ class WorldSpec:
     events: tuple[BindingRule, ...] = ()
     model_path: str | None = None
     weather: WeatherSpec = field(default_factory=WeatherSpec)
+    scale: float = 1.0
 
 
 # ---------------------------------------------------------------- parsing
@@ -1104,8 +1105,6 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
         position = _vector(instance.get("position"), f"{label}.position", length=3)
         yaw = _number(instance.get("yaw_deg", 0), f"{label}.yaw_deg", minimum=-360, maximum=360)
         scale = _number(instance.get("scale", 1.0), f"{label}.scale", minimum=0.01, maximum=100)
-        if ident == primary and scale != 1.0:
-            raise WorldSpecError(f"{label}.scale is only supported for non-primary instances")
         structure = None
         if "structure" in instance:
             if ident == primary:
@@ -1274,6 +1273,71 @@ def validate_texture(raw, relative):
         raise WorldSpecError(f"invalid texture {relative!r}: {exc}") from None
 
 
+_SCALED_PHYSICS_LENGTHS = ("stance_tolerance", "hip_arm", "limb", "body_drop",
+                           "stand_height", "ground_height", "hip_radius", "thigh_radius")
+
+
+def _scale_rigid_body(raw, scale):
+    if raw is None:
+        return None
+    updated = dict(raw)
+    updated["size"] = tuple(value * scale for value in raw["size"])
+    updated["center"] = tuple(value * scale for value in raw["center"])
+    if "rolling_friction" in raw:
+        updated["rolling_friction"] = raw["rolling_friction"] * scale
+    return updated
+
+
+def _scale_physics(physics, scale):
+    if scale == 1.0:
+        return physics
+    changes = {name: getattr(physics, name) * scale
+               for name in _SCALED_PHYSICS_LENGTHS}
+    changes["chassis_size"] = tuple(value * scale for value in physics.chassis_size)
+    if physics.rigid_body is not None:
+        changes["rigid_body"] = _scale_rigid_body(physics.rigid_body, scale)
+    if physics.claw is not None:
+        claw = dict(physics.claw)
+        for key in ("length", "radius", "outset"):
+            claw[key] = claw[key] * scale
+        changes["claw"] = claw
+    return replace(physics, **changes)
+
+
+def _scale_shape(shape, scale):
+    if scale == 1.0:
+        return shape
+    legs = tuple(replace(leg, hip_x=leg.hip_x * scale, hip_z=leg.hip_z * scale)
+                 for leg in shape.legs)
+    return replace(shape, legs=legs, physics=_scale_physics(shape.physics, scale))
+
+
+def _scale_view_part(part, scale):
+    updated = dict(part)
+    if "position" in updated:
+        updated["position"] = tuple(value * scale for value in updated["position"])
+    if "scale" in updated:
+        updated["scale"] = tuple(value * scale for value in updated["scale"])
+    return updated
+
+
+def _scale_view(view, scale):
+    if scale == 1.0:
+        return view
+    parts = {name: part if name == "floor" else _scale_view_part(part, scale)
+             for name, part in view.parts.items()}
+    articulated = {name: _scale_view_part(part, scale)
+                   for name, part in view.articulated_parts.items()}
+    return replace(view, parts=parts, articulated_parts=articulated)
+
+
+def _scale_camera(camera, scale):
+    if camera is None or scale == 1.0:
+        return camera
+    return replace(camera, eye_height=camera.eye_height * scale,
+                   near=camera.near * scale)
+
+
 def _build_spec(document, model_resolver, structure_resolver=None, texture_resolver=None):
     _reject_unknown(document, _TOP_LEVEL_KEYS, "world spec")
     if "spec_version" not in document:
@@ -1296,6 +1360,7 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
                                      structure_resolver=structure_resolver, texture_resolver=texture_resolver)
         active = next(instance for instance in instances if instance.id == primary)
         robot = active.source_spec
+        scale = active.scale
         x, y, z = active.position
         # The 3D view displays physics yaw with the opposite sign.
         state = {**robot.state, "x": x, "y": y, "z": z, "yaw": -math.radians(active.yaw_deg)}
@@ -1314,20 +1379,22 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         floor = _require_table(view.get("floor", {}), "scene.view.floor")
         _reject_unknown(floor, _FLOOR_SURFACE, "scene.view.floor")
         validated_view = _parse_view(view, (), (), "scene.view")
+        model_view = _scale_view(robot.view, scale)
         # Resolve only the scene's own assets: robot parts are already model-relative.
-        parts = robot.view.parts
+        parts = model_view.parts
         if floor:
             if texture_resolver is not None:
                 validated_view = _map_view_textures(validated_view, texture_resolver)
             parts = {**parts, "floor": {**parts.get("floor", {}), **validated_view.parts["floor"]}}
         overrides = {key: getattr(validated_view, key) for key in visual_overrides if key in view}
+        shape = _scale_shape(replace(robot.shape, physics=physics), scale)
         # Keep legacy floor markers, but never inherit camera targets from a model.
         props = (_parse_props(document["props"], robot.limits, "scene.props")
                  if "props" in document else tuple(p for p in robot.props if p.kind != "camera_pillar"))
         return replace(robot, name=name, description=description, state=state, dt=dt, props=props,
-                       view=replace(robot.view, parts=parts, **overrides),
-                       shape=replace(robot.shape, physics=physics),
-                       primary=primary, weather=weather,
+                       view=replace(model_view, parts=parts, **overrides),
+                       shape=shape, camera=_scale_camera(robot.camera, scale),
+                       primary=primary, weather=weather, scale=scale,
                        instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
 
