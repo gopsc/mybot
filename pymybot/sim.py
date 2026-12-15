@@ -453,7 +453,10 @@ class SimWorld:
         height = (physics.stand_height
                   - physics.body_drop * (1.0 - math.cos(theta))
                   - physics.limb * (math.cos(neutral) - math.cos(phi)))
-        return max(0.03 * self.scale, min(0.30 * self.scale, height))
+        # 0.30 m is the spider's ceiling; taller legged models (the wayfarer)
+        # may stand much higher, so never cap below twice their stand height.
+        upper = max(0.30 * self.scale, 2.0 * physics.stand_height)
+        return max(0.03 * self.scale, min(upper, height))
 
     def _support_height(self):
         legs = self.shape.legs
@@ -1168,6 +1171,170 @@ class PCA9685Sim:
         return [self.regs.get((self.pointer + index) & 0xFF, 0) for index in range(count)]
 
 
+class SCSCLSim:
+    """Feetech SCSCL bus servos on a simulated UART (FT-SCS protocol).
+
+    Mirrors the frames spoken by ``modules/SCSCL.lua``: ``FF FF ID LEN INST``
+    parameters and the ``0xFF - sum`` checksum. Each bound station id owns one
+    joint; a write to the big-endian goal position (0x2A/0x2B, 0..1023 steps)
+    becomes that joint's target. Positions map linearly to degrees with
+    ``512 -> 90 deg`` so a neutral servo sits at the model's neutral angle.
+    PING and READ answer with a reply frame so the unmodified Lua driver can
+    discover and read the bus just like real hardware.
+    """
+
+    INST_PING = 0x01
+    INST_READ = 0x02
+    INST_WRITE = 0x03
+    REG_ID = 0x05
+    REG_TORQUE = 0x28
+    REG_GOAL = 0x2A
+    REG_TIME = 0x2C
+    REG_SPEED = 0x2E
+    REG_LOCK = 0x30
+    REG_PRESENT = 0x38
+    FEEDBACK_LEN = 11
+    _WRITABLE = frozenset((0x05, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30))
+
+    def __init__(self, world, *, channels=None):
+        self.world = world
+        self.channels = {int(key): int(value) for key, value in (channels or {}).items()}
+        self._rx = bytearray()
+        self._servos = {}
+        for servo_id in self.channels:
+            regs = [0] * 0x44
+            regs[self.REG_ID] = servo_id
+            regs[self.REG_TORQUE] = 1
+            joint = self.channels[servo_id]
+            angle = world.joints[joint] if joint < len(world.joints) else 0.0
+            start = self._angle_to_pos(angle)
+            regs[self.REG_GOAL] = (start >> 8) & 0xFF
+            regs[self.REG_GOAL + 1] = start & 0xFF
+            regs[self.REG_SPEED] = 0x03
+            regs[self.REG_SPEED + 1] = 0xE8
+            regs[self.REG_LOCK] = 1
+            self._servos[servo_id] = regs
+
+    @staticmethod
+    def _angle_to_pos(angle):
+        return max(0, min(1023, int(round(float(angle) * 1024.0 / 180.0))))
+
+    @staticmethod
+    def _pos_to_angle(pos):
+        return max(0, min(1023, int(pos))) * 180.0 / 1024.0
+
+    @staticmethod
+    def _checksum(values):
+        return 0xFF - (sum(values) % 0x100)
+
+    @classmethod
+    def _frame(cls, ident, instruction, params=b""):
+        body = [ident, len(params) + 2, instruction, *params]
+        return bytes([0xFF, 0xFF, *body, cls._checksum(body)])
+
+    @classmethod
+    def _reply(cls, ident, error=0, params=b""):
+        body = [ident, len(params) + 2, error, *params]
+        return bytes([0xFF, 0xFF, *body, cls._checksum(body)])
+
+    def _registers(self, servo_id):
+        regs = self._servos[servo_id]
+        out = [0] * 0x44
+        out[self.REG_ID] = servo_id
+        out[self.REG_TORQUE] = regs[self.REG_TORQUE]
+        out[self.REG_GOAL:self.REG_GOAL + 2] = regs[self.REG_GOAL:self.REG_GOAL + 2]
+        out[self.REG_TIME:self.REG_TIME + 2] = regs[self.REG_TIME:self.REG_TIME + 2]
+        out[self.REG_SPEED:self.REG_SPEED + 2] = regs[self.REG_SPEED:self.REG_SPEED + 2]
+        out[self.REG_LOCK] = regs[self.REG_LOCK]
+        with self.world._lock:
+            joint = self.channels[servo_id]
+            angle = self.world.joints[joint] if joint < len(self.world.joints) else 0.0
+        present = self._angle_to_pos(angle)
+        goal = (regs[self.REG_GOAL] << 8) | regs[self.REG_GOAL + 1]
+        out[self.REG_PRESENT] = (present >> 8) & 0xFF
+        out[self.REG_PRESENT + 1] = present & 0xFF
+        out[0x3E] = 80      # 8.0 V
+        out[0x3F] = 35      # 35 C
+        out[0x41] = 0       # status OK
+        out[0x42] = 1 if present != goal else 0
+        return out
+
+    def _write_regs(self, servo_id, address, data):
+        if not data:
+            return False
+        if any((address + offset) not in self._WRITABLE for offset in range(len(data))):
+            return False
+        regs = self._servos[servo_id]
+        for offset, value in enumerate(data):
+            regs[address + offset] = value & 0xFF
+        if address <= self.REG_GOAL + 1 and address + len(data) > self.REG_GOAL:
+            goal = (regs[self.REG_GOAL] << 8) | regs[self.REG_GOAL + 1]
+            goal = max(0, min(1023, goal))
+            self.world.set_joint(self.channels[servo_id], self._pos_to_angle(goal))
+        return True
+
+    def _handle(self, frame):
+        rid = frame[2]
+        instruction = frame[4]
+        params = frame[5:-1]
+        if instruction == self.INST_PING:
+            if rid in self._servos:
+                return self._reply(rid, 0, b"")
+            return b""
+        if instruction == self.INST_READ:
+            if rid not in self._servos or len(params) < 2:
+                return b""
+            address, count = params[0], params[1]
+            if count < 1 or count > 32:
+                return b""
+            registers = self._registers(rid)
+            if address + count > len(registers):
+                return b""
+            return self._reply(rid, 0, bytes(registers[address:address + count]))
+        if instruction == self.INST_WRITE:
+            if len(params) < 2:
+                return b""
+            address, data = params[0], params[1:]
+            if rid == 0xFE:
+                if not all(self._write_regs(sid, address, data) for sid in self._servos):
+                    return b""
+                return b""
+            if rid not in self._servos or not self._write_regs(rid, address, data):
+                return b""
+            return self._reply(rid, 0, b"")
+        return b""
+
+    def uart_write(self, data):
+        """Feed UART bytes from the driver; return reply bytes for this write."""
+        self._rx.extend(bytes(data))
+        if len(self._rx) > 4096:
+            del self._rx[:-1024]
+        replies = bytearray()
+        while len(self._rx) >= 4:
+            if self._rx[0] != 0xFF or self._rx[1] != 0xFF:
+                index = self._rx.find(b"\xFF\xFF")
+                if index < 0:
+                    self._rx.clear()
+                    break
+                del self._rx[:index]
+                if len(self._rx) < 4:
+                    break
+            length = self._rx[3]
+            total = length + 4
+            if length < 2 or total > 520:
+                del self._rx[0]
+                continue
+            if len(self._rx) < total:
+                break
+            frame = bytes(self._rx[:total])
+            if frame[-1] != self._checksum(frame[2:-1]):
+                del self._rx[0]
+                continue
+            del self._rx[:total]
+            replies.extend(self._handle(frame))
+        return bytes(replies)
+
+
 class SimRig:
     """One world plus the devices attached to ``sim://`` buses."""
 
@@ -1251,6 +1418,13 @@ class SimRig:
                 return found
         return self._devices.get((kind, identity))
 
+    def device_on_bus(self, kind, path):
+        """Find the endpoint attached to one bus path (UART has no address)."""
+        for key, device in self._devices.items():
+            if len(key) == 3 and key[0] == kind and key[1] == path:
+                return device
+        return None
+
     def devices(self):
         """List the attached devices as ``(kind, path, identity, type)`` rows."""
         rows = []
@@ -1293,6 +1467,10 @@ COMPONENT_REGISTRY = {
         base=device.params.get("base", 0x00)),
     "bh1750": lambda world, device, spec: Bh1750Sim(
         world, lux=device.params.get("lux", 450.0)),
+    "scscl": lambda world, device, spec: SCSCLSim(
+        world,
+        channels={binding.channel: spec.shape.joint_index(binding.joint)
+                  for binding in spec.bindings if binding.device == device.id}),
 }
 
 
@@ -1421,14 +1599,16 @@ def build_robot_rig(structure):
     topology = parse_structure_topology(structure)
     simulated = {name for name, bus, _ in topology.controllers
                  if is_sim_path(topology.bus_path(bus))}
+    simulated_scscl = {row[0] for row in topology.scscl_servos
+                       if is_sim_path(topology.bus_path(row[1]))}
     simulated_sensors = any(is_sim_path(topology.bus_path(bus))
                             for _, _, bus, _ in topology.sensors)
-    if not simulated and not simulated_sensors:
+    if not simulated and not simulated_sensors and not simulated_scscl:
         return build_rig("spider")
     names = {name for name, _, _, _, controller, _ in topology.servos
-             if controller in simulated}
+             if controller in simulated} | simulated_scscl
     spider = _spider_spec()
-    if names == {joint.id for joint in spider.shape.joints}:
+    if names == {joint.id for joint in spider.shape.joints} and not simulated_scscl:
         # Built-in channel/address defaults apply only without a structure.
         spec = replace(spider, bindings=(),
                        devices=tuple(d for d in spider.devices if d.type != "pca9685"))

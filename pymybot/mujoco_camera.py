@@ -139,6 +139,10 @@ def _visuals(mj, model, scene, data, world, palette, angles, primary_joints, t=0
 
     if world.view is not None:
         origin, rot = data.xpos[1], data.xmat[1].reshape(3, 3)
+        if world.shape.legs and world.view.articulated_parts:
+            # Articulated parts are ground-referenced; the solver body sits at
+            # standing height.
+            origin = origin - np.array([0.0, world.shape.physics.stand_height, 0.0])
         nodes = world.articulated_parts()
         if any(part.get("texture") or part.get("sway") for part in nodes):
             for part, position, orientation in _part_transforms(nodes, primary_joints, t):

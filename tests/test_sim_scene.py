@@ -43,7 +43,8 @@ yaw_deg = 30
     spec = parse_world_spec(scene, model_resolver=lambda path: (CALIBRATION.parent / path).read_text(encoding="utf8"))
     world = build_rig_from_spec(spec).world
     snapshot = world.snapshot()["scene"]
-    assert not snapshot["legs"]
+    # The hero primary now walks on two legs; the spider stays a passive prop.
+    assert [leg["id"] for leg in snapshot["legs"]] == ["left", "right"]
     item = snapshot["instances"][0]
     assert set(item["parts"]) == {"body", "sensor_pod"}
     nodes = item["restParts"]
@@ -409,7 +410,8 @@ def test_the_qml_draws_the_legs_the_world_sends():
     qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
            / "robot_scene.qml").read_text(encoding="utf-8")
     assert "model: view.solved ? 0 : view.sceneLegs.length" in qml
-    assert "model: view.solved ? view.robotGeometry.links.length : 0" in qml
+    assert "view.robotGeometry.links.length" in qml
+    assert "!view.articulatedPrimary" in qml
     assert "view.sceneLegs[index]" in qml
     # The old literals: a fixed leg count and an inline mount table.
     assert "model: 4" not in qml

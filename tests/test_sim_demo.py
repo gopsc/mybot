@@ -287,7 +287,8 @@ def test_structured_spider_scene_reuses_sim_structure_and_walk_script():
     assert scene.controllers == base.controllers
     assert scene.buses == base.buses
     assert scene.cameras == base.cameras
-    robot = Robot.from_file(DEMO / "spider_sim.sql", module_paths=MODULE_PATHS,
+    hero_demo = DEMO.parent / "sim_hero"
+    robot = Robot.from_file(hero_demo / "hero_sim.sql", module_paths=MODULE_PATHS,
                             world_spec=load_world_spec(DEMO.parent / "hero_world.toml"))
     child = robot._instance_robots["spider"]
     assert not robot.sim.snapshot()["instance_world_poses"]["spider"]["quat"][2]

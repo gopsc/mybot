@@ -672,7 +672,15 @@ class RobotScene3D(QWidget):
         poses.update(state.get("instance_world_poses") or {})
         ok = self._set("instancePoses", poses) and ok
         parts = scene.get("articulatedParts") or ()
-        ok = self._set("articulatedTransforms", _articulated_transforms(parts, state)) and ok
+        primary_state = state
+        if parts and legs and legs[0].get("y") is not None:
+            # Articulated parts are authored from the model's ground (feet at
+            # local Y=0), while the physics pose carries the standing height.
+            # Draw them around pose.y - stand_height so the feet meet the floor.
+            pose = dict(state.get("pose") or {})
+            pose["y"] = float(pose.get("y", 0.0)) - float(legs[0]["y"]) / 1000.0
+            primary_state = {**state, "pose": pose}
+        ok = self._set("articulatedTransforms", _articulated_transforms(parts, primary_state)) and ok
         angles = state.get("instance_joints") or {}
         transforms = {}
         for item in scene.get("instances", ()):
@@ -710,6 +718,7 @@ class RobotScene3D(QWidget):
                    "scale": list(part["scale"]), **_surface(part)}
                   for part in parts if part["primitive"]]
         ok = self._set("articulatedModels", models) and ok
+        ok = self._set("articulatedPrimary", bool(parts)) and ok
         ok = self._set("sceneProps", _scene_props(scene.get("props"))) and ok
         ok = self._set("sceneParts",
                            _scene_parts(scene.get("parts"), has_legs=bool(legs))) and ok

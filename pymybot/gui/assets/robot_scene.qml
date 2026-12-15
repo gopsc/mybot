@@ -94,6 +94,7 @@ View3D {
         }
     }
     property var articulatedModels: []
+    property bool articulatedPrimary: false
     property var articulatedTransforms: ({})
     property var instancePartTransforms: ({})
     property var sceneInstances: []
@@ -291,7 +292,7 @@ View3D {
     // them -- a planter, a lone camera -- draws its own parts and nothing else.
     Node {
         id: robot
-        visible: view.sceneLegs.length > 0
+        visible: view.sceneLegs.length > 0 && !view.articulatedPrimary
         objectName: "robotRoot"
         position: view.solved ? view.worldPoint(view.robotGeometry.position)
                               : Qt.vector3d(view.bodyX, view.bodyLift, view.bodyZ)
@@ -610,7 +611,7 @@ View3D {
     // Solver capsules already live in world space. Never parent these to robot.
     // Use a count model so that updating the snapshot retains the Qt nodes.
     Repeater3D {
-        model: view.solved ? view.robotGeometry.links.length : 0
+        model: view.solved && !view.articulatedPrimary ? view.robotGeometry.links.length : 0
         delegate: Node {
             id: link
             required property int index

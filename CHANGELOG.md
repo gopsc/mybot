@@ -8,6 +8,12 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Simulator UART `sim://` backend and `SCSCL` bus-servo endpoint (`[[devices]] type = "scscl"`):
+  structure SQL `UART` + `SCSCL` tables derive the device and station-id bindings, HAL routes
+  UART bytes to the simulated FT-SCS protocol endpoint, and the unmodified `UART.py` /
+  `SCSCL.lua` drivers build and move joints without `--allow-hardware`. The wayfarer hero model
+  gains two kinematic legs (three joints per leg), animated pivots in 3D/MuJoCo visuals, a
+  `hero_sim.sql` structure and walk/stand action scripts.
 - `[[joints]]` accepts an optional `max_rate` (deg/s) to override
   `[physics].max_rate` for that joint. It applies to leg, gimbal and `aux`
   joints on both the kinematic and MuJoCo backends, survives structure merging

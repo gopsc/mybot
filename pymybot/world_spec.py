@@ -29,7 +29,7 @@ SPEC_VERSION = 1
 # simulator-only: it exists solely behind a ``sim://`` bus so no real hardware
 # is ever asked for a velocity register.
 COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750", "rain_sensor",
-                   "motion")
+                   "motion", "scscl")
 
 # Structure tables that name a sensor a world can simulate, and the component
 # each one maps to. Reading them is what keeps a simulation faithful to the
@@ -596,7 +596,10 @@ def _parse_devices(raw, where):
     for position, entry in enumerate(entries):
         item = _require_table(entry, f"{where}[{position}]")
         _reject_unknown(item, _DEVICE_KEYS, f"{where}[{position}]")
-        for key in ("id", "type", "bus", "path", "address"):
+        required = ("id", "type", "bus", "path")
+        if item.get("type") != "scscl":
+            required = required + ("address",)
+        for key in required:
             if key not in item:
                 raise WorldSpecError(f"{where}[{position}] requires {key!r}")
         device_id = _name(item["id"], f"{where}[{position}].id")
@@ -604,17 +607,22 @@ def _parse_devices(raw, where):
             raise WorldSpecError(f"{where}[{position}].id duplicates {device_id!r}")
         seen_ids.add(device_id)
         device_type = _enum(item["type"], COMPONENT_TYPES, f"{where}[{position}].type")
-        bus = _enum(item["bus"], ("i2c", "spi"), f"{where}[{position}].bus")
+        bus = _enum(item["bus"], ("i2c", "spi", "uart"), f"{where}[{position}].bus")
+        if device_type == "scscl" and bus != "uart":
+            raise WorldSpecError(f"{where}[{position}]: scscl devices must use bus 'uart'")
+        if device_type != "scscl" and bus == "uart":
+            raise WorldSpecError(f"{where}[{position}]: bus 'uart' is only supported for scscl devices")
         path = item["path"]
         if not is_sim_path(path):
             raise WorldSpecError(f"{where}[{position}].path must be a sim:// bus")
-        address = item["address"]
+        address = item.get("address", 0)
         if isinstance(address, str):
             try:
                 address = int(address, 16)
             except ValueError:
                 raise WorldSpecError(f"{where}[{position}].address must be a hex string") from None
-        address = _integer(address, f"{where}[{position}].address", minimum=0, maximum=0x7F)
+        address = _integer(address, f"{where}[{position}].address", minimum=0,
+                            maximum=0xFF if device_type == "scscl" else 0x7F)
         slot = (bus, path, address)
         if slot in seen_slots:
             raise WorldSpecError(f"{where}[{position}] duplicates bus slot {slot}")
@@ -673,7 +681,8 @@ def _parse_devices(raw, where):
 
 def _parse_bindings(raw, devices, joints, where):
     entries = _require_list(raw, where)
-    known_devices = {device.id for device in devices}
+    kinds = {device.id: device.type for device in devices}
+    known_devices = set(kinds)
     known_joints = {joint.id for joint in joints}
     bindings = []
     seen = set()
@@ -689,7 +698,10 @@ def _parse_bindings(raw, devices, joints, where):
         joint = _name(item["joint"], f"{where}[{position}].joint")
         if joint not in known_joints:
             raise WorldSpecError(f"{where}[{position}].joint references unknown joint {joint!r}")
-        channel = _integer(item["channel"], f"{where}[{position}].channel", minimum=0, maximum=15)
+        if kinds[device] == "scscl":
+            channel = _integer(item["channel"], f"{where}[{position}].channel", minimum=1, maximum=253)
+        else:
+            channel = _integer(item["channel"], f"{where}[{position}].channel", minimum=0, maximum=15)
         slot = (device, channel)
         if slot in seen:
             raise WorldSpecError(f"{where}[{position}] duplicates channel {channel} on {device!r}")
@@ -1379,6 +1391,11 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         robot = active.source_spec
         scale = active.scale
         x, y, z = active.position
+        if robot.shape.legs and y == 0 and robot.shape.physics.ground_height == 0:
+            # A legged model authored from its feet (local Y=0) placed at
+            # ground level starts at its standing height: its physics pose is
+            # the body's height above the floor, not the feet's placement.
+            y = robot.shape.physics.stand_height * scale
         # The 3D view displays physics yaw with the opposite sign.
         state = {**robot.state, "x": x, "y": y, "z": z, "yaw": -math.radians(active.yaw_deg)}
         # Environment overrides belong to this scene, never mutate a cached model.
@@ -1482,16 +1499,19 @@ class StructureTopology:
 
     servos: tuple = ()         # (name, max, min, offset, controller, channel)
     controllers: tuple = ()    # (name, bus_name, address)
-    buses: tuple = ()          # (name, path)
+    buses: tuple = ()          # (name, path) for I2C and UART buses
     cameras: tuple = ()        # (name, path, width, height)
     # (name, kind, bus_name, address) for sensors the world can simulate --
     # a BME280 or a BH1750. The structure says which exist and where they sit;
     # the world only supplies what they read.
     sensors: tuple = ()
+    # (name, bus_name, servo_id, max, min, offset) for SCSCL bus servos on UART.
+    scscl_servos: tuple = ()
 
     @property
     def servo_names(self):
-        return tuple(entry[0] for entry in self.servos)
+        return (tuple(entry[0] for entry in self.servos)
+                + tuple(entry[0] for entry in self.scscl_servos))
 
     def bus_path(self, name):
         for bus_name, path in self.buses:
@@ -1517,12 +1537,16 @@ def parse_structure_topology(text, *, base_dir=None):
         header = table.header
         return [dict(zip(header, row)) for row in table.data]
 
-    buses = tuple((row.get("name", ""), row.get("path", "")) for row in rows("I2C"))
+    buses = (tuple((row.get("name", ""), row.get("path", "")) for row in rows("I2C"))
+             + tuple((row.get("name", ""), row.get("path", "")) for row in rows("UART")))
     controllers = tuple((row.get("name", ""), row.get("I2C", "").lstrip("$"),
                           row.get("address", "")) for row in rows("PCA9685"))
     servos = tuple((row.get("name", ""), row.get("max", ""), row.get("min", ""),
                     row.get("offset", ""), row.get("controller", ""),
                     row.get("channel", "")) for row in rows("Servo"))
+    scscl_servos = tuple((row.get("name", ""), row.get("UART", "").lstrip("$"),
+                          row.get("id", ""), row.get("max", ""), row.get("min", ""),
+                          row.get("offset", "")) for row in rows("SCSCL"))
     cameras = tuple((row.get("name", ""), row.get("path", ""), row.get("width", ""),
                      row.get("height", "")) for row in rows("Camera"))
     sensors = []
@@ -1531,7 +1555,8 @@ def parse_structure_topology(text, *, base_dir=None):
             sensors.append((row.get("name", ""), kind,
                             row.get("I2C", "").lstrip("$"), row.get("address", "")))
     return StructureTopology(servos=servos, controllers=controllers, buses=buses,
-                              cameras=cameras, sensors=tuple(sensors))
+                              cameras=cameras, sensors=tuple(sensors),
+                              scscl_servos=scscl_servos)
 
 
 def _structure_address(raw, where):
@@ -1571,6 +1596,7 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
     topology = parse_structure_topology(structure_text, base_dir=structure_base)
     mapping = dict(bus_map or {})
     controllers, servos, sensors = topology.controllers, topology.servos, topology.sensors
+    scscl_servos = topology.scscl_servos
     if simulated_only:
         def simulated(bus):
             return is_sim_path(mapping.get(bus, topology.bus_path(bus)))
@@ -1579,21 +1605,23 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
         names = {row[0] for row in controllers}
         servos = tuple(row for row in servos if row[4] in names)
         sensors = tuple(row for row in sensors if simulated(row[2]))
+        scscl_servos = tuple(row for row in scscl_servos if simulated(row[1]))
     spec_joints = {joint.id: joint for joint in (spec.shape.joints if spec.shape else ())}
     spec_bindings = {(b.device, b.channel): b.joint for b in spec.bindings}
     spec_devices = {device.id: device for device in spec.devices}
 
-    extra = set(spec_joints) - {row[0] for row in servos}
+    actuator_names = [row[0] for row in servos] + [row[0] for row in scscl_servos]
+    extra = set(spec_joints) - set(actuator_names)
     if extra:
         raise WorldSpecError(
             f"world spec declares joints the structure does not have: {', '.join(sorted(extra))}")
     reserved = {joint.index for joint in spec_joints.values()}
-    if len({row[0] for row in servos}) != len(servos):
+    if len(set(actuator_names)) != len(actuator_names):
         raise WorldSpecError("structure contains duplicate servo IDs")
-    undeclared_indexes = (index for index in range(len(servos)) if index not in reserved)
+    undeclared_indexes = (index for index in range(len(actuator_names)) if index not in reserved)
     joints = []
-    for entry in servos:
-        name, maximum, _minimum, offset_text, controller, channel = entry
+
+    def add_joint(name, maximum, offset_text):
         declared = spec_joints.get(name)
         neutral = declared.neutral if declared is not None else 0.0
         role = declared.role if declared is not None else "aux"
@@ -1612,6 +1640,12 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
         joints.append(JointSpec(id=name, index=joint_index, neutral=neutral, role=role,
                                 mirror=mirror, leg=leg, limits=limits, offset=offset,
                                 max_rate=declared.max_rate if declared is not None else None))
+
+    for entry in servos:
+        name, maximum, _minimum, offset_text, _controller, _channel = entry
+        add_joint(name, maximum, offset_text)
+    for name, _bus_name, _servo_id, maximum, _minimum, offset_text in scscl_servos:
+        add_joint(name, maximum, offset_text)
 
     # Keep the joint list in index order so it reads like the joint array.
     joints.sort(key=lambda joint: joint.index)
@@ -1649,6 +1683,47 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
         devices.append(DeviceSpec(id=name, type="pca9685", bus="i2c", path=path,
                                    address=number, params=params))
 
+    # SCSCL bus servos all hang off one UART bus. The structure names the UART
+    # row, the station id of each servo and its step limits; the simulation
+    # exposes one SCSCL bus endpoint per UART path.
+    scscl_groups = {}
+    for entry in scscl_servos:
+        scscl_groups.setdefault(entry[1], []).append(entry)
+    scscl_devices = {}
+    for bus_name, entries in scscl_groups.items():
+        raw = topology.bus_path(bus_name)
+        if raw is None:
+            raise WorldSpecError(f"structure SCSCL references unknown UART bus {bus_name!r}")
+        path = mapping.get(bus_name, raw)
+        if not is_sim_path(path):
+            raise WorldSpecError(
+                f"structure UART bus {bus_name!r} is {path!r}, which a simulation cannot open; "
+                f"map it explicitly, for example {{'{bus_name}': 'sim://hero'}}")
+        declared = next((d for d in spec.devices if d.type == "scscl"
+                         and d.path in {path, raw}), None)
+        if declared is not None:
+            device = declared
+        else:
+            device_id = f"{bus_name}-scscl"
+            if device_id in spec_devices or any(d.id == device_id for d in devices):
+                raise WorldSpecError(f"SCSCL device id {device_id!r} collides with another device")
+            device = DeviceSpec(id=device_id, type="scscl", bus="uart", path=path,
+                                address=0, params={})
+        devices.append(device)
+        scscl_devices[bus_name] = device.id
+    for name, bus_name, servo_id, _maximum, _minimum, _offset in scscl_servos:
+        device_id = scscl_devices[bus_name]
+        number = _structure_channel(servo_id, f"structure SCSCL {name} id")
+        if not 1 <= number <= 253:
+            raise WorldSpecError(f"structure SCSCL {name} id must be in 1..253")
+        if spec_bindings and (device_id, number) in spec_bindings:
+            if spec_bindings[(device_id, number)] != name:
+                raise WorldSpecError(
+                    f"world spec binds channel {number} of {device_id!r} to "
+                    f"{spec_bindings[(device_id, number)]!r}, but the structure drives "
+                    f"{name!r} there")
+        bindings.append(BindingSpec(device=device_id, channel=number, joint=name))
+
     # Sensors the structure declares. It says which exist and at what address;
     # the world says how to reach them in simulation. When the spec carries a
     # sensor of the same kind, its bus and its readings are the defaults, so a
@@ -1677,6 +1752,12 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
     for device in spec.devices:
         if device.id not in structure_names and device.type not in {
                 kind for _name, kind, _bus, _addr in sensors}:
+            if device.type == "scscl" and scscl_groups:
+                # A declared SCSCL device whose path the structure did not name
+                # would open a second, unattached bus.
+                raise WorldSpecError(
+                    f"world spec SCSCL device {device.id!r} on {device.path!r} "
+                    "is not used by the structure")
             devices.append(device)
 
     if spec_bindings:
@@ -1721,7 +1802,10 @@ def validate_topology(spec):
         device = devices.get(binding.device)
         if device is None or binding.joint not in joint_ids:
             raise WorldSpecError(f"binding references unknown device or joint: {binding}")
-        if not 0 <= binding.channel <= 15:
+        if device.type == "scscl":
+            if not 1 <= binding.channel <= 253:
+                raise WorldSpecError(f"channel out of range: {binding}")
+        elif not 0 <= binding.channel <= 15:
             raise WorldSpecError(f"channel out of range: {binding}")
         key = (binding.device, binding.channel)
         if key in used:

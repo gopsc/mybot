@@ -675,7 +675,6 @@ scale = 0.5
 
 def test_primary_scaled_rigid_body_collider_uses_scaled_dimensions():
     pytest.importorskip("mujoco")
-    demo = Path(__file__).resolve().parents[1] / "demos"
     scene = '''spec_version = 1
 name = "scaled-hero"
 primary = "hero"
@@ -687,7 +686,16 @@ model = "sim_hero/hero.toml"
 position = [0.0, 0.0, 0.0]
 scale = 0.5
 '''
-    spec = parse_world_spec(scene, model_resolver=lambda path: (demo / path).read_bytes())
+    model = '''spec_version = 1
+name = "rigid-figure"
+joints = []
+[physics.rigid_body]
+motion = "static"
+shape = "cylinder"
+size = [0.22, 1.80]
+center = [0.0, 0.90, 0.0]
+'''
+    spec = parse_world_spec(scene, model_resolver=lambda path: model.encode("utf-8"))
     world = build_rig_from_spec(spec).world
     engine = world._engine
     geom = engine.model.body_geomadr[1]

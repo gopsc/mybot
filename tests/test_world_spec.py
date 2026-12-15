@@ -268,7 +268,6 @@ scale = 0.5
 
 
 def test_primary_scale_scales_articulated_parts_and_rigid_body_only():
-    demo = Path(__file__).resolve().parents[1] / "demos"
     scene = '''spec_version = 1
 name = "scaled-hero"
 primary = "hero"
@@ -278,17 +277,49 @@ model = "sim_hero/hero.toml"
 position = [0.0, 0.0, 0.0]
 scale = 0.5
 '''
-    spec = parse_world_spec(
-        scene, model_resolver=lambda path: (demo / path).read_bytes())
+    model = '''spec_version = 1
+name = "rigid-figure"
+joints = []
+[physics.rigid_body]
+motion = "static"
+shape = "cylinder"
+size = [0.22, 1.80]
+center = [0.0, 0.90, 0.0]
+[view.articulated_parts]
+left_boot = { primitive = "sphere", position = [0.105, 0.049, 0.052], scale = [1.1, 0.98, 2.4], color = "#514b45" }
+'''
+    spec = parse_world_spec(scene, model_resolver=lambda path: model.encode("utf-8"))
     rigid = spec.shape.physics.rigid_body
     assert rigid["size"] == pytest.approx((0.11, 0.90))
     assert rigid["center"] == pytest.approx((0.0, 0.45, 0.0))
     assert rigid["mass"] == pytest.approx(1.0)
-    source = (demo / "sim_hero" / "hero.toml").read_text(encoding="utf-8")
-    assert "scale = [1.1, 0.98, 2.4]" in source
     boot = spec.view.articulated_parts["left_boot"]
     assert boot["position"] == pytest.approx((0.0525, 0.0245, 0.026))
     assert boot["scale"] == pytest.approx((0.55, 0.49, 1.2))
+
+
+def test_hero_primary_scale_scales_legs_physics_and_articulated_parts():
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    scene = '''spec_version = 1
+name = "scaled-hero"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.44, 0.0]
+scale = 0.5
+'''
+    spec = parse_world_spec(scene, model_resolver=lambda path: (demo / path).read_bytes())
+    assert spec.shape.physics.rigid_body is None
+    assert spec.shape.physics.stand_height == pytest.approx(0.44)
+    assert spec.shape.physics.limb == pytest.approx(0.41)
+    assert [leg.id for leg in spec.shape.legs] == ["left", "right"]
+    assert all(abs(leg.hip_x) == pytest.approx(0.0525) for leg in spec.shape.legs)
+    assert all(leg.hip_z == pytest.approx(-0.41) for leg in spec.shape.legs)
+    knee = spec.view.articulated_parts["left_knee_pivot"]
+    assert knee["position"] == pytest.approx((0.0, -0.275, 0.0))
+    assert [part for part in spec.view.articulated_parts.values()
+            if part.get("joint") == "left_hip"]
 
 
 def test_scene_primary_scale_range_is_validated():

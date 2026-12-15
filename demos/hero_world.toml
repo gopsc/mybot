@@ -18,10 +18,12 @@ camera_distance = 4.4
 camera_height = 1.05
 camera_pitch = -8.0
 
+# The hero is a two-legged walker; its structure SQL owns the SCSCL bus.
+
 [[instances]]
 id = "hero"
 model = "sim_hero/hero.toml"
-position = [0.0, 0.0, 0.0]
+position = [0.0, 0.88, 0.0]  # stand_height: starts standing instead of springing up
 yaw_deg = 0
 
 # The sidekick spider runs its own structure, servos and motion devices.

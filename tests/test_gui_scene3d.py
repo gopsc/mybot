@@ -573,6 +573,48 @@ def test_primary_scale_reaches_scene_view_and_stand_height(monkeypatch):
         widget.close()
 
 
+def test_primary_articulated_parts_are_drawn_from_their_ground_reference(monkeypatch):
+    """Hero parts are authored with feet at local Y=0; pose.y carries the
+    standing height, so the visual root must subtract it exactly once."""
+    widget, recorder = _patched_scene(monkeypatch)
+    parts = [
+        {"id": "left_hip_pivot", "parent": None, "joint": "left_hip", "axis": "x",
+         "position": [0.105, 0.90, 0.0], "rotation": [0.0, 0.0, 0.0],
+         "scale": [1.0, 1.0, 1.0], "color": "#000000", "primitive": None,
+         "jointIndex": 0, "zero": 90.0, "sway": None},
+        {"id": "left_boot", "parent": "left_hip_pivot", "joint": None, "axis": "x",
+         "position": [0.0, -0.851, 0.052], "rotation": [0.0, 0.0, 0.0],
+         "scale": [1.1, 0.98, 2.4], "color": "#514b45", "primitive": "sphere",
+         "jointIndex": None, "zero": 0.0, "sway": None},
+    ]
+    frame = {
+        "scene_revision": 1,
+        "t": 0.0,
+        "pose": {"x": 0.0, "y": 0.88, "z": 0.0, "yaw": 0.0, "roll": 0.0, "pitch": 0.0},
+        "joints": [90.0] * 6,
+        "gimbal": {"yaw": 90.0, "pitch": 90.0},
+        "objects": [],
+        "scene": {
+            "legs": [{"id": "left", "x": 105.0, "z": 0.0, "yaw": -90.0, "y": 880.0}],
+            "parts": {}, "order": [], "props": [],
+            "articulatedParts": parts,
+        },
+    }
+    try:
+        assert widget.set_scene(frame) is True
+        assert recorder.values["articulatedPrimary"] is True
+        transforms = recorder.values["articulatedTransforms"]
+        # root 0.88 - 0.88 plus the boot's local 0.049 m = 49 mm above floor.
+        assert transforms["left_boot"]["position"][1] == pytest.approx(49.0, abs=0.01)
+        frame["pose"]["y"] = 0.90
+        frame["scene_revision"] = 1
+        assert widget.set_scene(frame) is True
+        assert recorder.values["articulatedTransforms"]["left_boot"]["position"][1] == pytest.approx(
+            69.0, abs=0.01)
+    finally:
+        widget.close()
+
+
 def test_camera_pivot_snaps_on_first_pose(monkeypatch):
     """The first sample anchors the camera; it must not ease from the origin."""
     widget, recorder = _patched_scene(monkeypatch)

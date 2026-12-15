@@ -4,20 +4,91 @@ spec_version = 1
 name = "wayfarer-hero"
 seed = 0
 description = "A weathered wayfarer in layered charcoal robes, carrying a long spear"
-joints = []
 
+# Two walking legs. Each leg has a hip (fore/aft swing), a knee (lift/reach)
+# and a foot servo; the simulation reads hip/knee, the foot is a real bus
+# servo channel available for calibration or ankle motion.
+[[joints]]
+id = "left_hip"
+index = 0
+neutral = 90.0
+role = "hip"
+leg = "left"
+
+[[joints]]
+id = "left_knee"
+index = 1
+neutral = 90.0
+role = "thigh"
+leg = "left"
+
+[[joints]]
+id = "left_foot"
+index = 2
+neutral = 90.0
+role = "claw"
+leg = "left"
+
+[[joints]]
+id = "right_hip"
+index = 3
+neutral = 90.0
+role = "hip"
+leg = "right"
+
+[[joints]]
+id = "right_knee"
+index = 4
+neutral = 90.0
+role = "thigh"
+leg = "right"
+
+[[joints]]
+id = "right_foot"
+index = 5
+neutral = 90.0
+role = "claw"
+leg = "right"
+
+# yaw = -90 points the thigh's forward reach along +Z (the hero's face).
+# Both legs are mirrored around the pelvis; positive hip angle moves the foot
+# towards -Z (back), matching the visual pivot's +X rotation.
+[[legs]]
+id = "left"
+yaw = -90.0
+hip_x = 0.105
+hip_z = -0.82
+joints = ["left_hip", "left_knee", "left_foot"]
+
+[[legs]]
+id = "right"
+yaw = -90.0
+hip_x = -0.105
+hip_z = -0.82
+joints = ["right_hip", "right_knee", "right_foot"]
+
+[state]
+y = 0.0
+
+# Kinematic biped: splay=90 puts the neutral limb horizontal in the leg frame
+# and hip_z offsets it back under the hip, so a small knee lift mostly shortens
+# support height without sliding the foot sideways. That makes alternate stance
+# sweeps push the body straight forward at any instance scale.
 [physics]
-model = "static_support"
+model = "quadruped_kinematic"
+gravity = 9.81
+friction = 2.5
+substep_hz = 120.0
+max_rate = 120.0
+stance_tolerance = 0.0005
+hip_arm = 0.001
+limb = 0.82
+body_drop = 0.88
+splay = 90.0
+stand_height = 0.88
 ground_height = 0.0
-
-# Static body proxy: keeps the hero valid as a primary model under the MuJoCo
-# scene backend as well as the default kinematic one. Sizes are metres.
-[physics.rigid_body]
-motion = "static"
-shape = "cylinder"
-size = [0.22, 1.80] # radius, full height
-center = [0.0, 0.90, 0.0]
-friction = 0.8
+hip_radius = 0.032
+thigh_radius = 0.028
 
 [view]
 light_intensity = 1.0
@@ -26,15 +97,20 @@ camera_height = 1.03
 camera_pitch = -4.0
 
 [view.articulated_parts]
-# Boot soles sit at local Y=0. The shins overlap both boots and trousers.
-left_boot = { primitive = "sphere", position = [0.105, 0.049, 0.052], scale = [1.1, 0.98, 2.4], color = "#514b45" }
-right_boot = { primitive = "sphere", position = [-0.105, 0.049, 0.012], scale = [1.1, 0.98, 2.4], color = "#514b45" }
-left_ankle = { primitive = "cylinder", position = [0.105, 0.177, 0], scale = [0.84, 2.58, 0.88], color = "#393735" }
-right_ankle = { primitive = "cylinder", position = [-0.105, 0.177, -0.03], scale = [0.84, 2.58, 0.88], color = "#393735" }
+# Boot soles sit at local Y=0. The shin chains hang from hip pivots at
+# Y=0.90 and knee pivots at Y=0.35; neutral joints reproduce the rest pose.
+left_hip_pivot = { joint = "left_hip", axis = "x", position = [0.105, 0.90, 0] }
+left_trouser = { parent = "left_hip_pivot", primitive = "sphere", position = [0, -0.35, 0], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
+left_knee_pivot = { parent = "left_hip_pivot", joint = "left_knee", axis = "-x", position = [0, -0.55, 0] }
+left_ankle = { parent = "left_knee_pivot", primitive = "cylinder", position = [0, -0.173, 0], scale = [0.84, 2.58, 0.88], color = "#393735" }
 left_wrap = { parent = "left_ankle", primitive = "cylinder", position = [0, -0.034, 0], rotation = [0, 0, 8], scale = [0.89, 0.36, 0.93], color = "#6f6254" }
+left_boot = { parent = "left_knee_pivot", primitive = "sphere", position = [0, -0.301, 0.052], scale = [1.1, 0.98, 2.4], color = "#514b45" }
+right_hip_pivot = { joint = "right_hip", axis = "x", position = [-0.105, 0.90, 0] }
+right_trouser = { parent = "right_hip_pivot", primitive = "sphere", position = [0, -0.35, -0.016], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
+right_knee_pivot = { parent = "right_hip_pivot", joint = "right_knee", axis = "-x", position = [0, -0.55, 0] }
+right_ankle = { parent = "right_knee_pivot", primitive = "cylinder", position = [0, -0.173, -0.03], scale = [0.84, 2.58, 0.88], color = "#393735" }
 right_wrap = { parent = "right_ankle", primitive = "cylinder", position = [0, -0.034, 0], rotation = [0, 0, -8], scale = [0.89, 0.36, 0.93], color = "#6f6254" }
-left_trouser = { primitive = "sphere", position = [0.105, 0.55, 0], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
-right_trouser = { primitive = "sphere", position = [-0.105, 0.55, -0.016], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
+right_boot = { parent = "right_knee_pivot", primitive = "sphere", position = [0, -0.301, 0.012], scale = [1.1, 0.98, 2.4], color = "#514b45" }
 robe_back = { primitive = "cube", position = [0, 0.525, -0.075], scale = [3.32, 6.65, 0.3], color = "#343432" }
 robe_left_panel = { primitive = "cube", position = [0.105, 0.49, 0.064], scale = [1.47, 5.8, 0.3], color = "#45423d" }
 robe_right_panel = { primitive = "cube", position = [-0.105, 0.46, 0.071], scale = [1.42, 5.55, 0.31], color = "#393a39" }
@@ -96,3 +172,4 @@ spear_grip = { primitive = "cylinder", position = [0.405, 1.05, 0.004], scale = 
 spear_neck = { primitive = "cylinder", position = [0.405, 1.94, -0.015], scale = [0.15, 0.55, 0.15], color = "#69635b" }
 spear_head = { primitive = "sphere", position = [0.405, 2.13, -0.015], scale = [0.28, 2.12, 0.14], color = "#77766f" }
 spear_edge = { primitive = "cube", position = [0.405, 2.16, 0.056], scale = [0.045, 1.82, 0.025], color = "#b0aca0" }
+
