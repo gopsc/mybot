@@ -195,6 +195,7 @@ class ScriptEditorPanel(QWidget):
         self._dirty = False
         self._loading = False
         self._running = False
+        self._commands_locked = False
         self._call: CliCall | None = None
         self._cancel_simulator = None
         self.simulator_run = simulator_run
@@ -610,8 +611,12 @@ class ScriptEditorPanel(QWidget):
     def run(self):
         self._start("run")
 
+    def set_commands_locked(self, locked):
+        self._commands_locked = locked
+        self._set_buttons()
+
     def _start(self, command):
-        if self._running:
+        if self._running or self._commands_locked:
             return
         if self._dirty and not self.save():
             return
@@ -668,8 +673,9 @@ class ScriptEditorPanel(QWidget):
         self.stop()
 
     def _set_buttons(self):
-        for button in (self.save_button, self.check_button, self.run_button):
-            button.setEnabled(not self._running)
+        self.save_button.setEnabled(not self._running)
+        for button in (self.check_button, self.run_button):
+            button.setEnabled(not self._running and not self._commands_locked)
         self.stop_button.setEnabled(self._running)
         self.parallel.setEnabled(not self._running)
 

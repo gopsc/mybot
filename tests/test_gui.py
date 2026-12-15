@@ -1293,6 +1293,62 @@ def test_dnfs_structure_selector_lists_config_robots(ui, tmp_path):
     assert app._robot_path() == "camera"
 
 
+def test_dnfs_sync_stays_black_until_activation_succeeds(ui, monkeypatch, qapp):
+    _, app = ui
+    app.cfg.source = "dnfs"
+    app.cfg.dnfs_robot = "camera"
+    app.context_entries["source"].setText("dnfs")
+    app._gui_load = True
+    client = attach_client(app)
+    callbacks = []
+    monkeypatch.setattr(app, "_background", lambda work, done=None, **kwargs: callbacks.append(done) if done else work())
+
+    app._refresh_hardware(sync=True)
+    assert app.dnfs_loading_page.isVisible()
+    assert app.dnfs_loading_page.grab().toImage().pixelColor(4, 4).name() == "#000000"
+    assert not app.center_tabs.isEnabled()
+    assert not app.send_button.isEnabled()
+    assert not app.editor.run_button.isEnabled() and not app.editor.check_button.isEnabled()
+    assert app.abort_button.isEnabled()
+    app._load_structure()
+    app._submit_task("test")
+    assert not client.requests  # ready backend cannot race the startup sync
+
+    callbacks.pop(0)(SimpleNamespace(json={"ok": True}), None)
+    assert client.requests[-1][0] == "gui.load"
+    assert app._dnfs_blocked() and "激活" in app.dnfs_loading_message.text()
+    callbacks.pop(0)({"state": "Active"}, None)
+    assert not app._dnfs_blocked()
+    assert app.center_tabs.isEnabled() and app.send_button.isEnabled()
+    assert app.editor.run_button.isEnabled()
+
+
+def test_dnfs_failure_keeps_controls_locked_and_allows_retry(ui, monkeypatch):
+    _, app = ui
+    app.cfg.source = "dnfs"
+    app.cfg.dnfs_robot = "camera"
+    app.context_entries["source"].setText("dnfs")
+    app._gui_load = True
+    client = attach_client(app)
+    callbacks = []
+    monkeypatch.setattr(app, "_background", lambda work, done=None, **kwargs: callbacks.append(done) if done else work())
+
+    app._sync_dnfs()
+    callbacks.pop(0)(None, OSError("offline"))
+    assert app._dnfs_blocked() and "offline" in app.dnfs_loading_message.text()
+    app._load_structure()
+    assert not client.requests
+
+    app._sync_dnfs(force=True)
+    callbacks.pop(0)(SimpleNamespace(json={"ok": True}), None)
+    callbacks.pop(0)(None, RpcError("invalid world"))
+    assert app._dnfs_blocked() and "invalid world" in app.dnfs_loading_message.text()
+    assert not app.editor.run_button.isEnabled()
+    app._load_structure()
+    callbacks.pop(0)({"state": "Active"}, None)
+    assert not app._dnfs_blocked()
+
+
 def test_retry_resends_the_last_task(ui):
     gui, app = ui
     client = attach_client(app)
@@ -1881,7 +1937,7 @@ def test_sidebars_start_collapsed_and_expand_independently(ui, qapp):
     from PySide6.QtWidgets import QToolButton
 
     _gui, app = ui
-    splitter = app.center_tabs.parentWidget()
+    splitter = app.sim_pages.parentWidget()
     left, right = splitter.widget(0), splitter.widget(2)
     settings, chat = (column.findChild(QToolButton) for column in (left, right))
     assert (settings.text(), chat.text()) == ("展开设置", "展开对话")

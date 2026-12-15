@@ -87,6 +87,8 @@ def pytest_collection_modifyitems(config, items):
         "test_editor_run_targets_live_scene_and_stop_cancels_request",
         "test_bindings_menu_tracks_configure",
         "test_sidebars_start_collapsed_and_expand_independently",
+        "test_dnfs_sync_stays_black_until_activation_succeeds",
+        "test_dnfs_failure_keeps_controls_locked_and_allows_retry",
         "test_binding_selection_routes_only_current_instance",
         "test_keep_binding_refires_only_after_its_run_completes",
     }
