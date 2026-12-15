@@ -153,12 +153,17 @@ def test_two_hand_spear_and_waist_pivot_are_one_articulated_pose():
         return {part["id"]: (position, rotation)
                 for part, position, rotation in _part_transforms(nodes, values)}
 
+    desired_bottom = 0.305
     for pose_values in (joints, [*(joints[:waist_roll_index]),
                                 joints[waist_roll_index] + 9.0,
                                 joints[waist_pitch_index] + 4.0]):
         table = transforms(pose_values)
         shaft_pos, shaft_rot = table["spear_shaft"]
         shaft_up = shaft_rot[:, 1]
+        shaft_half = spec.view.articulated_parts["spear_shaft"]["scale"][1] * 0.05
+        if pose_values is joints:
+            assert shaft_pos[1] - shaft_half == pytest.approx(desired_bottom, abs=1e-6)
+            assert shaft_pos[1] - shaft_half > 0.2
         for hand in ("left_hand", "right_hand"):
             hand_pos, _ = table[hand]
             offset = shaft_rot.T @ (hand_pos - shaft_pos)
