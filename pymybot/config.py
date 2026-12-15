@@ -5,6 +5,10 @@ that the GUI, CLI, ``serve`` and ``mcp`` would otherwise keep separately: model
 and endpoint, the *name* of the API-key variable, workspace paths, per-robot
 presets and per-machine device bindings.
 
+Without ``MYBOT_HOME``, a ``.mybot`` directory beside the executable/script is
+preferred over ``~/.mybot``, so a portable bundle keeps its configuration and
+runtime state next to the program.
+
 Resolution order is always: CLI flag > environment variable > this file >
 built-in default. ``MYBOT_HOME`` and ``MYBOT_CONFIG`` themselves cannot live in
 the file because they locate it; every other ``MYBOT_*`` variable keeps working
@@ -26,6 +30,7 @@ import re
 import sys
 import tomllib
 
+from .paths import mybot_home
 from .robot import MAX_BINDING_BYTES
 from .security import SecurityError, checked_text
 
@@ -83,9 +88,12 @@ class ConfigError(ValueError):
 
 
 def home() -> Path:
-    """Runtime root shared with prompts, roles, sessions and the dnfs cache."""
-    base = os.environ.get("MYBOT_HOME", "").strip()
-    return Path(base).expanduser() if base else Path.home() / ".mybot"
+    """Runtime root shared with prompts, roles, sessions and the dnfs cache.
+
+    ``$MYBOT_HOME`` wins; otherwise a ``.mybot`` directory beside the executable
+    or script makes the installation portable; otherwise ``~/.mybot``.
+    """
+    return mybot_home()
 
 
 def default_path() -> Path:
@@ -499,7 +507,9 @@ _TEMPLATE = """\
 # pymybot operator configuration.
 #
 # Precedence: CLI flag > environment variable > this file > built-in default.
-# MYBOT_HOME and MYBOT_CONFIG cannot live here: they locate this file.
+# Runtime root: $MYBOT_HOME; else a .mybot directory beside the executable or
+# script (portable install); else ~/.mybot. MYBOT_HOME and MYBOT_CONFIG cannot
+# live here: they locate this file.
 # Device paths may be overridden per machine with MYBOT_DEVICE_<NAME>
 # (a '-' in the name becomes '_').
 #
@@ -524,7 +534,7 @@ _TEMPLATE = """\
 [defaults]
 # robot = "spider"
 # source = "filesystem"       # or "dnfs"
-# dnfs_config = ""            # default: ~/.mybot/dnfs.toml
+# dnfs_config = ""            # default: dnfs.toml in the runtime root
 # timeout = 180
 
 # Per-robot preset selected by `defaults.robot`. Under [robots.<name>],

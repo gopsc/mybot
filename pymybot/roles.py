@@ -1,4 +1,4 @@
-"""Self-contained Agent roles under ``~/.mybot/roles``.
+"""Self-contained Agent roles under ``<runtime root>/roles`` (default ``~/.mybot``).
 
 A role owns its prompt library, skills, optional MCP configuration and complete
 conversation history. Creation copies the trusted bundled prompt baseline;
@@ -17,6 +17,7 @@ import stat
 
 from .agent_skills import SkillsLibrary
 from .mcp_client import MAX_CONFIG_BYTES, parse_servers
+from .paths import mybot_home
 from .prompts import PromptLibrary
 from .security import SecurityError, checked_text, read_file
 
@@ -31,9 +32,7 @@ _NAME = re.compile(r"[\w][\w.-]{0,63}\Z", re.UNICODE)
 def roles_root(root=None):
     if root is not None:
         return Path(root).expanduser().absolute()
-    base = os.environ.get("MYBOT_HOME", "").strip()
-    home = Path(base).expanduser() if base else Path.home() / ".mybot"
-    return home / "roles"
+    return mybot_home() / "roles"
 
 
 def validate_role_name(name):

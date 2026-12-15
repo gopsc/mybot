@@ -7,10 +7,14 @@ the top-level source dirs.
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
-__all__ = ["asset_dir", "asset_path", "bundle_roots", "frozen", "package_dir", "source_root"]
+__all__ = [
+    "asset_dir", "asset_path", "bundle_roots", "frozen", "mybot_home", "package_dir",
+    "portable_home", "source_root",
+]
 
 
 def frozen() -> bool:
@@ -81,6 +85,49 @@ def _has_assets(directory: Path) -> bool:
     return any(path.is_file() and "__pycache__" not in path.relative_to(directory).parts
                and path.suffix not in {".pyc", ".pyo"}
                for path in directory.rglob("*"))
+
+
+def _script_dir() -> Path | None:
+    """Directory of the invoked script, unless it is the package's own __main__."""
+    if not sys.argv or not sys.argv[0] or sys.argv[0] in {"-c", "-m", "-"}:
+        return None
+    script = Path(sys.argv[0])
+    if script.name == "__main__.py":
+        return None
+    parent = script.resolve().parent
+    return None if parent == package_dir().resolve() else parent
+
+
+def portable_home() -> Path | None:
+    """A ``.mybot`` directory beside the executable/script, when one exists.
+
+    Frozen builds look beside the executable; a source run looks at the checkout
+    root and the directory of the invoked script (wrapper launchers), skipping
+    the package directory that ``python -m pymybot`` reports as ``argv[0]``.
+    """
+    roots = [Path(sys.executable).resolve().parent if frozen() else source_root()]
+    if not frozen():
+        script = _script_dir()
+        if script is not None and script not in roots:
+            roots.append(script)
+    for root in roots:
+        candidate = root / ".mybot"
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def mybot_home() -> Path:
+    """Operator runtime root: ``$MYBOT_HOME``, else portable ``.mybot``, else ``~/.mybot``.
+
+    The portable directory holds config, prompts, roles, sessions and the dnfs
+    cache next to the executable/script; ``MYBOT_HOME`` still overrides it.
+    """
+    override = os.environ.get("MYBOT_HOME", "").strip()
+    if override:
+        return Path(override).expanduser()
+    portable = portable_home()
+    return portable if portable is not None else Path.home() / ".mybot"
 
 
 def bundle_roots() -> set[Path]:

@@ -53,7 +53,8 @@ Rules for editing a reference:
   package `skills/` without `docs/`, so a rule must never depend on following one.
 
 Runtime prompt layering is implemented separately from these scripting references:
-bundled `prompts/` defaults seed `MYBOT_HOME/prompts`, with CLI list/restore and
+bundled `prompts/` defaults seed `<runtime root>/prompts` (default `~/.mybot`,
+or a portable `.mybot` beside the executable/script), with CLI list/restore and
 GUI management. Safety layers 0/100 are pinned to trusted bundled hashes; core
 is operator-only. Agent changes to SOUL/USER/STATS (97/98/99) require a dedicated
 per-call prompt approval, CAS and backup; ordinary action/file grants do not

@@ -8,6 +8,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Portable runtime root: when `MYBOT_HOME` is unset and a `.mybot` directory
+  exists beside the executable (frozen builds) or the checkout/script, config,
+  prompts, roles, sessions and the dnfs cache resolve there instead of
+  `~/.mybot`; `MYBOT_HOME` and `MYBOT_CONFIG` still override it.
 - `--cached-only` on dnfs-aware CLI commands (including `pymybot mcp`) reuses a
   complete dnfs cache without contacting the server and is mutually exclusive
   with `--refresh`. An incomplete cache still requires a download.

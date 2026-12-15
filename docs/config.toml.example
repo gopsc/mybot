@@ -3,7 +3,9 @@
 # The CLI, GUI, `serve` and `mcp` all read this file, so a new machine needs one
 # setup instead of repeated flags and re-exported variables.
 #
-# Default location: ~/.mybot/config.toml   ($MYBOT_HOME/config.toml)
+# Default location: the runtime root's config.toml. The root is $MYBOT_HOME when
+# set; otherwise a .mybot directory beside the executable (frozen builds) or
+# the checkout/script (portable install); otherwise ~/.mybot.
 #   override path with:  --config FILE   or env MYBOT_CONFIG
 #
 # Precedence, highest first:

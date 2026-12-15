@@ -120,7 +120,8 @@ def parser():
     p.add_argument("--no-agent", action="store_true",
                    help="bypass models; with --robot use --input to run a script (implies --no-gui)")
     p.add_argument("--config", metavar="FILE",
-                   help="operator config.toml (default $MYBOT_HOME/config.toml or MYBOT_CONFIG);"
+                   help="operator config.toml (default: MYBOT_CONFIG, else $MYBOT_HOME/config.toml,"
+                        " else a .mybot beside the executable, else ~/.mybot/config.toml);"
                         " accepted before or after the command, and shared by every entry point")
     commands = p.add_subparsers(dest="command", required=True)
     descriptions = {
@@ -138,9 +139,9 @@ def parser():
         "serve": "Long-lived stdio JSON-RPC 2.0 server for IDE frontends (one JSON object per line)",
         "mcp": "Standard MCP stdio server for MCP clients (read-only unless --allow-execution)",
         "doctor": "Check the interpreter, optional dependencies and bundled assets without touching hardware",
-        "sessions": "List or prune conversation transcripts under ~/.mybot/sessions",
+        "sessions": "List or prune conversation transcripts under the runtime directory",
         "prompts": "List or restore runtime prompt layers without a robot or model",
-        "roles": "Create, inspect and clear self-contained Agent roles under ~/.mybot/roles",
+        "roles": "Create, inspect and clear self-contained Agent roles under the runtime directory",
         "new": "Create a runnable robot SQL/MT/driver skeleton in the current directory",
         "assets": "List and read bundled robots/modules/scripts asset files",
         "dnfs": "List or scaffold dnfs.toml robot mappings and inspect the remote tree",
@@ -158,7 +159,7 @@ def parser():
                                allow_abbrev=False)
             scaffold = actions.add_parser("init", help="write an annotated config.toml template",
                                           allow_abbrev=False)
-            scaffold.add_argument("--path", metavar="FILE", help="target path (default: ~/.mybot/config.toml)")
+            scaffold.add_argument("--path", metavar="FILE", help="target path (default: the runtime config.toml)")
             scaffold.add_argument("--force", action="store_true", help="overwrite an existing file")
             setter = actions.add_parser("set", help="set or remove one dotted key", allow_abbrev=False)
             setter.add_argument("key", help="dotted key, for example agent.model or devices.uart_arm")
@@ -227,10 +228,10 @@ def parser():
             actions = command.add_subparsers(dest="dnfs_action", required=True)
             listing = actions.add_parser("list", help="list robots defined in dnfs.toml", allow_abbrev=False)
             listing.add_argument("--dnfs-config", metavar="FILE",
-                                 help="default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG")
+                                 help="default: the runtime dnfs.toml or MYBOT_DNFS_CONFIG")
             scaffold = actions.add_parser("init", help="write an annotated dnfs.toml template",
                                           allow_abbrev=False)
-            scaffold.add_argument("--path", metavar="FILE", help="target path (default: ~/.mybot/dnfs.toml)")
+            scaffold.add_argument("--path", metavar="FILE", help="target path (default: the runtime dnfs.toml)")
             scaffold.add_argument("--force", action="store_true", help="overwrite an existing file")
             groups = actions.add_parser("groups", help="list remote child nodes under a pid (read-only)",
                                         allow_abbrev=False)
@@ -248,7 +249,7 @@ def parser():
             continue
         if name in {"agent", "gui"}:
             command.add_argument("--role", metavar="NAME",
-                                 help="load prompts, skills, MCP and persistent history from ~/.mybot/roles/NAME")
+                                 help="load prompts, skills, MCP and persistent history from roles/NAME in the runtime directory")
             command.add_argument("--no-prompt-stats", action="store_true",
                                  help="disable automatic host-generated prompt statistics")
         if name == "gui":
@@ -330,7 +331,7 @@ def parser():
                                  help="world spec (TOML) describing the simulated body; "
                                       "with --source dnfs the robot's own world is used")
             command.add_argument("--dnfs-config", metavar="FILE",
-                                 help="dnfs.toml manifest (default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG)")
+                                 help="dnfs.toml manifest (default: the runtime dnfs.toml or MYBOT_DNFS_CONFIG)")
             command.add_argument("--dnfs-robot", metavar="NAME", help="robot name in dnfs.toml (default: --robot)")
             command.add_argument("--refresh", action="store_true", help="force re-download of the dnfs cache")
             command.add_argument("--cached-only", action="store_true",
@@ -357,7 +358,7 @@ def parser():
                              else "bypass the model; agent entry requires --input MT")
         if name in {"serve", "agent"}:
             command.add_argument("--no-session-log", action="store_true",
-                                 help="do not write conversation transcripts under ~/.mybot/sessions")
+                                 help="do not write conversation transcripts under the runtime sessions directory")
         if name == "scripts":
             command.add_argument("--scripts-dir", help="default: packaged assets/scripts, else source scripts")
             continue
@@ -437,7 +438,7 @@ def parser():
                                  help="preapprove agent scripts/reads/capture for this session; does NOT imply --allow-hardware")
             command.add_argument("--enable-dnfs", action="store_true",
                                  help="expose dnfs tree-note tools (list/read/add/update/delete); writes always need approval. "
-                                      "Configure [server] in --dnfs-config (default ~/.mybot/dnfs.toml)")
+                                      "Configure [server] in --dnfs-config (default: the runtime dnfs.toml)")
             command.add_argument("--debug-tool-errors", action="store_true",
                                  help="include a bounded, sanitized driver error reason on stderr and in the tool receipt; "
                                       "operator opt-in, may reveal driver text")

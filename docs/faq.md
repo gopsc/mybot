@@ -64,7 +64,8 @@ exit; see the dnfs-mode exceptions in [security.md](security.md).
 ## I moved the project to a new computer; what do I configure?
 
 Start with `pymybot config init` and put everything machine-independent in
-`~/.mybot/config.toml`: model/endpoint, `api_key_env` (the variable name, never
+the runtime root's `config.toml` (default `~/.mybot/config.toml`; a `.mybot`
+directory beside the executable/script wins when present): model/endpoint, `api_key_env` (the variable name, never
 the key), workspace and module/script roots, a preset per robot, and `[devices]`
 bindings for the ports. The CLI, GUI, `serve` and `mcp` read that one file, so
 you no longer repeat flags or re-export variables per entry point.

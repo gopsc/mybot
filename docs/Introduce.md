@@ -52,7 +52,7 @@ python -m venv .venv
 
 Windows 使用 `.venv\Scripts\pip` 和 `.venv\Scripts\python`。
 
-换一台机器只需要配一次：`pymybot config init` 在 `~/.mybot/config.toml` 生成带注释的模板，模型、端点、工作区、模块/脚本路径、每个机器人的默认机器人和设备绑定都写在这里，CLI、GUI、`serve`、MCP 四个入口共用。默认在文件里写密钥变量名（`api_key_env`）；也可以显式 opt-in 在 `0600` 的 `config.toml` 里写明文 `api_key`（`config show` 遮蔽、`config export` 剥离，环境变量优先，CLI 参数不收密钥）；设备路径可以用 `MYBOT_DEVICE_<NAME>` 按机器覆盖。详见 [CLI 的操作员配置](cli.md#operator-configuration)。
+换一台机器只需要配一次：`pymybot config init` 在运行根目录的 `config.toml`（默认 `~/.mybot/config.toml`；可执行文件/脚本同目录存在 `.mybot` 时优先用它）生成带注释的模板，模型、端点、工作区、模块/脚本路径、每个机器人的默认机器人和设备绑定都写在这里，CLI、GUI、`serve`、MCP 四个入口共用。默认在文件里写密钥变量名（`api_key_env`）；也可以显式 opt-in 在 `0600` 的 `config.toml` 里写明文 `api_key`（`config show` 遮蔽、`config export` 剥离，环境变量优先，CLI 参数不收密钥）；设备路径可以用 `MYBOT_DEVICE_<NAME>` 按机器覆盖。详见 [CLI 的操作员配置](cli.md#operator-configuration)。
 
 不想分组装、怕漏掉某部分的话，一条命令装齐全部可选依赖（GUI、测试、摄像头、web、MCP、Agent、Linux 硬件、打包）：
 
@@ -117,7 +117,7 @@ Agent 也能通过 `--mcp-config` 接外部 MCP 服务，把它们的工具放�
 
 提示词和普通配置不太一样：它直接决定模型能做什么，所以不能随便改。本地库的六个提示词层按 `manifest.json` 排顺序；默认库已迁 dnfs，标准 wheel/sdist/冻结包**不再自带** `prompts/` 默认包。要么用 `PYMB_PROMPTS_BUNDLE` 指向一个本地目录（比如 `tests/fixtures/prompts`），要么用 `--dnfs-prompts` 或机器人 `dnfs.toml` 里的 `prompts` 加载云端层。0 和 100 是安全前后缀，本地库模式下校验的是打包时写死的哈希，改一个字节就会失败（dnfs 提示词模式不做哈希校验，信任操作者自己的远端树，见 [security.md](security.md)）；10 是 core，只有操作员能改；97/98/99 是 SOUL、USER、STATS。Agent 想改这三层，每次都要单独确认（GUI 弹窗、CLI 终端提示），动作和文件的自动批准管不到这里。上面这些编号和角色只是**本地库**的约定：dnfs 节点自己决定层编号，pymybot 只按节点里提供的编号列出层，不假设固定编号，也不对远端层做哈希钉扎。
 
-有本地包可用时，第一次用到提示词会把默认文件复制到 `$MYBOT_HOME/prompts`（默认 `~/.mybot/prompts`），你已经改过的文件不会被悄悄覆盖；没有本地包也没有 dnfs 源时，提示词相关命令会直接失败（fail closed），不会凭空生成默认层。整个组合上限 128 KiB。GUI 状态栏显示这一轮实际使用的提示词短哈希，设置里的「提示词」页可以查看、编辑 97/98/99，也能补齐缺失或整库恢复。
+有本地包可用时，第一次用到提示词会把默认文件复制到 `<运行根>/prompts`（默认 `$MYBOT_HOME/prompts`，否则见上文运行根顺序），你已经改过的文件不会被悄悄覆盖；没有本地包也没有 dnfs 源时，提示词相关命令会直接失败（fail closed），不会凭空生成默认层。整个组合上限 128 KiB。GUI 状态栏显示这一轮实际使用的提示词短哈希，设置里的「提示词」页可以查看、编辑 97/98/99，也能补齐缺失或整库恢复。
 
 ```sh
 pymybot prompts list                         # 不需要机器人或模型，输出层状态和完整 SHA-256
@@ -144,7 +144,7 @@ pymybot prompts restore --all --yes          # 先备份，再恢复全部默认
 
 默认只读：`list_hardware`、`query_sql`、`read_action_script` 这些静态工具可以直接用；执行脚本、读变量和抓图要显式加 `--allow-execution`，要碰物理硬件再加 `--allow-hardware`。完整工具表、资源 URI 和客户端配置见 [docs/mcp.md](mcp.md)。
 
-对话默认转录到 `~/.mybot/sessions`，包含工具参数、受限结果和图片；环境变量里的密钥不会被主动读取。转录只用于回看，不能恢复会话。用 `--no-session-log` 或 `MYBOT_SESSION_LOG=0` 关闭，用 `pymybot sessions` 查看，或用 `pymybot sessions --prune --keep 20 --yes` 清理，详见 [docs/cli.md](cli.md#session-transcripts)。
+对话默认转录到运行根的 `sessions/`（默认 `~/.mybot/sessions`，或可执行文件/脚本旁 `.mybot/sessions`），包含工具参数、受限结果和图片；环境变量里的密钥不会被主动读取。转录只用于回看，不能恢复会话。用 `--no-session-log` 或 `MYBOT_SESSION_LOG=0` 关闭，用 `pymybot sessions` 查看，或用 `pymybot sessions --prune --keep 20 --yes` 清理，详见 [docs/cli.md](cli.md#session-transcripts)。
 
 ## 架构
 
@@ -196,7 +196,7 @@ flowchart LR
 
 ### 配置与世界规格
 
-四入口共用 `~/.mybot/config.toml`；`--config FILE` 或 `MYBOT_CONFIG` 可以换文件，永远是 **CLI 参数 > 环境变量 > 文件 > 内置默认值**。常用子命令：
+四入口共用运行根的 `config.toml`（默认 `~/.mybot/config.toml`；可执行文件/脚本同目录有 `.mybot` 时优先用它）；`--config FILE` 或 `MYBOT_CONFIG` 可以换文件，永远是 **CLI 参数 > 环境变量 > 文件 > 内置默认值**。常用子命令：
 
 ```sh
 pymybot config init                         # 生成带注释的模板（0600）

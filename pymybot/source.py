@@ -16,7 +16,8 @@ Security model
 --------------
 Pulling drivers is executing remote code, so the *mapping* from dnfs nodes to
 "this is a driver" lives in an **operator-owned** config file
-(``~/.mybot/dnfs.toml``), never in the remote tree. A hostile node title cannot
+(``dnfs.toml`` in the runtime root: ``$MYBOT_HOME``, else ``.mybot`` beside
+the executable/script, else ``~/.mybot``), never in the remote tree. A hostile node title cannot
 escape the cache directory: titles used as module relative paths are validated
 segment by segment (no absolute paths, ``..``, drive letters, backslashes or
 control characters). Remote content is still untrusted data fed to the same
@@ -36,6 +37,7 @@ import time
 import tomllib
 import warnings
 
+from . import paths
 from .qsont_notes import (
     DEFAULT_BASE_URL,
     DEFAULT_TARGET_URL,
@@ -50,13 +52,11 @@ class SourceError(Exception):
 
 
 def default_cache_root() -> Path:
-    home = os.environ.get("MYBOT_HOME") or str(Path.home() / ".mybot")
-    return Path(home).expanduser() / "cache" / "dnfs"
+    return paths.mybot_home() / "cache" / "dnfs"
 
 
 def _home_config_path() -> Path:
-    home = os.environ.get("MYBOT_HOME") or str(Path.home() / ".mybot")
-    return (Path(home).expanduser() / "dnfs.toml")
+    return paths.mybot_home() / "dnfs.toml"
 
 
 def default_config_path() -> Path:
@@ -73,11 +73,12 @@ def default_config_path() -> Path:
 def discover_config_path() -> Path:
     """Find an existing operator-owned ``dnfs.toml`` when none was specified.
 
-    Search order: the explicit ``MYBOT_DNFS_CONFIG`` env var, then beside the
-    executable / script (portable builds and source checkouts), then the
-    operator home (``$MYBOT_HOME/dnfs.toml`` or ``~/.mybot/dnfs.toml``). The
-    first existing file wins; when none exists the home path is returned so
-    error messages still point somewhere sensible.
+    Search order: the explicit ``MYBOT_DNFS_CONFIG`` env var, then ``dnfs.toml``
+    beside the executable / script (portable builds and source checkouts), then
+    the runtime root's manifest (``$MYBOT_HOME``; without it, a ``.mybot``
+    directory beside the executable/script; else ``~/.mybot``). The first
+    existing file wins; when none exists the runtime path is returned so error
+    messages still point somewhere sensible.
 
     "Beside the executable/script" uses the same frozen-vs-wheel-vs-checkout
     rules as the rest of the package (see ``pymybot.paths``): PyInstaller reads
@@ -88,10 +89,8 @@ def discover_config_path() -> Path:
     if explicit and explicit.strip():
         return Path(explicit).expanduser()
 
-    from .paths import frozen, source_root
-
     roots = []
-    if frozen():
+    if paths.frozen():
         roots.append(Path(sys.executable).resolve().parent)
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
@@ -99,7 +98,7 @@ def discover_config_path() -> Path:
             if meipass_root not in roots:
                 roots.append(meipass_root)
     else:
-        roots.append(source_root())
+        roots.append(paths.source_root())
     for root in roots:
         candidate = root / "dnfs.toml"
         if candidate.is_file():

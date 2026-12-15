@@ -1,3 +1,4 @@
+from pathlib import Path
 import sys
 
 import pytest
@@ -170,3 +171,118 @@ def test_bundle_roots_resolve_directory_and_executable_aliases(tmp_path, monkeyp
         expected.add(executable_dir)
 
     assert paths.bundle_roots() == expected
+
+
+def test_home_prefers_dot_mybot_beside_the_executable(tmp_path, monkeypatch):
+    bundle = tmp_path / "bundle"
+    (bundle / ".mybot").mkdir(parents=True)
+    monkeypatch.delenv("MYBOT_HOME", raising=False)
+    monkeypatch.setattr(paths, "frozen", lambda: True)
+    monkeypatch.setattr(sys, "executable", str(bundle / "pymybot.exe"))
+    monkeypatch.setattr(paths.Path, "home", lambda: tmp_path / "user")
+
+    assert paths.mybot_home() == bundle / ".mybot"
+
+
+def test_home_prefers_dot_mybot_beside_the_checkout(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    (checkout / ".mybot").mkdir(parents=True)
+    monkeypatch.delenv("MYBOT_HOME", raising=False)
+    monkeypatch.setattr(paths, "frozen", lambda: False)
+    monkeypatch.setattr(paths, "source_root", lambda: checkout)
+    monkeypatch.setattr(sys, "argv", ["pytest-ish"])
+    monkeypatch.setattr(paths.Path, "home", lambda: tmp_path / "user")
+
+    assert paths.mybot_home() == checkout / ".mybot"
+
+
+def test_home_prefers_dot_mybot_beside_the_invoked_script(tmp_path, monkeypatch):
+    launcher = tmp_path / "launchers"
+    launcher.mkdir()
+    (launcher / ".mybot").mkdir()
+    (launcher / "start.py").write_text("", encoding="utf-8")
+    elsewhere = tmp_path / "site-packages"
+    elsewhere.mkdir()
+    monkeypatch.delenv("MYBOT_HOME", raising=False)
+    monkeypatch.setattr(paths, "frozen", lambda: False)
+    monkeypatch.setattr(paths, "source_root", lambda: elsewhere)
+    monkeypatch.setattr(sys, "argv", [str(launcher / "start.py")])
+    monkeypatch.setattr(paths.Path, "home", lambda: tmp_path / "user")
+
+    assert paths.mybot_home() == launcher / ".mybot"
+
+
+def test_mybot_home_ignores_the_package_dir_for_python_m(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    (checkout / ".mybot").mkdir(parents=True)
+    package = checkout / "pymybot"
+    package.mkdir()
+    main = package / "__main__.py"
+    main.write_text("", encoding="utf-8")
+    monkeypatch.delenv("MYBOT_HOME", raising=False)
+    monkeypatch.setattr(paths, "frozen", lambda: False)
+    monkeypatch.setattr(paths, "package_dir", lambda: package)
+    monkeypatch.setattr(paths, "source_root", lambda: checkout)
+    monkeypatch.setattr(sys, "argv", [str(main)])
+    monkeypatch.setattr(paths.Path, "home", lambda: tmp_path / "user")
+
+    # `python -m pymybot` reports __main__.py as argv[0]; that is not a launcher.
+    assert paths.mybot_home() == checkout / ".mybot"
+
+
+def test_explicit_mybot_home_beats_portable_dir(tmp_path, monkeypatch):
+    bundle = tmp_path / "bundle"
+    (bundle / ".mybot").mkdir(parents=True)
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    monkeypatch.setattr(paths, "frozen", lambda: True)
+    monkeypatch.setattr(sys, "executable", str(bundle / "pymybot.exe"))
+    monkeypatch.setenv("MYBOT_HOME", str(explicit))
+
+    assert paths.mybot_home() == explicit
+
+
+def test_home_falls_back_to_user_home_without_portable_dir(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    monkeypatch.delenv("MYBOT_HOME", raising=False)
+    monkeypatch.setattr(paths, "frozen", lambda: False)
+    monkeypatch.setattr(paths, "source_root", lambda: checkout)
+    monkeypatch.setattr(sys, "argv", ["pytest-ish"])
+    monkeypatch.setattr(paths.Path, "home", lambda: tmp_path / "user")
+
+    assert paths.mybot_home() == tmp_path / "user" / ".mybot"
+
+
+def test_dot_mybot_file_is_not_a_portable_home(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".mybot").write_text("", encoding="utf-8")
+    monkeypatch.delenv("MYBOT_HOME", raising=False)
+    monkeypatch.setattr(paths, "frozen", lambda: False)
+    monkeypatch.setattr(paths, "source_root", lambda: checkout)
+    monkeypatch.setattr(sys, "argv", ["pytest-ish"])
+    monkeypatch.setattr(paths.Path, "home", lambda: tmp_path / "user")
+
+    assert paths.mybot_home() == tmp_path / "user" / ".mybot"
+
+
+def test_runtime_roots_follow_a_portable_home(tmp_path, monkeypatch):
+    from pymybot import config, prompts, roles, session_log, source
+
+    checkout = tmp_path / "checkout"
+    home = checkout / ".mybot"
+    home.mkdir(parents=True)
+    monkeypatch.delenv("MYBOT_HOME", raising=False)
+    monkeypatch.delenv("MYBOT_CONFIG", raising=False)
+    monkeypatch.setattr(paths, "frozen", lambda: False)
+    monkeypatch.setattr(paths, "source_root", lambda: checkout)
+    monkeypatch.setattr(sys, "argv", ["pytest-ish"])
+
+    assert config.home() == home
+    assert config.default_path() == home / "config.toml"
+    assert session_log.session_root() == home / "sessions"
+    assert roles.roles_root() == home / "roles"
+    assert source.default_cache_root() == home / "cache" / "dnfs"
+    library = prompts.PromptLibrary(defaults=Path(__file__).resolve().parent / "fixtures" / "prompts")
+    assert library.home == home / "prompts"
