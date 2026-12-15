@@ -31,7 +31,8 @@ def _world_spec(**params):
     spec = parse_world_spec(text)
     device = DeviceSpec(id="motion", type="motion", bus="i2c", path="sim://spider",
                         address=0x30, params={"base": 0x30, **params})
-    return replace(spec, devices=spec.devices + (device,))
+    others = tuple(d for d in spec.devices if d.id != "motion")
+    return replace(spec, devices=others + (device,))
 
 
 def _enc(value):
@@ -182,7 +183,8 @@ def test_mujoco_backend_honors_motion_hold():
     spec = parse_world_spec(text.replace("[physics]", '[physics]\nbackend = "mujoco"'))
     device = DeviceSpec(id="motion", type="motion", bus="i2c", path="sim://spider",
                         address=0x30, params={"base": 0x30, "max_speed": 10.0, "max_yaw_rate": 360.0})
-    spec = replace(spec, devices=spec.devices + (device,))
+    others = tuple(item for item in spec.devices if item.id != "motion")
+    spec = replace(spec, devices=others + (device,))
     rig = build_rig_from_spec(spec, structure=BASE_SQL)
     world = rig.world
     rig.device("i2c", 0x30, "sim://spider").i2c_write(0x30, [0x30 + 1, *_enc(0.5)])
@@ -192,8 +194,20 @@ def test_mujoco_backend_honors_motion_hold():
     assert world.vx == pytest.approx(0.5, abs=0.05)
 
 
-def test_shipped_worlds_do_not_declare_motion():
-    for entry in ("multi_model_world.toml", "sim_spider/spider_world.toml",
-                  "weather_world.toml", "claw_world.toml"):
+def test_only_the_spider_model_ships_a_motion_device():
+    declared = []
+    for path in sorted((ROOT / "demos").rglob("*.toml")):
+        text = path.read_text(encoding="utf-8")
+        if 'type = "motion"' in text or "type = 'motion'" in text:
+            declared.append(path.relative_to(ROOT / "demos").as_posix())
+    assert declared == ["sim_spider/spider_world.toml"]
+    # Worlds that use the spider as their primary model inherit that single
+    # device; hero_world keeps it on its structured child instance only.
+    for entry in ("multi_model_world.toml", "weather_world.toml", "claw_world.toml"):
         spec = load_world_spec(ROOT / "demos" / entry)
-        assert all(device.type != "motion" for device in spec.devices)
+        assert [(device.id, device.type, device.path) for device in spec.devices] == [
+            ("motion", "motion", "sim://spider")]
+    hero = load_world_spec(ROOT / "demos" / "hero_world.toml")
+    assert all(device.type != "motion" for device in hero.devices)
+    spider = load_world_spec(ROOT / "demos" / "sim_spider" / "spider_world.toml")
+    assert [device.type for device in spider.devices if device.id == "motion"] == ["motion"]

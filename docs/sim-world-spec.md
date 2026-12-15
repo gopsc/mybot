@@ -211,7 +211,7 @@ motion.forward;
 @
 ```
 
-动作示例见 `tests/test_sim_motion.py`。不写入 `motion` 的世界行为不变（现有蜘蛛等模型不声明该设备）。
+动作示例见 `tests/test_sim_motion.py`。未声明 `motion` 的世界行为不变；当前由 `demos/sim_spider/spider_world.toml` 声明该设备，其他场景以蜘蛛为主模型时会随模型继承，蜘蛛作为挂载结构的场景实例时则在子世界内生效。
 
 > 仿真**相机不属于 `[[devices]]`**：现有 `hal.py:1172-1176` 的 `camera_capture` 分支直接调 `render_camera()`，不经过 `SimRig.device()`。它由独立的 `[camera]` 段描述。
 
@@ -295,11 +295,11 @@ yaw_deg = 90
 - `model` 相对入口世界所在目录，路径须与实际节点大小写一致（同一入口不能引用仅大小写不同的两个文件）；不允许 URL、绝对路径、`..` 或引用目录外的文件。DNFS 在入口节点所在目录下解析并下载依赖，保留相对路径；配置仍只需映射入口 world。
 - 可以直接引用完整的 `spec_version = 1` world：读取并校验整份配置，实例化 `[view]` 中除 `floor` 外的几何以及可选的 `[physics.rigid_body]`。不允许嵌套实例。未挂载 `structure` 时只使用模型数据，不注册其设备。
 - 纯几何文件仍支持 `model_version = 1` 和 `[parts.<id>]`，最多 64 个零件。`primitive` 支持 `cube`、`cylinder` 和 `sphere`；`position` 是模型局部坐标（米）；`scale` 以 0.1 米基本几何体为基准；`color` 沿用命名色板。
-- `structure` 是相对的 `.sql` 路径：本地场景从场景目录解析，DNFS 场景按机器人 `root` 下的 dnfs 节点路径解析（下载后落在 `instances/<id>/`）。两种来源都不允许跳出各自根目录；`INCLUDE` 相对 SQL 所在目录。支持无腿的固定底座 `kinematic` / `static_support` 模型；在 MuJoCo 场景中可有静态碰撞外壳，外壳不跟随挥手等关节动作。主实例仍由入口提供结构 SQL。
+- `structure` 是相对的 `.sql` 路径：本地场景从场景目录解析，DNFS 场景按机器人 `root` 下的 dnfs 节点路径解析（下载后落在 `instances/<id>/`）。两种来源都不允许跳出各自根目录；`INCLUDE` 相对 SQL 所在目录。支持完整机器人 spec（包括带腿的 `quadruped_kinematic` 模型）：结构 SQL 提供拓扑、通道、限幅与安装反向，模型提供空间、腿与云台几何、物理参数和外观，合并规则与主实例一致。无腿模型仍可用作固定底座；在 MuJoCo 场景中可有静态碰撞外壳，外壳不跟随挥手等关节动作。主实例仍由入口提供结构 SQL。
 - 非主实例可用 `[instances.rigid_body]` 为当前摆放声明静态碰撞体，字段与 `[physics.rigid_body]` 相同，只支持 `motion = "static"`。它替换该实例的模型碰撞体，不修改模型本身，也不改变视觉几何；尺寸和中心同样随实例缩放。主实例仍在模型中声明碰撞体。
 - 挂载结构的实例用入口配置的驱动目录，但各有独立的变量、设备、Reflex 和 Daemon。设备全部构建后才开始执行 Daemon；预览和静态检查不启动。实例 HAL 不允许真机、宿主网络或命令执行；只使用可信驱动，Python 驱动不因此变成沙箱。
 - DNFS 下实例结构可自行解析：按 `root` 解析节点路径并下载到该机器人自己的缓存，驱动仍只能取自 `dnfs.toml` 里该机器人的 `modules` 组；结构需要的驱动在组内找不到时 `prepare` 直接失败，不会启动半套实例。结构里的 `INCLUDE` 从该结构的 dnfs 同名目录下载到 `instances/<id>/` 下，保持相对路径；若缓存缺少这些脚本或实例的驱动副本，`prepare` 会重新下载。CLI 的 `--world` 也以世界文件所在目录为根解析缓存实例，避免 `check` 与服务端加载路径不一致。
-- 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角。Qt 更新位姿但不重建场景。MuJoCo 的 `instance_poses` 仍只给出求解器里的刚体位姿；相机可绘制自主实例的实时关节，但这些关节不进入碰撞求解。轻量后端的第一人称抓图仍不渲染附属实例。
+- 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角，`instance_world_poses` 给出结构化子世界的场景位姿（带腿模型的位置已扣除站立基准高度）和四元数。父世界每个 tick 用子世界自己的 `SimWorld` 推进关节、支撑、倾斜、摩擦和 `motion` 保持，但不推进父时钟。Qt 更新实例位姿和关节节点而不重建场景；MuJoCo 抓图使用同一子世界位姿与关节绘制这些实例。结构化实例不进入父世界的刚体碰撞求解；`instance_poses` 仍只给求解器内刚体实例的位姿。轻量后端的第一人称抓图仍不渲染附属实例。
 - 示例：[`autonomous_fuxi_world.toml`](../demos/autonomous_fuxi_world.toml)，主结构仍用 `sim_spider/spider_sim.sql`；两只伏羲加载同一份结构，各自运行 `idle_wave`。在仓库根目录启动：
 
   ```sh
@@ -307,6 +307,12 @@ yaw_deg = 90
   ```
 
   `gui --world` 仅覆盖此次启动时选中的本地机器人，不写入配置；切到其他机器人按其各自的世界加载。
+
+- 结构化动态实例示例：[`hero_world.toml`](../demos/hero_world.toml) 以英雄为主实例、蜘蛛为挂载 `sim_spider/spider_scene.sql` 的附属实例。蜘蛛包装结构用 `INCLUDE 'spider_sim.sql';` 直接复用原结构的 14 路舵机与 PCA9685，仅追加一条 `Daemon(target = 'scripts/walk-fl.mt')` 周期执行现有动作脚本，不复制拓扑、不另造步态。`Daemon.target` 支持驱动名、公共 Reflex 名，或相对结构目录／脚本根解析的 `.mt` 动作脚本路径。腿部模型的可视化位姿扣除了站立基准高度，静止时脚爪落在地面。启动方式：
+
+  ```sh
+  python -m pymybot gui --source filesystem --robot demos/sim_spider/spider_sim.sql --world demos/hero_world.toml --module-path demos/sim_spider/modules --module-path tests/fixtures/basic
+  ```
 
 **纯场景入口**：在顶层设置 `primary = "spider"`，指向一个 `[[instances]].id`。除 `spec_version`、`name`、`description`、`primary` 和 `instances` 外，还支持顶层 `dt` 与场景 `[physics]`（仅 `backend`、`gravity`、`friction`、`substep_hz`）。显式字段覆盖主模型同名值，未指定字段兼容旧入口继承规则，不允许在场景重定义物体质量、关节或布线。主实例必须引用完整机器人 spec：该 spec 供应关节、腿、设备、物理、道具和视图配置；实例的位置与朝向覆盖其初始位置和朝向（主实例的位置是机身初始位置）。结构 SQL 仍负责接线和校准。主实例走原有机器人渲染路径，不再重复画成静态模型。旧入口不写 `primary`，仍按原规则加载。
 

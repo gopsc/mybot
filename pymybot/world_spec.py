@@ -996,6 +996,94 @@ def _parse_model(text, where, *, active=False):
     return result, source_spec
 
 
+def _passive_robot_view(spec, parts):
+    """Expand dedicated robot visuals into local nodes shared by Qt and MuJoCo.
+
+    This copy adds no physics or collision geometry. A structured instance
+    drives the named joints; an unstructured one keeps the same neutral pose.
+    Positions and sizes below are metres, before instance scaling.
+    """
+    view, shape = spec.view, spec.shape
+    mount = view.parts.get("gimbal", {})
+    if not shape.legs and mount.get("primitive") != "gimbal_2dof":
+        return view
+    nodes = dict(view.articulated_parts)
+
+    def surface(key):
+        if key not in view.textures:
+            return {}
+        return {"texture": view.textures[key], **view.texture_options.get(key, {})}
+
+    def add(name, position, size=None, color="#334155", *, parent=None, rotation=(0, 0, 0),
+            kind="cube", texture=None, joint=None, axis="x", joint_scale=1.0):
+        # ':' cannot occur in a user-defined part id.
+        ident = "rest:" + name
+        nodes[ident] = {"parent": parent, "position": position, "rotation": rotation,
+                        "joint": joint, "axis": axis, "primitive": kind if size else None,
+                        "scale": tuple(v * 10 for v in size) if size else (1, 1, 1),
+                        "color": color, **surface(texture)}
+        if joint_scale != 1.0:
+            nodes[ident]["jointScale"] = joint_scale
+        return ident
+
+    p = shape.physics
+    for leg in shape.legs:
+        key = leg.id + "."
+        hip = shape.joint_by_id(leg.joints[0])
+        thigh = shape.joint_by_id(leg.joints[1])
+        claw = shape.joint_by_id(leg.joints[2])
+        # Joint readbacks use the servo mount direction. Undo a mirrored mount
+        # on the rendered axis; the claw's two fingers split one servo in half.
+        hip_axis = "-y" if hip.mirror else "y"
+        knee_axis = "-z" if thigh.mirror else "z"
+        opening = claw.neutral / 2
+        length = (p.claw or {}).get("length", 0.026)
+        # The outward splay is about local Z after yaw. Fit the open toes to Y=0.
+        height = p.stand_height - 0.018
+        reach = max(math.cos(math.radians(p.splay + angle)) * length
+                    + abs(math.sin(math.radians(p.splay + angle))) * 0.0035
+                    for angle in (-opening, opening))
+        shin = max(0.008, (height - reach) / max(0.1, math.cos(math.radians(p.splay))))
+        root = add(key + "mount", (leg.hip_x, height, leg.hip_z), rotation=(0, leg.yaw, 0),
+                   joint=hip.id, axis=hip_axis)
+        add(key + "servo", (0, 0.014, 0), (0.03, 0.036, 0.02), "#1f2937", parent=root)
+        if p.hip_arm > 0:
+            add(key + "hip", (p.hip_arm / 2, 0, 0), (p.hip_arm, 2*p.hip_radius, 2*p.hip_radius),
+                "#475569", parent=root, texture=key + "hip")
+        knee = add(key + "pivot", (p.hip_arm, 0, 0), parent=root, rotation=(0, 0, p.splay),
+                   joint=thigh.id, axis=knee_axis)
+        add(key + "thigh", (0, -shin / 2, 0), (2*p.thigh_radius, shin, 2*p.thigh_radius),
+            "#9aa7b4", parent=knee, kind="cylinder", texture=key + "thigh")
+        palm = add(key + "palm", (0, -shin, 0), (0.016, 0.01, 0.016), parent=knee,
+                   kind="cylinder", texture=key + "palm")
+        for side, angle, direction in (("left", opening, "z"), ("right", -opening, "-z")):
+            finger = add(key + side + ".pivot", (0, 0, 0), parent=palm, rotation=(0, 0, angle),
+                         joint=claw.id, axis=direction, joint_scale=0.5)
+            add(key + side, (0, -length / 2, 0), (0.007, length, 0.01), "#94a3b8",
+                parent=finger, texture=key + side)
+
+    if mount.get("primitive") == "gimbal_2dof":
+        joints = {j.role: j for j in shape.joints}
+        yaw_joint, pitch_joint = joints.get("gimbal_yaw"), joints.get("gimbal_pitch")
+        yaw_rest = yaw_joint.neutral - 90 if yaw_joint else 0
+        pitch_rest = pitch_joint.neutral - 90 if pitch_joint else 0
+        base = add("gimbal.base", mount.get("position", (0, 0.214, -0.055)),
+                   (0.028, 0.022, 0.028), parent=None, kind="cylinder",
+                   rotation=(0, yaw_rest, 0),
+                   joint=yaw_joint.id if yaw_joint else None, axis="y")
+        add("gimbal.plate", (0, 0.008, 0), (0.042, 0.005, 0.022), parent=base)
+        for side, x in (("left", -0.018), ("right", 0.018)):
+            add("gimbal." + side, (x, 0.026, 0), (0.008, 0.036, 0.008), parent=base)
+        head = add("gimbal", (0, 0.032, 0), (0.028, 0.024, 0.03), "#1e293b", parent=base,
+                   rotation=(pitch_rest, 0, 0), texture="gimbal",
+                   joint=pitch_joint.id if pitch_joint else None, axis="x")
+        add("gimbal.lens", (0, 0, -0.017), (0.015, 0.008, 0.015), "#38bdf8",
+            parent=head, kind="cylinder", rotation=(90, 0, 0))
+    for name in parts:
+        parts[name].update(surface(name))
+    return replace(view, articulated_parts=nodes)
+
+
 def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, texture_resolver=None):
     where = "world spec.instances"
     items = _require_list(raw, where)
@@ -1062,6 +1150,8 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
                 parts = _map_view_textures(ViewSpec(parts=parts), resolve_texture).parts
                 if source_spec is not None:
                     source_spec = replace(source_spec, view=_map_view_textures(source_spec.view, resolve_texture))
+            if not active and source_spec is not None:
+                source_spec = replace(source_spec, view=_passive_robot_view(source_spec, parts))
             models[key] = (parts, replace(source_spec, model_path=model) if source_spec else None)
         parts, source_spec = models[key]
         item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure,
@@ -1069,11 +1159,6 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
         if structure is not None:
             if source_spec is None:
                 raise WorldSpecError(f"instance {ident!r}: structure requires a complete robot spec")
-            physics = source_spec.shape.physics
-            if (physics.backend != "kinematic" or physics.model != "static_support" or source_spec.shape.legs
-                    or (item.rigid_body is not None and item.rigid_body["motion"] != "static")):
-                raise WorldSpecError(f"instance {ident!r}: structure requires a fixed-base kinematic model "
-                                     "with at most a static collider")
             # A resolver may materialise the structure elsewhere: keep the path it
             # names, which is what _layout and the runtime then read.
             item = replace(item, structure=structure_resolver(structure))
@@ -1331,7 +1416,7 @@ class StructureTopology:
         return None
 
 
-def parse_structure_topology(text):
+def parse_structure_topology(text, *, base_dir=None):
     """Read the hardware topology out of a structure SQL.
 
     Only the tables that describe devices matter here; anything else in the
@@ -1339,7 +1424,7 @@ def parse_structure_topology(text):
     """
     from .sql import load_structure
 
-    tables = load_structure(text, topology_only=True)
+    tables = load_structure(text, base_dir=base_dir, topology_only=True)
 
     def rows(name):
         table = tables.get(name)
@@ -1384,7 +1469,8 @@ def is_sim_path(path):
                                       _SIM_PATH_PATTERN.fullmatch(path) is not None)
 
 
-def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False):
+def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
+                    structure_base=None):
     """Merge a structure's topology into a world spec.
 
     The structure is authoritative for the topology: how many joints there
@@ -1398,7 +1484,7 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False)
     that silently used a different bus than the structure declared would be a
     world the operator never asked for.
     """
-    topology = parse_structure_topology(structure_text)
+    topology = parse_structure_topology(structure_text, base_dir=structure_base)
     mapping = dict(bus_map or {})
     controllers, servos, sensors = topology.controllers, topology.servos, topology.sensors
     if simulated_only:

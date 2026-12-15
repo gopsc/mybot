@@ -575,6 +575,27 @@ def test_large_quoted_value_and_wide_column_list_do_not_recurse():
     assert statement.columns == columns
 
 
+def test_sql_include_merges_another_structure(tmp_path):
+    (tmp_path / "base.sql").write_text(
+        "CREATE TABLE Timer(name String);INSERT INTO Timer(name) VALUES('timer-0');",
+        encoding="utf-8")
+    sub = tmp_path / "parts"
+    sub.mkdir()
+    (sub / "more.sql").write_text(
+        "CREATE TABLE Relay(name String);INSERT INTO Relay(name) VALUES('relay');",
+        encoding="utf-8")
+    wrapper = "INCLUDE 'base.sql';INCLUDE 'parts/more.sql';CREATE TABLE Extra(name String);"
+    tables = load_structure(wrapper, base_dir=tmp_path, topology_only=True)
+    assert list(tables) == ["Timer", "Relay", "Extra"]
+    assert tables["Timer"].data[0][0] == "timer-0"
+    (tmp_path / "a.sql").write_text("INCLUDE 'b.sql';", encoding="utf-8")
+    (tmp_path / "b.sql").write_text("INCLUDE 'a.sql';", encoding="utf-8")
+    with pytest.raises(ScriptError, match="cycle"):
+        load_structure("INCLUDE 'a.sql';", base_dir=tmp_path, topology_only=True)
+    with pytest.raises(ScriptError, match="base_dir"):
+        load_structure("INCLUDE 'base.sql';", topology_only=True)
+
+
 def test_bundled_relay_sql():
     path = Path(__file__).resolve().parents[1] / "robots" / "relay-test.sql"
     tables = load_structure(path.read_text(encoding="utf-8"))

@@ -555,11 +555,11 @@ class DnfsSource:
     _NO_DRIVER_TABLES = frozenset({"Alias", "Vars", "Action"})
 
     @staticmethod
-    def _driver_table_names(structure_text: str) -> list[str]:
+    def _driver_table_names(structure_text: str, base_dir=None) -> list[str]:
         """Driver table names with at least one data row, or [] if unreadable."""
         try:
             from .sql import load_structure
-            tables = load_structure(structure_text, topology_only=True)
+            tables = load_structure(structure_text, base_dir=base_dir, topology_only=True)
         except Exception:
             return []
         return [name for name, table in tables.items()
@@ -567,7 +567,7 @@ class DnfsSource:
                 and len(getattr(table, "rows", ())) > 1]
 
     @staticmethod
-    def _missing_cached_drivers(modules: Path, structure_text: str) -> list[str]:
+    def _missing_cached_drivers(modules: Path, structure_text: str, base_dir=None) -> list[str]:
         """Driver tables that prove a cached modules copy is absent.
 
         Scene instances resolve their drivers through the operator's module
@@ -578,7 +578,7 @@ class DnfsSource:
         folder is accepted as-is, which keeps the historical unknown-driver
         whole-group fallback working.
         """
-        names = [name for name in DnfsSource._driver_table_names(structure_text)
+        names = [name for name in DnfsSource._driver_table_names(structure_text, base_dir=base_dir)
                  if name != "Daemon"]  # rows may name a Reflex, a chunk or drivers
         if not names:
             return []
@@ -597,7 +597,8 @@ class DnfsSource:
                 structure_text = structure.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
                 raise SourceError(f"cached structure for robot {spec.name!r} cannot be read: {exc}") from None
-            missing = DnfsSource._missing_cached_drivers(modules, structure_text)
+            missing = DnfsSource._missing_cached_drivers(modules, structure_text,
+                                                         base_dir=structure.parent)
             if missing:
                 raise SourceError(f"cached drivers for robot {spec.name!r} are incomplete: {', '.join(missing)}")
         world = None
@@ -631,7 +632,8 @@ class DnfsSource:
                 for relative in includes:
                     if not (folder / relative).is_file():
                         raise SourceError(f"cached included script {relative!r} for instance {instance.id!r} is missing")
-                missing = DnfsSource._missing_cached_drivers(folder / "modules", sibling_text)
+                missing = DnfsSource._missing_cached_drivers(folder / "modules", sibling_text,
+                                                              base_dir=folder)
                 if missing:
                     raise SourceError(
                         f"cached drivers for instance {instance.id!r} are incomplete: {', '.join(missing)}")
@@ -725,7 +727,8 @@ class DnfsSource:
             (build / "world.toml").write_bytes(world_data)
             self._download_instances(root_id, spec, loaded, build)
         # drivers: fetch only what this structure needs (approach A), not the whole group
-        self._download_modules(root_id, spec, modules_dir, data.decode("utf-8", "replace"))
+        self._download_modules(root_id, spec, modules_dir, data.decode("utf-8", "replace"),
+                               base_dir=robots_dir)
         # action scripts (small set; children are single file names under a subdir)
         for script in spec.scripts:
             group_node = self._resolve_path(root_id, script.group)
@@ -763,12 +766,14 @@ class DnfsSource:
                     self.client.get_note_content(int(node["id"])), instance.structure.name)
                 text = data.decode("utf-8")
                 (folder / instance.structure.name).write_bytes(data)
-                self._download_instance_modules(root_id, spec, folder / "modules", text, instance.id)
                 # The child robot reads INCLUDEs relative to this structure, not
                 # relative to the entry robot's scripts directory. Materialise
-                # them next to the structure before any child is validated.
+                # them next to the structure before drivers are resolved or any
+                # child is validated.
                 self._download_instance_scripts(root_id, instance.structure, folder,
                                                 text, instance.id)
+                self._download_instance_modules(root_id, spec, folder / "modules", text, instance.id,
+                                                base_dir=folder)
             except UnicodeDecodeError as exc:
                 raise SourceError(f"instance structure is not valid UTF-8: {exc}") from None
             except (SourceError, OSError, UnicodeDecodeError) as exc:
@@ -851,14 +856,14 @@ class DnfsSource:
                     queue.append(dep)
 
     def _download_instance_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
-                                   structure_text: str, ident: str) -> None:
+                                   structure_text: str, ident: str, base_dir=None) -> None:
         index = self._module_index(root_id, spec)
-        needed = self._needed_module_titles(index, structure_text)
+        needed = self._needed_module_titles(index, structure_text, base_dir=base_dir)
         if needed is None:
             # A Daemon table or an unknown driver: the drivers are only known at
             # run time, so the instance gets the same whole-group copy the main
             # robot gets in that case.
-            if not index and self._driver_table_names(structure_text):
+            if not index and self._driver_table_names(structure_text, base_dir=base_dir):
                 raise SourceError("configured modules groups provide no drivers for this structure")
             for title, child in index.items():
                 self._write_indexed_module(modules_dir, title, child)
@@ -866,26 +871,26 @@ class DnfsSource:
         self._fetch_closure(modules_dir, index, needed)
 
     def _download_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
-                          structure_text: str) -> None:
+                          structure_text: str, base_dir=None) -> None:
         """Fetch only drivers the structure instantiates, plus shared libs and their
         Lua ``require`` closure, instead of the whole modules group."""
         if not spec.modules:
             return
         index = self._module_index(root_id, spec)
-        needed = self._needed_module_titles(index, structure_text)
+        needed = self._needed_module_titles(index, structure_text, base_dir=base_dir)
         if needed is None:  # static analysis unsure -> fetch everything (safe)
-            if not index and self._driver_table_names(structure_text):
+            if not index and self._driver_table_names(structure_text, base_dir=base_dir):
                 raise SourceError("configured modules groups provide no drivers for this structure")
             for title, child in index.items():
                 self._write_indexed_module(modules_dir, title, child)
             return
         self._fetch_closure(modules_dir, index, needed)
 
-    def _needed_module_titles(self, index: dict[str, dict], structure_text: str):
+    def _needed_module_titles(self, index: dict[str, dict], structure_text: str, base_dir=None):
         """Set of module titles the structure needs, or None to fall back to all."""
         try:
             from .sql import load_structure
-            tables = load_structure(structure_text, topology_only=True)
+            tables = load_structure(structure_text, base_dir=base_dir, topology_only=True)
         except Exception:
             return None
         needed: set[str] = set()

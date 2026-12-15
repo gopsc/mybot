@@ -170,7 +170,8 @@ def _articulated_transforms(parts, state):
         index = part["jointIndex"]
         if index is not None and 0 <= index < len(joints):
             axis = part["axis"]
-            delta = (joints[index] - part["zero"]) * (-1 if axis.startswith("-") else 1)
+            delta = ((joints[index] - part["zero"]) * (-1 if axis.startswith("-") else 1)
+                     * part.get("jointScale", 1.0))
             rest *= QQuaternion.fromAxisAndAngle(*_PART_AXES[axis[-1]], delta)
         transforms[part["id"]] = (position + rotation.rotatedVector(local), rotation * rest)
     result = {}
@@ -630,7 +631,9 @@ class RobotScene3D(QWidget):
             # gliding across a scene the user has already left behind.
             ok = self._snap_follow(state) and ok
         # Dynamic transforms are not scene descriptions: keep the orbit and nodes alive.
-        ok = self._set("instancePoses", state.get("instance_poses") or {}) and ok
+        poses = dict(state.get("instance_poses") or {})
+        poses.update(state.get("instance_world_poses") or {})
+        ok = self._set("instancePoses", poses) and ok
         parts = scene.get("articulatedParts") or ()
         ok = self._set("articulatedTransforms", _articulated_transforms(parts, state)) and ok
         angles = state.get("instance_joints") or {}

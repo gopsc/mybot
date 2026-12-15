@@ -361,7 +361,7 @@ TCP 可直接由 MT 控制：结构只配置 `name`、`host`、`port`，动作�
 
 ### 结构 SQL 导入公共 Reflex 和后台调度
 
-结构里写 `INCLUDE '_behavior.mt';`，只导入该文件里的命名 `@Reflex`，不执行顶层动作。普通 MT 可以按名调用，普通 Daemon 也可以定期无参调用。下面是 `demos/daemon_reflex/robot.sql` 的核心写法：
+结构里写 `INCLUDE '_behavior.mt';`，只导入该文件里的命名 `@Reflex`，不执行顶层动作。普通 MT 可以按名调用，普通 Daemon 也可以定期无参调用。`Daemon.target` 还接受相对结构目录／脚本根解析的 `.mt` 动作脚本路径（如 `scripts/walk-fl.mt`），每轮直接执行一次该脚本，无需改写成 Reflex。`INCLUDE 'file.sql';` 则会把另一份结构声明原样合并进来，可用于薄包装复用已有结构，例如 `demos/sim_spider/spider_scene.sql` 直接 `INCLUDE 'spider_sim.sql';` 后追加一条执行 `walk-fl.mt` 的 Daemon。下面是 `demos/daemon_reflex/robot.sql` 的核心写法：
 
 ```sql
 INCLUDE '_behavior.mt';

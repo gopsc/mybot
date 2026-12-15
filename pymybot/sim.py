@@ -241,6 +241,29 @@ def _solve_twist(count, sx, sz, sr2, sdx, sdz, sdxz):
     return (bx, bz, dyaw)
 
 
+def _axis_quaternion(axis, degrees):
+    half = math.radians(degrees) / 2.0
+    s, c = math.sin(half), math.cos(half)
+    return (c, *(component * s for component in axis))
+
+
+def _multiply_quaternions(left, right):
+    lw, (lx, ly, lz) = left[0], left[1:]
+    rw, (rx, ry, rz) = right[0], right[1:]
+    return (lw * rw - lx * rx - ly * ry - lz * rz,
+            lw * rx + rw * lx + ly * rz - lz * ry,
+            lw * ry + rw * ly + lz * rx - lx * rz,
+            lw * rz + rw * lz + lx * ry - ly * rx)
+
+
+def _pose_quaternion(pose):
+    """Pose to [w, x, y, z] with Qt's (pitch, -yaw, roll) scene convention."""
+    qy = _axis_quaternion((0.0, 1.0, 0.0), -math.degrees(pose["yaw"]))
+    qx = _axis_quaternion((1.0, 0.0, 0.0), math.degrees(pose["pitch"]))
+    qz = _axis_quaternion((0.0, 0.0, 1.0), math.degrees(pose["roll"]))
+    return list(_multiply_quaternions(_multiply_quaternions(qy, qx), qz))
+
+
 @dataclass
 class SimWorld:
     """A small deterministic world: pose, joint targets and a gimbal.
@@ -455,26 +478,31 @@ class SimWorld:
             raise ValueError("simulation step must be finite")
         dt = max(0.0, dt)
         with self._lock:
-            if self._engine is not None:
-                self._engine.step(self, dt)
-            else:
-                remaining = dt
-                while remaining > 1e-9:
-                    span = min(remaining, 1.0 / self.shape.physics.substep_hz)
-                    self._advance(span)
-                    remaining -= span
+            self._step_locked(dt)
+            for world in self.instance_worlds.values():
+                with world._lock:
+                    # Every structured actor shares the tick but keeps its own
+                    # physics and devices; it never advances the parent clock.
+                    world._step_locked(dt, clock=False)
+                    world.t = self.t
+                    world._last_strike, world._strikes = self._last_strike, self._strikes
+        return dt
+
+    def _step_locked(self, dt, *, clock=True):
+        if self._engine is not None:
+            self._engine.step(self, dt)
+        else:
+            remaining = dt
+            while remaining > 1e-9:
+                span = min(remaining, 1.0 / self.shape.physics.substep_hz)
+                self._advance(span)
+                remaining -= span
+        if clock:
             self.t += dt
             while self.t >= self._next_strike:
                 self._strikes += 1
                 self._last_strike = self._next_strike
                 self._next_strike += self._strike_interval()
-            for world in self.instance_worlds.values():
-                with world._lock:
-                    # Fixed-base actors share the tick, not the contact solver.
-                    world._advance_joints(dt)
-                    world.t = self.t
-                    world._last_strike, world._strikes = self._last_strike, self._strikes
-        return dt
 
     def _advance(self, span):
         before = [self._foot(leg) for leg in range(len(self.shape.legs))]
@@ -783,6 +811,28 @@ class SimWorld:
         with self._lock:
             return self._snapshot_locked()
 
+    def _instance_world_poses_locked(self):
+        """Raw poses of structured actor worlds; the caller holds ``self._lock``."""
+        result = {}
+        for ident, world in self.instance_worlds.items():
+            with world._lock:
+                # Legged models are unlocked around their standing reference:
+                # their local scene geometry already contains the standing
+                # height, so emitting the body-frame height would lift the
+                # whole instance off the floor by one extra body height.
+                lift = world.y - world.shape.physics.stand_height if world.shape.legs else world.y
+                result[ident] = {
+                    "position": [round(world.x, 4), round(lift, 4), round(world.z, 4)],
+                    "yaw": round(world.yaw, 4), "roll": round(world.roll, 4),
+                    "pitch": round(world.pitch, 4),
+                }
+        return result
+
+    def _instance_world_poses(self):
+        raw = self._instance_world_poses_locked()
+        return {ident: {"position": pose["position"], "quat": _pose_quaternion(pose)}
+                for ident, pose in raw.items()}
+
     def _snapshot_locked(self):
         """Build the full snapshot. The caller holds ``self._lock``."""
         gimbal = {}
@@ -809,7 +859,9 @@ class SimWorld:
                if self._engine is not None and self.shape.legs else {}),
             **({"instance_poses": self._engine.instance_poses()}
                if self._engine is not None and self.instances else {}),
-            **({"instance_joints": self.instance_joints()} if self.instance_worlds else {}),
+            **({"instance_joints": self.instance_joints(),
+                "instance_world_poses": self._instance_world_poses()}
+               if self.instance_worlds else {}),
         }
 
 
@@ -1226,7 +1278,8 @@ COMPONENT_REGISTRY = {
 
 
 def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
-                        simulated_only=False, instance_modules=None, module_resolver=None):
+                        simulated_only=False, instance_modules=None, module_resolver=None,
+                        structure_base=None):
     """Build a rig from a world spec: the body it simulates and its devices.
 
     Passing ``structure`` makes the structure the authority for the topology:
@@ -1241,7 +1294,8 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     instance it does not name is not started.
     """
     if structure is not None:
-        spec = apply_structure(spec, structure, bus_map=bus_map, simulated_only=simulated_only)
+        spec = apply_structure(spec, structure, bus_map=bus_map, simulated_only=simulated_only,
+                               structure_base=structure_base)
     if spec.shape is None:
         raise WorldSpecError("world spec carries no body shape")
     if structure is None:
@@ -1284,11 +1338,17 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
             if item.structure not in structures:
                 structures[item.structure] = read_file(item.structure, cap=64 * 1024)
             text = structures[item.structure]
-            local_spec = replace(item.source_spec, dt=world.dt, weather=world.weather, state={
-                **item.source_spec.state, **dict(zip("xyz", item.position)),
+            child_state = dict(item.source_spec.state)
+            child_state.update({
+                "x": item.position[0],
+                "y": float(item.source_spec.state.get("y", 0.0)) + float(item.position[1]),
+                "z": item.position[2],
                 "yaw": -math.radians(item.yaw_deg),
             })
-            child = build_rig_from_spec(local_spec, structure=text)
+            local_spec = replace(item.source_spec, dt=world.dt, weather=world.weather,
+                                 state=child_state)
+            child = build_rig_from_spec(local_spec, structure=text,
+                                        structure_base=item.structure.parent)
         except (OSError, SecurityError, ValueError) as exc:
             raise WorldSpecError(f"instance {item.id!r}: {exc}") from exc
         rig.instances[item.id] = (item.structure, text, child, modules)
@@ -1520,6 +1580,7 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
             from copy import copy
             model, qpos = copy(engine.model), engine.data.qpos.copy()
             instance_joints = world.instance_joints()
+            instance_world_poses = world._instance_world_poses_locked()
     pose = state.get("pose") or {}
     def gimbal_angle(joint_id, role, fallback):
         for joint in reversed(world.shape.joints):
@@ -1540,7 +1601,8 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
     if engine is not None:
         from .mujoco_camera import capture
         image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb,
-                        instance_joints, state["joints"], flash=flash, t=t)
+                        instance_joints, state["joints"], flash=flash, t=t,
+                        instance_world_poses=instance_world_poses)
         buffer = io.BytesIO()
         _camera_weather(Image.fromarray(image), weather, t).save(buffer, format="PNG")
         return buffer.getvalue()

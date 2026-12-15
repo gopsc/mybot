@@ -8,6 +8,13 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Structure `INCLUDE 'file.sql';` merges another structure declaration in place,
+  so a scene wrapper can reuse an existing structure (such as
+  `demos/sim_spider/spider_sim.sql`) without copying its tables. A `Daemon`
+  target may name a relative `.mt` action script (for example
+  `scripts/walk-fl.mt`) and runs it once per tick; structured scene instances
+  render with their standing-height offset removed so legged models rest on
+  the floor.
 - Simulator-only `motion` device (`[[devices]] type = "motion"`, `sim://` bus
   only) lets a structure SQL write the simulated body's forward/lateral speed,
   yaw rate and clearance through ordinary I²C registers. The velocity is held

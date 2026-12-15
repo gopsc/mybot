@@ -94,12 +94,16 @@ def test_serve_keeps_execution_rig_separate_from_preview():
         try:
             assert (await server.m_sim_preview(1, preview, cancel))["ok"]
             before = server.preview_rig
-            assert not before.devices()
+            assert [(row[1], row[3]) for row in before.devices()] == [("sim://spider", "MotionSim")]
             server.requests[2] = {"hooks": []}
             await server.m_session_activate(2, robot, cancel)
             active = server.active_rig
             assert active is server.robot.hal.sim is server.sim_rig()
-            assert active is not before and active.devices()
+            assert active is not before
+            active_devices = {row[1] for row in active.devices()}
+            assert "sim://spider" in active_devices
+            assert {row[3] for row in active.devices()} >= {"PCA9685Sim", "ServoBank"}
+            assert len(active.devices()) > len(before.devices())
             assert (await server.m_sim_preview(3, preview, cancel))["ok"]
             assert server.preview_rig is not before
             assert server.sim_rig() is active
@@ -269,6 +273,40 @@ def test_collision_demo_runs_the_push_script_and_fuxi_wave_daemon():
         assert poses["fuxi"]["position"] == [-0.08, 0.0, -0.46]
         assert daemon.wait_for_sample(timeout=4)["count"] >= 1
     assert not daemon._thread.is_alive()
+
+
+def test_structured_spider_scene_reuses_sim_structure_and_walk_script():
+    import math
+
+    from pymybot.world_spec import load_world_spec, parse_structure_topology
+
+    base = parse_structure_topology((DEMO / "spider_sim.sql").read_text(encoding="utf-8"))
+    scene = parse_structure_topology((DEMO / "spider_scene.sql").read_text(encoding="utf-8"),
+                                     base_dir=DEMO)
+    assert scene.servos == base.servos
+    assert scene.controllers == base.controllers
+    assert scene.buses == base.buses
+    assert scene.cameras == base.cameras
+    robot = Robot.from_file(DEMO / "spider_sim.sql", module_paths=MODULE_PATHS,
+                            world_spec=load_world_spec(DEMO.parent / "hero_world.toml"))
+    child = robot._instance_robots["spider"]
+    assert not robot.sim.snapshot()["instance_world_poses"]["spider"]["quat"][2]
+    with robot:
+        assert child.state == "Active"
+        daemon = child.registry.require("walk")
+        assert daemon.target == "scripts/walk-fl.mt"
+        first = daemon.wait_for_sample(timeout=8)
+        second = daemon.wait_for_sample(after=first["count"], timeout=8)
+        assert second["count"] != first["count"]
+        assert second["last"]["result"] == "OK"
+        snap = robot.sim.snapshot()
+        pose = snap["instance_world_poses"]["spider"]
+        assert math.hypot(pose["position"][0] + 0.85, pose["position"][2] - 0.18) > 0.03
+        assert abs(pose["position"][1]) < 0.05
+        assert any(abs(value) > 1e-4 for value in pose["quat"][1:])
+        assert len(snap["instance_joints"]["spider"]) == 14
+    assert not daemon._thread.is_alive()
+    assert child.state == "Inactive"
 
 
 def test_autonomous_start_failure_stops_waiting_daemons(monkeypatch):

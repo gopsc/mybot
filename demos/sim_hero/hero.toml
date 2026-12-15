@@ -26,65 +26,71 @@ camera_height = 1.03
 camera_pitch = -4.0
 
 [view.articulated_parts]
-left_boot = { primitive = "sphere", position = [0.105, 0.075, 0.005], scale = [1.05, 0.58, 1.42], color = "#514b45" }
-right_boot = { primitive = "sphere", position = [-0.105, 0.075, 0.005], scale = [1.05, 0.58, 1.42], color = "#514b45" }
-left_ankle = { primitive = "cylinder", position = [0.105, 0.145, 0], scale = [0.56, 0.66, 0.56], color = "#393735" }
-right_ankle = { primitive = "cylinder", position = [-0.105, 0.145, 0], scale = [0.56, 0.66, 0.56], color = "#393735" }
-left_wrap = { primitive = "cube", position = [0.105, 0.23, 0], scale = [0.78, 0.22, 0.64], color = "#6f6254" }
-right_wrap = { primitive = "cube", position = [-0.105, 0.23, 0], scale = [0.78, 0.22, 0.64], color = "#6f6254" }
-left_trouser = { primitive = "sphere", position = [0.105, 0.565, -0.005], scale = [1.02, 4.95, 1.08], color = "#292b2c" }
-right_trouser = { primitive = "sphere", position = [-0.105, 0.565, -0.005], scale = [1.02, 4.95, 1.08], color = "#292b2c" }
+# Boot soles sit at local Y=0. The shins overlap both boots and trousers.
+left_boot = { primitive = "sphere", position = [0.105, 0.049, 0.052], scale = [1.1, 0.98, 2.4], color = "#514b45" }
+right_boot = { primitive = "sphere", position = [-0.105, 0.049, 0.012], scale = [1.1, 0.98, 2.4], color = "#514b45" }
+left_ankle = { primitive = "cylinder", position = [0.105, 0.177, 0], scale = [0.84, 2.58, 0.88], color = "#393735" }
+right_ankle = { primitive = "cylinder", position = [-0.105, 0.177, -0.03], scale = [0.84, 2.58, 0.88], color = "#393735" }
+left_wrap = { parent = "left_ankle", primitive = "cylinder", position = [0, -0.034, 0], rotation = [0, 0, 8], scale = [0.89, 0.36, 0.93], color = "#6f6254" }
+right_wrap = { parent = "right_ankle", primitive = "cylinder", position = [0, -0.034, 0], rotation = [0, 0, -8], scale = [0.89, 0.36, 0.93], color = "#6f6254" }
+left_trouser = { primitive = "sphere", position = [0.105, 0.55, 0], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
+right_trouser = { primitive = "sphere", position = [-0.105, 0.55, -0.016], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
 robe_back = { primitive = "cube", position = [0, 0.525, -0.075], scale = [3.32, 6.65, 0.3], color = "#343432" }
 robe_left_panel = { primitive = "cube", position = [0.105, 0.49, 0.064], scale = [1.47, 5.8, 0.3], color = "#45423d" }
 robe_right_panel = { primitive = "cube", position = [-0.105, 0.46, 0.071], scale = [1.42, 5.55, 0.31], color = "#393a39" }
 robe_front_fold = { primitive = "cube", position = [0.015, 0.47, 0.093], scale = [0.72, 5.25, 0.19], color = "#25292a" }
-waist_wrap = { primitive = "cylinder", position = [0, 0.855, 0], scale = [1.72, 0.48, 1.3], color = "#4b4036" }
-belt_lower = { primitive = "cube", position = [0, 0.884, 0.092], scale = [3.08, 0.13, 0.2], color = "#292b2a" }
-belt_upper = { primitive = "cube", position = [0, 0.925, 0.092], scale = [3.04, 0.11, 0.2], color = "#565047" }
-belt_buckle = { primitive = "cube", position = [0.012, 0.886, 0.205], scale = [0.4, 0.31, 0.08], color = "#a1875e" }
-pouch = { primitive = "sphere", position = [-0.235, 0.69, 0.16], scale = [0.62, 0.83, 0.48], color = "#554537" }
-rope_loop_a = { primitive = "cylinder", position = [0.18, 0.685, 0.178], scale = [0.2, 0.72, 0.2], color = "#a18a68" }
-jar_a = { primitive = "cylinder", position = [0.085, 0.68, 0.19], scale = [0.17, 0.76, 0.17], color = "#d0bd91" }
-jar_b = { primitive = "cylinder", position = [0.145, 0.66, 0.2], scale = [0.15, 0.62, 0.15], color = "#b9a783" }
-shirt = { primitive = "sphere", position = [0, 1.105, 0], scale = [3.23, 4.68, 1.67], color = "#635d53" }
-tunic_front = { primitive = "cube", position = [0, 1.095, 0.083], scale = [2.74, 4.38, 0.2], color = "#554f48" }
-collar_left = { primitive = "cube", position = [0.045, 1.285, 0.164], scale = [0.37, 2.72, 0.16], color = "#343f42" }
-collar_right = { primitive = "cube", position = [-0.045, 1.275, 0.171], scale = [0.37, 2.7, 0.16], color = "#313c40" }
-collar_trim_left = { primitive = "cube", position = [0.083, 1.285, 0.249], scale = [0.075, 2.72, 0.045], color = "#88704e" }
-collar_trim_right = { primitive = "cube", position = [-0.083, 1.275, 0.255], scale = [0.075, 2.7, 0.045], color = "#88704e" }
-neck = { primitive = "cylinder", position = [0, 1.405, 0], scale = [0.62, 0.82, 0.62], color = "#9b715b" }
-head = { primitive = "sphere", position = [0, 1.555, 0.035], scale = [1.12, 1.48, 0.92], color = "#b58b70" }
-hair_cap = { primitive = "sphere", position = [0, 1.655, 0.018], scale = [1.17, 0.72, 0.99], color = "#17191a" }
-hair_back = { primitive = "sphere", position = [0, 1.49, -0.09], scale = [1.08, 1.82, 0.7], color = "#1b1b1b" }
-hair_bun = { primitive = "sphere", position = [0, 1.92, -0.025], scale = [0.5, 0.51, 0.48], color = "#17191a" }
-hair_pin = { primitive = "cylinder", position = [0, 1.96, -0.01], scale = [0.06, 1.18, 0.06], color = "#88704e" }
-hair_lock_left = { primitive = "sphere", position = [0.075, 1.48, -0.005], scale = [0.22, 1.48, 0.36], color = "#1b1c1c" }
-hair_lock_right = { primitive = "sphere", position = [-0.075, 1.48, -0.005], scale = [0.22, 1.48, 0.36], color = "#1b1c1c" }
-brow_left = { primitive = "cube", position = [0.235, 1.6, 0.227], scale = [0.4, 0.075, 0.08], color = "#332a25" }
-brow_right = { primitive = "cube", position = [-0.235, 1.6, 0.227], scale = [0.4, 0.075, 0.08], color = "#332a25" }
-eye_left = { primitive = "sphere", position = [0.225, 1.555, 0.237], scale = [0.25, 0.075, 0.055], color = "#211e1c" }
-eye_right = { primitive = "sphere", position = [-0.225, 1.555, 0.237], scale = [0.25, 0.075, 0.055], color = "#211e1c" }
-nose = { primitive = "sphere", position = [0, 1.525, 0.255], scale = [0.15, 0.3, 0.18], color = "#b58b70" }
-mouth = { primitive = "cube", position = [0, 1.438, 0.235], scale = [0.28, 0.045, 0.035], color = "#704d42" }
-scar_left = { primitive = "cube", position = [0.34, 1.515, 0.228], scale = [0.06, 0.44, 0.035], color = "#79564a" }
-left_sleeve = { primitive = "sphere", position = [0.218, 1.235, 0], scale = [1.34, 1.22, 1.33], color = "#514e48" }
-right_sleeve = { primitive = "sphere", position = [-0.218, 1.235, 0], scale = [1.34, 1.22, 1.33], color = "#514e48" }
-left_sleeve_band = { primitive = "cylinder", position = [0.252, 1.185, 0], scale = [0.73, 0.16, 0.73], color = "#354247" }
-right_sleeve_band = { primitive = "cylinder", position = [-0.252, 1.185, 0], scale = [0.73, 0.16, 0.73], color = "#354247" }
-left_arm_pivot = { position = [0.265, 1.205, 0] }
-left_upper_arm = { parent = "left_arm_pivot", primitive = "sphere", position = [0.12, -0.115, 0.005], scale = [0.68, 2.2, 0.68], color = "#a77f65" }
-left_elbow = { parent = "left_arm_pivot", position = [0.235, -0.235, 0] }
-left_forearm = { parent = "left_elbow", primitive = "sphere", position = [0.05, -0.095, 0.015], scale = [0.58, 1.92, 0.57], color = "#a77f65" }
-left_wrap_1 = { parent = "left_elbow", primitive = "cube", position = [0.05, -0.105, 0.08], scale = [0.66, 0.2, 0.64], color = "#49423a" }
-left_wrap_2 = { parent = "left_elbow", primitive = "cube", position = [0.05, -0.165, 0.08], scale = [0.66, 0.18, 0.64], color = "#716153" }
-left_hand = { parent = "left_elbow", primitive = "sphere", position = [0.05, -0.205, 0.025], scale = [0.45, 0.55, 0.38], color = "#a77f65" }
-right_arm_pivot = { position = [-0.265, 1.205, 0] }
-right_upper_arm = { parent = "right_arm_pivot", primitive = "sphere", position = [-0.12, -0.115, 0.005], scale = [0.68, 2.2, 0.68], color = "#a77f65" }
-right_elbow = { parent = "right_arm_pivot", position = [-0.235, -0.235, 0] }
-right_forearm = { parent = "right_elbow", primitive = "sphere", position = [-0.05, -0.095, 0.015], scale = [0.58, 1.92, 0.57], color = "#a77f65" }
-right_wrap_1 = { parent = "right_elbow", primitive = "cube", position = [-0.05, -0.105, 0.08], scale = [0.66, 0.2, 0.64], color = "#49423a" }
-right_wrap_2 = { parent = "right_elbow", primitive = "cube", position = [-0.05, -0.165, 0.08], scale = [0.66, 0.18, 0.64], color = "#716153" }
-right_hand = { parent = "right_elbow", primitive = "sphere", position = [-0.05, -0.205, 0.025], scale = [0.45, 0.55, 0.38], color = "#a77f65" }
+robe_core = { primitive = "cylinder", position = [0, 0.534, 0], scale = [3.48, 6.18, 1.68], color = "#303233" }
+waist_wrap = { primitive = "cylinder", position = [0, 0.87, 0], scale = [3.68, 1.28, 2.12], color = "#4b4036" }
+belt_lower = { primitive = "cube", position = [0, 0.851, 0.101], scale = [3.08, 0.22, 0.2], color = "#292b2a" }
+belt_upper = { primitive = "cube", position = [0, 0.902, 0.103], scale = [3.04, 0.16, 0.2], color = "#665749" }
+belt_buckle = { parent = "belt_lower", primitive = "cube", position = [0.012, 0.017, 0.012], scale = [0.47, 0.42, 0.1], color = "#a1875e" }
+pouch = { parent = "belt_lower", primitive = "sphere", position = [-0.131, -0.053, 0.004], scale = [0.93, 1.31, 0.65], color = "#554537" }
+rope_loop_a = { parent = "belt_lower", primitive = "cylinder", position = [0.104, -0.024, 0.009], scale = [0.19, 0.83, 0.19], color = "#a18a68" }
+jar_a = { parent = "belt_lower", primitive = "cylinder", position = [0.079, -0.051, 0.01], scale = [0.28, 1.0, 0.28], color = "#d0bd91" }
+jar_b = { parent = "belt_lower", primitive = "cylinder", position = [0.131, -0.043, 0.01], scale = [0.24, 0.88, 0.24], color = "#b9a783" }
+shirt = { primitive = "sphere", position = [0, 1.128, 0], scale = [4.0, 5.48, 2.18], color = "#484847" }
+tunic_front = { primitive = "cube", position = [0, 1.106, 0.086], scale = [2.74, 4.38, 0.49], color = "#554f48" }
+collar_left = { primitive = "cube", position = [0.025, 1.227, 0.115], rotation = [0, 0, -34], scale = [0.49, 3.0, 0.18], color = "#343f42" }
+collar_right = { primitive = "cube", position = [-0.005, 1.202, 0.121], rotation = [0, 0, 34], scale = [0.49, 3.56, 0.23], color = "#313c40" }
+collar_trim_left = { parent = "collar_left", primitive = "cube", position = [0.018, 0, 0.009], scale = [0.065, 3.0, 0.04], color = "#88704e" }
+collar_trim_right = { parent = "collar_right", primitive = "cube", position = [-0.018, 0, 0.012], scale = [0.065, 3.56, 0.04], color = "#88704e" }
+neck = { primitive = "cylinder", position = [0, 1.4, 0.008], scale = [1.05, 1.72, 1.03], color = "#9b715b" }
+
+# Face offsets are local to the head (radii 82, 113, 89 mm).
+head = { primitive = "sphere", position = [0, 1.554, 0.027], scale = [1.64, 2.26, 1.78], color = "#bd9072" }
+hair_cap = { parent = "head", primitive = "sphere", position = [0, 0.071, -0.012], rotation = [-12, 0, 0], scale = [1.78, 1.15, 1.94], color = "#17191a" }
+hair_back = { parent = "head", primitive = "sphere", position = [0, -0.068, -0.077], rotation = [9, 0, 0], scale = [1.53, 3.48, 1.05], color = "#1b1b1b" }
+hair_bun = { parent = "head", primitive = "sphere", position = [0, 0.143, -0.036], scale = [0.91, 0.88, 0.92], color = "#17191a" }
+hair_pin = { parent = "hair_bun", primitive = "cylinder", position = [0, 0.003, 0], rotation = [0, 0, 79], scale = [0.085, 1.62, 0.085], color = "#a58a59" }
+hair_lock_left = { parent = "head", primitive = "sphere", position = [0.073, -0.009, 0.032], rotation = [-8, 0, 6], scale = [0.26, 1.98, 0.52], color = "#1b1c1c" }
+hair_lock_right = { parent = "head", primitive = "sphere", position = [-0.073, -0.009, 0.032], rotation = [-8, 0, -6], scale = [0.26, 1.98, 0.52], color = "#1b1c1c" }
+brow_left = { parent = "head", primitive = "cube", position = [0.031, 0.024, 0.079], rotation = [0, 24, 11], scale = [0.36, 0.075, 0.087], color = "#332a25" }
+brow_right = { parent = "head", primitive = "cube", position = [-0.031, 0.024, 0.079], rotation = [0, -24, -11], scale = [0.36, 0.075, 0.087], color = "#332a25" }
+eye_left = { parent = "head", primitive = "sphere", position = [0.031, 0.005, 0.082], rotation = [0, 24, 4], scale = [0.27, 0.091, 0.093], color = "#211e1c" }
+eye_right = { parent = "head", primitive = "sphere", position = [-0.031, 0.005, 0.082], rotation = [0, -24, -4], scale = [0.27, 0.091, 0.093], color = "#211e1c" }
+nose = { parent = "head", primitive = "sphere", position = [0, -0.014, 0.088], rotation = [-12, 0, 0], scale = [0.17, 0.36, 0.21], color = "#ae7c60" }
+mouth = { parent = "head", primitive = "cube", position = [0, -0.048, 0.08], rotation = [20, 0, 0], scale = [0.33, 0.049, 0.058], color = "#704d42" }
+scar_left = { parent = "head", primitive = "cube", position = [0.043, -0.021, 0.073], rotation = [10, 35, -22], scale = [0.032, 0.27, 0.05], color = "#79564a" }
+
+# Both arm chains run down local -Y; elbow angles are relative to the shoulder.
+left_arm_pivot = { position = [0.181, 1.254, 0], rotation = [0, 0, 11] }
+left_sleeve = { parent = "left_arm_pivot", primitive = "sphere", position = [0, -0.054, 0], scale = [1.68, 2.71, 1.86], color = "#514e48" }
+left_sleeve_band = { parent = "left_arm_pivot", primitive = "cylinder", position = [0, -0.146, 0], scale = [1.34, 0.35, 1.47], color = "#354247" }
+left_upper_arm = { parent = "left_arm_pivot", primitive = "sphere", position = [0, -0.223, 0], scale = [0.89, 2.69, 0.91], color = "#a77f65" }
+left_elbow = { parent = "left_arm_pivot", position = [0, -0.33, 0], rotation = [0, 0, 116] }
+left_forearm = { parent = "left_elbow", primitive = "sphere", position = [0, -0.098, 0], scale = [0.75, 2.49, 0.78], color = "#a77f65" }
+left_wrap_1 = { parent = "left_elbow", primitive = "cylinder", position = [0, -0.124, 0], scale = [0.81, 0.56, 0.83], color = "#49423a" }
+left_wrap_2 = { parent = "left_elbow", primitive = "cylinder", position = [0, -0.166, 0], scale = [0.72, 0.29, 0.74], color = "#716153" }
+left_hand = { parent = "left_elbow", primitive = "sphere", position = [0, -0.202, 0], rotation = [0, 0, -127], scale = [0.73, 0.96, 0.72], color = "#a77f65" }
+right_arm_pivot = { position = [-0.181, 1.254, 0], rotation = [0, 0, -11] }
+right_sleeve = { parent = "right_arm_pivot", primitive = "sphere", position = [0, -0.054, 0], scale = [1.68, 2.71, 1.86], color = "#514e48" }
+right_sleeve_band = { parent = "right_arm_pivot", primitive = "cylinder", position = [0, -0.146, 0], scale = [1.34, 0.35, 1.47], color = "#354247" }
+right_upper_arm = { parent = "right_arm_pivot", primitive = "sphere", position = [0, -0.223, 0], scale = [0.89, 2.69, 0.91], color = "#a77f65" }
+right_elbow = { parent = "right_arm_pivot", position = [0, -0.33, 0], rotation = [-19, 0, 16] }
+right_forearm = { parent = "right_elbow", primitive = "sphere", position = [0, -0.119, 0], scale = [0.75, 2.88, 0.78], color = "#a77f65" }
+right_wrap_1 = { parent = "right_elbow", primitive = "cylinder", position = [0, -0.147, 0], scale = [0.81, 0.66, 0.83], color = "#49423a" }
+right_wrap_2 = { parent = "right_elbow", primitive = "cylinder", position = [0, -0.197, 0], scale = [0.72, 0.33, 0.74], color = "#716153" }
+right_hand = { parent = "right_elbow", primitive = "sphere", position = [0, -0.255, 0], scale = [0.67, 1.16, 0.74], color = "#a77f65" }
 spear_shaft = { primitive = "cylinder", position = [0.405, 1.035, -0.015], scale = [0.075, 20.6, 0.075], color = "#554334" }
 spear_grip = { primitive = "cylinder", position = [0.405, 1.05, 0.004], scale = [0.12, 2.55, 0.12], color = "#80684d" }
 spear_neck = { primitive = "cylinder", position = [0.405, 1.94, -0.015], scale = [0.15, 0.55, 0.15], color = "#69635b" }

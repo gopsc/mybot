@@ -15,6 +15,18 @@ def _yaw(angle):
     return np.array([[c, 0., s], [0., 1., 0.], [-s, 0., c]])
 
 
+def _pose_rotation(pose):
+    """Matrix for a structured actor pose with the same Euler axes as Qt."""
+    angle = math.radians(pose["yaw"])
+    pitch = math.radians(pose["pitch"])
+    roll = math.radians(pose["roll"])
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cr, sr = math.cos(roll), math.sin(roll)
+    rx = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]])
+    rz = np.array([[cr, -sr, 0], [sr, cr, 0], [0, 0, 1]])
+    return _yaw(-angle) @ rx @ rz
+
+
 def _part_transforms(nodes, joints, t=0.0):
     """Resolve visual nodes with Qt's yaw × pitch × roll convention."""
     from .world_spec import visual_rotation
@@ -33,7 +45,8 @@ def _part_transforms(nodes, joints, t=0.0):
         index = part["jointIndex"]
         if index is not None:
             axis = part["axis"]
-            delta = math.radians(joints[index] - part["zero"]) * (-1 if axis.startswith("-") else 1)
+            delta = (math.radians(joints[index] - part["zero"])
+                     * (-1 if axis.startswith("-") else 1) * part.get("jointScale", 1.0))
             c, s = math.cos(delta), math.sin(delta)
             rotation = rotation @ {"x": ((1, 0, 0), (0, c, -s), (0, s, c)),
                                    "y": ((c, 0, s), (0, 1, 0), (-s, 0, c)),
@@ -47,7 +60,8 @@ def _instance_nodes(item):
     return item.source_spec.view.articulated_parts if item.source_spec else {}
 
 
-def _visuals(mj, model, scene, data, world, palette, angles, primary_joints, t=0.0):
+def _visuals(mj, model, scene, data, world, palette, angles, primary_joints, t=0.0,
+             instance_world_poses=None):
     """Add display parts only; they never add mass or collision surfaces."""
     from .mujoco_backend import part_mesh_name, robot_surface, texture_material
 
@@ -107,9 +121,12 @@ def _visuals(mj, model, scene, data, world, palette, angles, primary_joints, t=0
             add(kind, size, pos, rotation, part["color"])
 
     for i, item in enumerate(world.instances):
+        pose = (instance_world_poses or {}).get(item.id)
         if item.rigid_body is not None:
             body = data.body(f"instance{i}")
             origin, rot = body.xpos, body.xmat.reshape(3, 3)
+        elif pose is not None:
+            origin, rot = np.asarray(pose["position"]), _pose_rotation(pose)
         else:
             origin, rot = np.asarray(item.position), _yaw(math.radians(item.yaw_deg))
         for part in item.parts.values():
@@ -150,7 +167,7 @@ def _visuals(mj, model, scene, data, world, palette, angles, primary_joints, t=0
 
 
 def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette, instance_joints,
-            primary_joints=(), *, flash=0.0, t=0.0):
+            primary_joints=(), *, flash=0.0, t=0.0, instance_world_poses=None):
     if settings.focal_scale <= 0 or settings.near <= 0:
         raise ValueError("MuJoCo camera requires positive focal_scale and near")
     # Modify only the camera's model copy, never the live solver or skybox.
@@ -219,7 +236,8 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     with _GL, renderer_type(model, height=height, width=width, max_geom=count) as renderer:
         renderer.update_scene(data, scene_option=option)
         scene = renderer.scene
-        _visuals(mj, model, scene, data, world, palette, instance_joints, primary_joints, t)
+        _visuals(mj, model, scene, data, world, palette, instance_joints, primary_joints, t,
+                 instance_world_poses)
         for cam in scene.camera:
             cam.pos[:], cam.forward[:], cam.up[:] = origin, forward, up
             cam.frustum_near, cam.frustum_far = near, max(near + 1, settings.grid_extent * 3)

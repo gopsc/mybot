@@ -628,8 +628,8 @@ class RobotExecutor:
                     return _PinnedExpander(library.path, library, lambda: self._check(deadline))
 
                 extra["structure_expander"] = library_expander
-            self._robot = self._factory(sql, module_paths=self._module_paths, **extra,
-                                        camera_src_root=self._camera_src_root,
+            self._robot = self._factory(sql, module_paths=self._module_paths, base_dir=self._structure_base,
+                                        **extra, camera_src_root=self._camera_src_root,
                                         stop_event=self._stop, allow_hardware=self._allow_hardware,
                                         vars=self._vars, sim=self._sim)
         # Construction may already have consumed the whole budget; do not

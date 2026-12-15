@@ -171,7 +171,7 @@ def _resolve_dnfs(params, robot, module_paths):
             str(layout.bindings) if layout.bindings else None)
 
 
-def _world_rig(world_path, structure_text, *, cached_world=False):
+def _world_rig(world_path, structure_text, *, cached_world=False, structure_base=None):
     """Build a candidate world without publishing it."""
     from .sim import build_rig, build_rig_from_spec, build_robot_rig
     from .world_spec import WorldSpecError, load_world_spec
@@ -184,7 +184,8 @@ def _world_rig(world_path, structure_text, *, cached_world=False):
                 modules = {item.id: {p.relative_to(item.structure.parent).as_posix(): p
                                      for p in item.structure.parent.rglob("*") if p.is_file()}
                            for item in world.instances if item.structure is not None}
-            return build_rig_from_spec(world, structure=structure_text, instance_modules=modules)
+            return build_rig_from_spec(world, structure=structure_text, instance_modules=modules,
+                                       structure_base=structure_base)
         if structure_text is not None:
             return build_robot_rig(structure_text)
         return build_rig("spider")
@@ -444,7 +445,8 @@ class Server:
                 else:
                     cached_world = False
                 text = await asyncio.to_thread(read_file, path)
-                sim = await asyncio.to_thread(_world_rig, key["world"], text, cached_world=cached_world)
+                sim = await asyncio.to_thread(_world_rig, key["world"], text, cached_world=cached_world,
+                                              structure_base=Path(path).parent)
                 if generation != self.gui_generation or cancel.is_set() or self.closing:
                     raise RpcError(CANCELLED, "Superseded structure selection")
                 executor = RobotExecutor(path, module_paths=key["modulePaths"] or None,
@@ -549,7 +551,8 @@ class Server:
         def activate():
             path = Path(robot_path).absolute()
             text = read_file(path)
-            sim = _world_rig(world_path, text, cached_world=cached_world)
+            sim = _world_rig(world_path, text, cached_world=cached_world,
+                             structure_base=path.parent)
             robot = Robot(text, module_paths=module_paths, camera_src_root=camera,
                           allow_hardware=allow_hardware, vars=bindings, sim=sim,
                           base_dir=scripts_dir if from_dnfs else path.parent)
@@ -814,7 +817,8 @@ class Server:
             except OSError as exc:
                 if not world_path:
                     raise RpcError(INVALID_PARAMS, f"cannot read robot {robot}: {exc}") from None
-        sim = await asyncio.to_thread(_world_rig, world_path, structure, cached_world=cached_world)
+        sim = await asyncio.to_thread(_world_rig, world_path, structure, cached_world=cached_world,
+                                      structure_base=Path(robot).parent if robot else None)
         if request != self._preview_request or cancel.is_set():
             return {"ok": False, "reason": "preview superseded or cancelled"}
         self.preview_rig = sim
@@ -854,7 +858,8 @@ class Server:
                 key = (state["joints"], state["pose"], state["gimbal"], state["contact"],
                        state["velocity"], state["objects"], state["scene"],
                        state.get("instance_poses"), state.get("robot_geometry"), state.get("claws"),
-                       state.get("instance_joints"), state.get("weather"),
+                       state.get("instance_joints"), state.get("instance_world_poses"),
+                       state.get("weather"),
                        state["t"] if (state["scene"].get("timeAnimated") or
                                       (state.get("weather") or {}).get("rain_mm_h")) else None)
                 if key != last:
@@ -1097,7 +1102,8 @@ class Server:
             else:
                 structure = await asyncio.to_thread(read_file, key["robot"]) if key.get("robot") else None
                 sim = await asyncio.to_thread(_world_rig, key.get("world"), structure,
-                                              cached_world=key.get("cachedWorld", False))
+                                              cached_world=key.get("cachedWorld", False),
+                                              structure_base=Path(key["robot"]).parent if key.get("robot") else None)
             executor = RobotExecutor(key["robot"], module_paths=key["modulePaths"] or None,
                                      camera_src_root=key["cameraSrcDir"], scripts_dir=key["scriptsDir"],
                                      structure_base=key["scriptsDir"] if "dnfsRoot" in key else None,

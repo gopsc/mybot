@@ -198,6 +198,16 @@ kv = 0.009
 # 设备、通道绑定、关节都来自结构 SQL：
 #   pose-0 (0x40, sim://imu) · servo-0 (0x20, sim://servo)
 #   pca9685-0 (0x40, sim://spider) + 14 路通道 -> s1..s14
+# 仅模拟器可用的机身速度器件：结构里的 Motion/Steer 表通过它写入保持速度。
+[[devices]]
+id = "motion"
+type = "motion"
+bus = "i2c"
+path = "sim://spider"
+address = "0x30"
+base = "0x30"
+max_speed = 1.0
+max_yaw_rate = 120.0
 
 # 4 个地面标记：贴着机身四角，公转时能看出地面在动。
 [[props]]

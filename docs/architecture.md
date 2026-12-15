@@ -129,9 +129,13 @@ Key invariants:
   are thread-local. Drivers used as targets must support serialized calls from
   different threads. Hot SQL pauses new ticks while changing the registry.
 - Structure `INCLUDE 'file.mt';` loads named Reflex definitions only, not
-  top-level actions or scalars. Hardware bindings win over script-local Reflexes,
-  which win over the structure library. The library is pinned for the lifetime
-  of the loaded structure and contributes to the compiler cache key.
+  top-level actions or scalars; `INCLUDE 'file.sql';` merges another structure
+  declaration (recursively, with cycle detection) so thin scene wrappers can
+  reuse an existing structure without copying it. Hardware bindings win over
+  script-local Reflexes, which win over the structure library. The library is
+  pinned for the lifetime of the loaded structure and contributes to the
+  compiler cache key. A `Daemon` target may also name a relative `.mt` action
+  script, executed once per tick under the same script and path rules.
 - An exception after an action starts is latched as “result unknown”; the
   runtime never claims a rollback.
 

@@ -50,6 +50,8 @@ dnfs 运行时不会加载 `sim_spider/modules`（旧 Python 驱动节点保留�
 | 文件 | 作用 |
 | --- | --- |
 | `spider_sim.sql` | `sim://spider` 总线 + PCA9685 + 14 路舵机 + Timer + 相机，与真机结构同构 |
+| `spider_scene.sql` | 场景附属实例用的薄包装：`INCLUDE 'spider_sim.sql';` 并追加 `Daemon` 周期执行 `walk-fl.mt` |
+| `scripts/walk-fl.mt` | 标准舵机列名的前进爬行步态动作脚本，可由 Daemon 直接周期执行 |
 | `modules/Camera.py` | 离线测试用的仿真相机（dnfs 运行时改用操作员映射的相机驱动） |
 | `modules/Motion.py` | 仅模拟器可用的移动驱动：向 world 的 `motion` 器件写前进/侧向速度与离地高度（只写动作里出现的轴） |
 | `modules/Steer.py` | 仅模拟器可用的转向驱动：向同一个 `motion` 器件写偏航角速度（`yaw_rate`/`turn` 有符号，正值左转；或用 `left`/`right` 无符号列） |
@@ -115,6 +117,37 @@ python -m pymybot run --source dnfs --robot sim-spider --input <script-subdir>/h
 python -m pymybot check --source filesystem \
   --robot demos/sim_spider/spider_sim.sql \
   --module-path demos/sim_spider/modules --module-path tests/fixtures/basic
+```
+
+## 场景中的结构化蜘蛛（复用结构 SQL 与动作脚本）
+
+`spider_scene.sql` 只是场景附属实例的薄包装：原样 `INCLUDE 'spider_sim.sql';`（14 路舵机、
+PCA9685、`sim://spider` 总线与相机），不复制任何设备或关节定义；随后只追加一条普通 Daemon：
+
+```sql
+INCLUDE 'spider_sim.sql';
+
+CREATE TABLE Daemon (name String, target String, interval Number);
+INSERT INTO Daemon (name, target, interval) VALUES ('walk', 'scripts/walk-fl.mt', 1);
+```
+
+`Daemon.target` 可以是已声明的驱动、公共 Reflex，或相对结构目录／脚本根解析的 `.mt` 动作脚本
+路径。这里直接周期执行 `scripts/walk-fl.mt`：脚本使用真实舵机列名 `s1.A … s14.A` 与 `spk.delay`，
+通过 `spider_sim.sql` 的舵机→PCA9685→仿真链路行走，不另造步态。结束后等待 `interval`
+毫秒再次执行；脚本内 `spk.delay` 控制每个步态节拍。
+
+[`demos/hero_world.toml`](../hero_world.toml) 把英雄作为主实例、蜘蛛放在地面 `y = 0`，并挂载
+`spider_scene.sql` 附属实例。父世界每个 tick 会用蜘蛛自己的 `SimWorld` 推进关节、支撑、倾斜、
+摩擦和舵机目标，快照通过 `instance_joints` 与 `instance_world_poses` 输出给 Qt 和 MuJoCo 图传；
+腿部模型输出姿态时已扣掉机身站立基准高度，静止时脚爪落在地面，不会把机身高度再叠加一次。
+GUI 启动示例：
+
+```sh
+python -m pymybot gui --source filesystem \
+  --robot demos/sim_spider/spider_sim.sql \
+  --world demos/hero_world.toml \
+  --module-path demos/sim_spider/modules \
+  --module-path tests/fixtures/basic
 ```
 
 ## 仿真相机

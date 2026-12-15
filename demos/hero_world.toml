@@ -14,12 +14,20 @@ substep_hz = 120
 
 [view]
 background_color = "#a7a5a0"
-camera_distance = 3.65
-camera_height = 1.03
-camera_pitch = -4.0
+camera_distance = 4.4
+camera_height = 1.05
+camera_pitch = -8.0
 
 [[instances]]
 id = "hero"
 model = "sim_hero/hero.toml"
 position = [0.0, 0.0, 0.0]
+yaw_deg = 0
+
+# The sidekick spider runs its own structure, servos and motion devices.
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_scene.sql"
+position = [-0.85, 0.0, 0.18]
 yaw_deg = 0

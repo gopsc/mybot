@@ -172,10 +172,11 @@ def _specs(matrix: Matrix, env: _PathEnv) -> list[tuple[str, int]]:
     return specs
 
 
-def validate_include_path(requested: str) -> None:
+def validate_include_path(requested: str, *, sql: bool = False) -> None:
     """Shared, filesystem-independent check for SQL and MT include paths."""
+    kind = ".mt or .sql" if sql else ".mt"
     if not isinstance(requested, str) or not requested or "\0" in requested or "\\" in requested or ":" in requested:
-        raise ScriptError("Include path must be a relative .mt path without NUL, ':' or backslashes")
+        raise ScriptError(f"Include path must be a relative {kind} path without NUL, ':' or backslashes")
     if len(requested) > MAX_PATH_CHARS:
         raise ScriptError("Include path is too long")
     win = PureWindowsPath(requested)
@@ -183,7 +184,10 @@ def validate_include_path(requested: str) -> None:
         raise ScriptError("Include absolute path rejected")
     if any(part in {"", ".", ".."} for part in requested.split("/")):
         raise ScriptError("Include path must not traverse outside its base or contain empty/dot segments")
-    if not requested.endswith(".mt"):
+    suffixes = (".mt", ".sql") if sql else (".mt",)
+    if not requested.endswith(suffixes):
+        if sql:
+            raise ScriptError("SQL INCLUDE only accepts relative .mt or .sql paths")
         raise ScriptError("Include/Merge only accepts relative .mt scripts (after evaluating any path expression)")
 
 
@@ -209,11 +213,11 @@ class _Expander:
         self.visited: set[Path] = set()
         self.dependencies: set[Path] = set()
 
-    def path(self, base: Path, requested: str, depth: int) -> Path:
+    def path(self, base: Path, requested: str, depth: int, *, sql: bool = False) -> Path:
         self.count += 1
         if self.count > MAX_INCLUDES or depth > MAX_INCLUDE_DEPTH:
             raise ScriptError(f"Include/Merge exceeds the row/depth limit of {MAX_INCLUDES}")
-        validate_include_path(requested)
+        validate_include_path(requested, sql=sql)
         path = base.joinpath(*requested.split("/"))
         self.check_path(path)
         self.dependencies.add(path)
