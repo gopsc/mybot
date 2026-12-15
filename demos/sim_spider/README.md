@@ -54,6 +54,8 @@ dnfs 运行时不会加载 `sim_spider/modules`（旧 Python 驱动节点保留�
 | `scripts/walk-fl.mt` | 标准舵机列名的前进爬行步态动作脚本，可由 Daemon 直接周期执行 |
 | `scripts/left-turn.mt` | 原地左转动作：右侧腿反向推进，16 行 × 50 ms 为一个周期，5 个周期约 90° |
 | `scripts/right-turn.mt` | 原地右转动作：左侧腿反向推进，16 行 × 50 ms 为一个周期，5 个周期约 90° |
+| `scripts/left-turn-slight.mt` | 轻微原地左转：髋摆幅缩小到 `[70, 90]`，2 个周期约 15° |
+| `scripts/right-turn-slight.mt` | 轻微原地右转：髋摆幅缩小到 `[70, 90]`，2 个周期约 15° |
 | `modules/Camera.py` | 离线测试用的仿真相机（dnfs 运行时改用操作员映射的相机驱动） |
 | `modules/Motion.py` | 仅模拟器可用的移动驱动：向 world 的 `motion` 器件写前进/侧向速度与离地高度（只写动作里出现的轴） |
 | `modules/Steer.py` | 仅模拟器可用的转向驱动：向同一个 `motion` 器件写偏航角速度（`yaw_rate`/`turn` 有符号，正值左转；或用 `left`/`right` 无符号列） |
@@ -179,6 +181,10 @@ python -m pymybot gui --source filesystem \
 另一侧两条腿反向推地，四腿相位仍错开 90°。每个周期 16 行 × 50 ms = 0.8 s，约转 18°；
 脚本内含 5 个周期（约 4 s），在 kinematic 仿真中约转 ±90°，前后位移很小。与 `walk-fl.mt`
 一样只驱动 `s1..s8`，云台和爪夹保持原位。
+
+`left-turn-slight.mt` / `right-turn-slight.mt` 是同一思路的小摆幅版本：髋关节只在 `[70, 90]`
+之间摆动、抬腿大腿角 24°，每个周期约转 8°，脚本内含 2 个周期（约 1.6 s），适合小幅修正朝向，
+单次约转 ±15°，姿态与位移扰动更小。
 
 ## 在 GUI 里看
 
