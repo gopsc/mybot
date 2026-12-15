@@ -159,11 +159,160 @@ def _visual_meshes(world, assets, body, pixels):
                 register("uv_" + name, part, "capsule", (diameter, math.dist(ends[:3], ends[3:]), diameter))
 
 
+def _biped_primary(world, base, actuators):
+    """Add the articulated biped below the free base body.
+
+    The visual model is separate data in ``[view.articulated_parts]``; these
+    geoms are the collision/inertial fixture and stay in the hidden group 3.
+    Lengths are already scaled by the world instance; masses, servo gains and
+    torques are unit-scale fixture values scaled here so the same SCSCL
+    command sequence has the same normalized dynamics at every instance scale.
+    """
+    from .world_spec import WorldSpecError
+
+    shape = world.shape
+    p = shape.physics
+    cfg = p.biped
+    S = world.scale
+    if len(shape.legs) != 2:
+        raise WorldSpecError("mujoco biped requires exactly two legs")
+    stand = p.stand_height
+    thigh, shin = cfg["thigh"], cfg["shin"]
+    ankle_h = cfg["ankle_height"]
+    hip_height = cfg["hip_height"]
+    hip_local_y = hip_height - stand
+    foot_w, foot_len = cfg["foot_width"], cfg["foot_length"]
+    foot_h, fz = cfg["foot_height"], cfg["foot_forward"]
+    hip_x = abs(shape.legs[0].hip_x)
+    if hip_x <= 0 or thigh <= 0 or shin <= 0 or ankle_h <= 0:
+        raise WorldSpecError("mujoco biped requires positive hip/thigh/shin geometry")
+    mm = S ** 3
+    g = S ** 4
+    gd = S ** 4.5
+    ga = S ** 5
+    kp_l = cfg["kp"] * g
+    kv_l = cfg["kv"] * gd
+    tq_l = cfg["torque"] * g
+    kp_w = kp_l * 0.7
+    tq_w = tq_l * 0.6
+    m_base = cfg["pelvis_mass"] * mm
+    m_torso = cfg["torso_mass"] * mm
+    m_head = cfg["head_mass"] * mm
+    m_spear = cfg["spear_mass"] * mm
+    m_thigh = cfg["thigh_mass"] * mm
+    m_shin = cfg["shin_mass"] * mm
+    m_foot = cfg["foot_mass"] * mm
+    m_yaw = (0.02 / 0.35) * m_thigh
+    m_hipball = (0.04 / 0.35) * m_thigh
+    m_ankleball = (0.03 / 0.22) * m_shin
+    m_spine = 0.04 * mm
+    r_thigh = 0.045 * S
+    r_shin = 0.037 * S
+    sr = f"{0.001 * math.sqrt(S):.6f} 1"
+    si = "0.9 0.95 0.001"
+    fric = max(float(world.friction), 4.0)
+    torsion = cfg["foot_torsion"]
+    coll = {"contype": "2", "conaffinity": "1", "group": "3",
+            "solref": sr, "solimp": si}
+
+    def add_geom(node, **attrs):
+        return ET.SubElement(node, "geom", **{**coll, **attrs})
+
+    add_geom(base, name="pelvis", type="box", pos=f"0 {0.03 * S:.6f} 0",
+             size=f"{0.12 * S:.6f} {0.09 * S:.6f} {0.08 * S:.6f}",
+             mass=f"{m_base:.8g}")
+    torso = ET.SubElement(base, "body", name="torso", pos=f"0 {0.10 * S:.6f} 0")
+    ET.SubElement(torso, "joint", name="waist_pitch", type="hinge", axis="1 0 0",
+                  range="-0.6 0.6", damping=f"{0.12 * gd:.8g}", armature=f"{0.01 * ga:.8g}")
+    add_geom(torso, name="spine", type="sphere", pos="0 0 0",
+             size=f"{0.04 * S:.6f}", mass=f"{m_spine:.8g}")
+    torso_roll = ET.SubElement(torso, "body", name="torso_roll", pos="0 0 0")
+    ET.SubElement(torso_roll, "joint", name="waist_roll", type="hinge", axis="0 0 1",
+                  range="-0.6 0.6", damping=f"{0.12 * gd:.8g}", armature=f"{0.01 * ga:.8g}")
+    add_geom(torso_roll, name="torso_geom", type="box",
+             pos=f"0 {0.14 * S:.6f} 0",
+             size=f"{0.15 * S:.6f} {0.13 * S:.6f} {0.09 * S:.6f}",
+             mass=f"{m_torso:.8g}")
+    add_geom(torso_roll, name="head_geom", type="sphere",
+             pos=f"0 {0.34 * S:.6f} 0", size=f"{0.10 * S:.6f}",
+             mass=f"{m_head:.8g}")
+    add_geom(torso_roll, name="spear_geom", type="box",
+             pos=f"{0.17 * S:.6f} {0.18 * S:.6f} {0.05 * S:.6f}",
+             size=f"{0.02 * S:.6f} {0.5 * S:.6f} {0.02 * S:.6f}",
+             mass=f"{m_spear:.8g}", contype="0", conaffinity="0")
+
+    def leg(name, sx):
+        yaw = ET.SubElement(base, "body", name=f"{name}_hip_yaw",
+                            pos=f"{sx * hip_x:.6f} {hip_local_y:.6f} 0")
+        ET.SubElement(yaw, "joint", name=f"{name}_hip_yaw", type="hinge", axis="0 1 0",
+                      range="-0.6 0.6", damping=f"{0.08 * gd:.8g}",
+                      armature=f"{0.004 * ga:.8g}")
+        add_geom(yaw, name=f"{name}_yawball", type="sphere", pos="0 0 0",
+                 size=f"{r_thigh * 0.5:.6f}", mass=f"{m_yaw:.8g}")
+        roll = ET.SubElement(yaw, "body", name=f"{name}_hip_roll", pos="0 0 0")
+        ET.SubElement(roll, "joint", name=f"{name}_hip_roll", type="hinge", axis="0 0 1",
+                      range="-0.5 0.5", damping=f"{0.08 * gd:.8g}",
+                      armature=f"{0.004 * ga:.8g}")
+        add_geom(roll, name=f"{name}_hipball", type="sphere", pos="0 0 0",
+                 size=f"{r_thigh * 0.8:.6f}", mass=f"{m_hipball:.8g}")
+        hip = ET.SubElement(roll, "body", name=f"{name}_hip", pos="0 0 0")
+        ET.SubElement(hip, "joint", name=f"{name}_hip", type="hinge", axis="1 0 0",
+                      range="-1.3 1.0", damping=f"{0.08 * gd:.8g}",
+                      armature=f"{0.004 * ga:.8g}")
+        add_geom(hip, name=f"{name}_thigh", type="capsule",
+                 fromto=f"0 0 0 0 {-thigh:.6f} 0", size=f"{r_thigh:.6f}",
+                 mass=f"{m_thigh:.8g}")
+        knee = ET.SubElement(hip, "body", name=f"{name}_knee", pos=f"0 {-thigh:.6f} 0")
+        ET.SubElement(knee, "joint", name=f"{name}_knee", type="hinge", axis="1 0 0",
+                      range="-0.1 2.2", damping=f"{0.08 * gd:.8g}",
+                      armature=f"{0.004 * ga:.8g}")
+        add_geom(knee, name=f"{name}_shin", type="capsule",
+                 fromto=f"0 0 0 0 {-shin:.6f} 0", size=f"{r_shin:.6f}",
+                 mass=f"{m_shin:.8g}")
+        ankle = ET.SubElement(knee, "body", name=f"{name}_ankle", pos=f"0 {-shin:.6f} 0")
+        ET.SubElement(ankle, "joint", name=f"{name}_ankle", type="hinge", axis="1 0 0",
+                      range="-0.8 0.8", damping=f"{0.05 * gd:.8g}",
+                      armature=f"{0.003 * ga:.8g}")
+        add_geom(ankle, name=f"{name}_ankle_ball", type="sphere", pos="0 0 0",
+                 size=f"{r_shin * 0.8:.6f}", mass=f"{m_ankleball:.8g}")
+        ankle_roll = ET.SubElement(ankle, "body", name=f"{name}_ankle_roll", pos="0 0 0")
+        ET.SubElement(ankle_roll, "joint", name=f"{name}_ankle_roll", type="hinge",
+                      axis="0 0 1", range="-0.6 0.6", damping=f"{0.03 * gd:.8g}",
+                      armature=f"{0.001 * ga:.8g}")
+        add_geom(ankle_roll, name=f"{name}_foot", type="box",
+                 pos=f"0 {-(ankle_h - foot_h / 2):.6f} {fz:.6f}",
+                 size=f"{foot_w / 2:.6f} {foot_h / 2:.6f} {foot_len / 2:.6f}",
+                 mass=f"{m_foot:.8g}", condim="4",
+                 friction=_vec(fric, torsion, 0.1))
+        ET.SubElement(ankle_roll, "site", name=f"foot_{name}", pos="0 0 0", size="0.005")
+
+    leg("L", 1.0)
+    leg("R", -1.0)
+
+    def pos_act(name, joint, kp, kv, torque):
+        ET.SubElement(actuators, "position", name=name, joint=joint,
+                      kp=f"{kp:.8g}", kv=f"{kv:.8g}",
+                      forcelimited="true", forcerange=_vec(-torque, torque))
+
+    pos_act("a_waist_pitch", "waist_pitch", kp_w, kv_l, tq_w)
+    pos_act("a_waist_roll", "waist_roll", kp_w, kv_l, tq_w)
+    for name in ("L", "R"):
+        pos_act(f"a_{name}_hip_yaw", f"{name}_hip_yaw", kp_l * 0.5, kv_l, tq_l * 0.4)
+        pos_act(f"a_{name}_hip_roll", f"{name}_hip_roll", kp_l, kv_l, tq_l)
+        pos_act(f"a_{name}_hip", f"{name}_hip", kp_l, kv_l, tq_l)
+        pos_act(f"a_{name}_knee", f"{name}_knee", kp_l, kv_l, tq_l)
+        pos_act(f"a_{name}_ankle", f"{name}_ankle", kp_l * 0.8, kv_l, tq_l * 0.7)
+        pos_act(f"a_{name}_ankle_roll", f"{name}_ankle_roll", kp_l * 0.6, kv_l, tq_l * 0.5)
+
+
 def _model(world):
     p = world.shape.physics
     root = ET.Element("mujoco")
     ET.SubElement(root, "compiler", angle="radian", eulerseq="ZXY")
-    ET.SubElement(root, "option", gravity=_vec(0, -world.gravity, 0), integrator="implicitfast")
+    option_attrs = {"gravity": _vec(0, -world.gravity, 0), "integrator": "implicitfast"}
+    if p.biped is not None:
+        option_attrs["iterations"] = "80"
+    ET.SubElement(root, "option", **option_attrs)
     assets = ET.SubElement(root, "asset")
     sky = "0.93 0.94 0.95"
     if world.view and world.view.background_color:
@@ -203,6 +352,36 @@ def _model(world):
                       dir="0.287 -0.866 -0.410", castshadow="false",
                       diffuse="0 0 0", ambient="0 0 0", specular="0 0 0")
     # Collision bits: floor 1, articulated robot 2, passive rigid bodies 4.
+    if p.biped is not None:
+        cfg = p.biped
+        biped_sr = f"{0.001 * math.sqrt(world.scale):.6f} 1"
+        ET.SubElement(bodies, "geom", type="plane", material="tile", size="0 0 0.1",
+                      zaxis="0 1 0", contype="1", conaffinity="0", solref=biped_sr,
+                      solimp="0.9 0.95 0.001",
+                      friction=_vec(max(float(world.friction), 4.0),
+                                    cfg["foot_torsion"], 0.1))
+        base = ET.SubElement(bodies, "body", name="base", pos=_vec(world.x, world.y, world.z),
+                             euler=_vec(world.roll, world.pitch, -world.yaw))
+        ET.SubElement(base, "freejoint")
+        actuators = ET.SubElement(root, "actuator")
+        _biped_primary(world, base, actuators)
+        instances = {}
+        for i, item in enumerate(world.instances):
+            spec = item.rigid_body
+            if spec is None:
+                continue
+            name = f"instance{i}"
+            node = ET.SubElement(bodies, "body", name=name, pos=_vec(*item.position),
+                                 axisangle=_vec(0, 1, 0, math.radians(item.yaw_deg)))
+            if spec["motion"] == "dynamic":
+                ET.SubElement(node, "freejoint")
+            _collider(node, spec, scale=item.scale)
+            instances[item.id] = name
+        if pixels:
+            _visual_meshes(world, assets, base, pixels)
+        axes_list = [world.shape.joint_by_id(joint_id)
+                     for leg in world.shape.legs for joint_id in leg.joints]
+        return ET.tostring(root, encoding="unicode"), axes_list, instances, files
     ET.SubElement(bodies, "geom", type="plane", material="tile", size="0 0 0.1", zaxis="0 1 0",
                   contype="1", conaffinity="0", solref="0.008 1",
                   friction=_vec(world.friction, 0.005, 0.0001))
@@ -302,6 +481,10 @@ class MujocoBackend:
         self.instance_names = {body: name for name, body in self.instances.items()}
         self.primary_geoms = {i for i, body in enumerate(self.model.geom_bodyid)
                               if body and body not in self.instances.values()}
+        self.biped = world.shape.physics.biped is not None
+        if self.biped:
+            self._init_biped(world)
+            return
         roles = ("hip", "thigh")
         if world.shape.physics.claw:
             roles += ("palm", "left", "right")
@@ -335,6 +518,118 @@ class MujocoBackend:
         mj.mj_forward(self.model, d)
         if self.free:
             d.qvel[3:6] = -world.yaw_rate * d.xmat[1, 3:6]
+        self._publish(world)
+
+    def _init_biped(self, world):
+        m, d = self.model, self.data
+        p = world.shape.physics
+        cfg = p.biped
+        scale = float(world.scale or 1.0)
+        self.claws = {}
+        self.free = True
+        d.qvel[:3] = world.vx, world.vy, world.vz
+        self.hz = max(500.0, p.substep_hz,
+                      1000.0 / math.sqrt(max(scale, 1e-6)))
+        # Physical joint name per simulated leg servo.  L/R are authored around
+        # the two legs in spec order; the structure/world binding maps them to
+        # the SCSCL channels through the shape's joint ids.
+        self.biped_legs = {}
+        self.biped_specs = {}
+        self.biped_actuators = {}
+        self.links = []
+        legs = world.shape.legs
+        if len(legs) != 2:
+            raise WorldSpecError("mujoco biped requires exactly two legs")
+        for side, leg in (("L", legs[0]), ("R", legs[1])):
+            self.biped_legs[side] = leg
+            for role, joint_id in zip(("hip", "knee", "ankle"), leg.joints):
+                spec = world.shape.joint_by_id(joint_id)
+                name = f"{side}_{role}"
+                self.biped_specs[name] = spec
+                act_name = f"a_{name}"
+                try:
+                    act = m.actuator(act_name).id
+                    adr = int(m.jnt_qposadr[m.joint(name).id])
+                except Exception as exc:  # pragma: no cover - invalid generated model
+                    raise WorldSpecError(f"mujoco biped joint {name!r} missing") from exc
+                kp = float(m.actuator_gainprm[act, 0])
+                kv = -float(m.actuator_biasprm[act, 2])
+                self.biped_actuators[name] = {
+                    "act": act, "qpos": adr, "zero": spec.offset + spec.neutral,
+                    "mirror": spec.mirror, "ratio": (kv / kp) if kp > 1e-12 else 0.0,
+                }
+            self.links.extend([
+                (leg.id, "thigh", m.geom(f"{side}_thigh").id),
+                (leg.id, "shin", m.geom(f"{side}_shin").id),
+            ])
+        self.biped_internal = {}
+        for joint_id, phys in (("waist_roll", "waist_roll"), ("waist_pitch", "waist_pitch")):
+            try:
+                spec = world.shape.joint_by_id(joint_id)
+            except KeyError:
+                spec = None
+            try:
+                act = m.actuator(f"a_{phys}").id
+                adr = int(m.jnt_qposadr[m.joint(phys).id])
+            except Exception as exc:  # pragma: no cover
+                raise WorldSpecError(f"mujoco biped waist joint {phys!r} missing") from exc
+            self.biped_internal[joint_id] = {
+                "spec": spec, "act": act, "qpos": adr,
+                "zero": (spec.offset + spec.neutral) if spec is not None else 0.0,
+                "mirror": spec.mirror if spec is not None else False,
+            }
+        for side in ("L", "R"):
+            for part in ("hip_yaw", "hip_roll", "ankle_roll"):
+                name = f"{side}_{part}"
+                act = m.actuator(f"a_{name}").id
+                kp = float(m.actuator_gainprm[act, 0])
+                kv = -float(m.actuator_biasprm[act, 2])
+                self.biped_actuators[name] = {
+                    "act": act, "qpos": int(m.jnt_qposadr[m.joint(name).id]),
+                    "zero": 0.0, "mirror": False,
+                    "ratio": (kv / kp) if kp > 1e-12 else 0.0,
+                }
+        self.zeros = []
+        # Reference targets: SCSCL values are degrees; convert to physical
+        # joint deltas in radians, exactly as the original spider backend does.
+        self.biped_ref = {}
+        self.biped_ref_vel = {}
+        self.biped_ramp = {}
+        self.biped_last_raw = {}
+        for name, spec in self.biped_specs.items():
+            value = world.targets[spec.index] if spec.index < len(world.targets) else spec.neutral
+            raw = 180.0 - value if spec.mirror else value
+            target = math.radians(raw - (spec.offset + spec.neutral))
+            self.biped_ref[name] = target
+            self.biped_ref_vel[name] = 0.0
+            self.biped_last_raw[name] = target
+            info = self.biped_actuators[name]
+            d.qpos[info["qpos"]] = target
+            d.ctrl[info["act"]] = target
+        for name, info in self.biped_actuators.items():
+            if name not in self.biped_specs:
+                d.ctrl[info["act"]] = 0.0
+        d.ctrl[self.biped_internal["waist_roll"]["act"]] = 0.0
+        d.ctrl[self.biped_internal["waist_pitch"]["act"]] = 0.0
+        self.biped_cfg = cfg
+        self.biped_row_period = float(cfg["row_period"])
+        self.dynamic_indices = {spec.index for spec in self.biped_specs.values()}
+        self.dynamic_indices.update(
+            info["spec"].index for info in self.biped_internal.values() if info["spec"] is not None)
+        self.biped_time = 0.0
+        self.biped_last_change = None
+        self.biped_had_change = False
+        mj = self.mj
+        mj.mj_forward(m, d)
+        if self.free:
+            d.qvel[3:6] = -world.yaw_rate * d.xmat[1, 3:6]
+            mj.mj_forward(m, d)
+        r = d.xmat[1].reshape(3, 3)
+        self.biped_yaw0 = math.atan2(float(r[0, 2]), float(r[2, 2]))
+        self.biped_prev_yaw = self.biped_yaw0
+        self.biped_yaw_int = 0.0
+        self.biped_origin = d.xpos[1].copy()
+        self.biped_prev_lateral = 0.0
         self._publish(world)
 
     def robot_geometry(self):
@@ -385,8 +680,99 @@ class MujocoBackend:
         return {key: {"position": self.data.xpos[i].tolist(), "quat": self.data.xquat[i].tolist()}
                 for key, i in self.instances.items()}
 
+    def _step_biped(self, world, dt):
+        p = world.shape.physics
+        cfg = p.biped
+        scale = float(world.scale or 1.0)
+        target_span = 0.001 * math.sqrt(max(scale, 1e-6))
+        count = max(1, math.ceil(dt / target_span))
+        span = dt / count
+        m, d = self.model, self.data
+        m.opt.timestep = span
+        names = ("L_hip", "L_knee", "L_ankle", "R_hip", "R_knee", "R_ankle")
+        row_period = self.biped_row_period
+        for _ in range(count):
+            any_change = False
+            for name in names:
+                spec = self.biped_specs[name]
+                value = (world.targets[spec.index] if spec.index < len(world.targets)
+                         else spec.neutral)
+                raw = 180.0 - value if spec.mirror else value
+                target = math.radians(raw - (spec.offset + spec.neutral))
+                if abs(target - self.biped_last_raw[name]) > 1e-12:
+                    quiet = (self.biped_time - self.biped_last_change
+                             if self.biped_last_change is not None else None)
+                    if self.biped_had_change and quiet is not None and 0.02 <= quiet <= 0.25:
+                        duration = quiet
+                    else:
+                        duration = row_period
+                    self.biped_ramp[name] = (
+                        self.biped_ref[name], target, self.biped_time, max(duration, span))
+                    self.biped_last_raw[name] = target
+                    any_change = True
+            if any_change:
+                self.biped_last_change = self.biped_time
+                self.biped_had_change = True
+            for name in names:
+                ramp = self.biped_ramp.get(name)
+                if ramp is None:
+                    continue
+                start_value, end_value, start_time, duration = ramp
+                u = (self.biped_time - start_time) / duration
+                if u >= 1.0:
+                    self.biped_ref[name] = end_value
+                    self.biped_ref_vel[name] = 0.0
+                    del self.biped_ramp[name]
+                else:
+                    u = max(0.0, u)
+                    self.biped_ref[name] = start_value + (end_value - start_value) * u
+                    self.biped_ref_vel[name] = (end_value - start_value) / duration
+            sway = float(cfg["waist_sway"]) * (
+                self.biped_ref["L_hip"] - self.biped_ref["R_hip"])
+            sway = max(-0.5, min(0.5, sway))
+            r = d.xmat[1].reshape(3, 3)
+            yaw = math.atan2(float(r[0, 2]), float(r[2, 2]))
+            yaw_err = math.remainder(yaw - self.biped_yaw0, math.tau)
+            yaw_rate = (yaw - self.biped_prev_yaw) / span
+            self.biped_prev_yaw = yaw
+            self.biped_yaw_int = max(-2.0, min(2.0, self.biped_yaw_int + yaw_err * span))
+            hip_yaw = (float(cfg["yaw_kp"]) * yaw_err
+                       + float(cfg["yaw_kd"]) * yaw_rate
+                       + float(cfg["yaw_ki"]) * self.biped_yaw_int)
+            hip_yaw = max(-0.4, min(0.4, hip_yaw))
+            # Lateral position hold: both legs abduct/adduct together and
+            # the ankles counter-rotate so the soles stay flat.
+            lat_kp = float(cfg.get("lateral_kp", 0.0))
+            lat_kd = float(cfg.get("lateral_kd", 0.0))
+            lat_target = 0.0
+            if lat_kp or lat_kd:
+                disp = d.xpos[1] - self.biped_origin
+                c0, s0 = math.cos(self.biped_yaw0), math.sin(self.biped_yaw0)
+                lateral = float(disp[0] * c0 - disp[2] * s0)
+                lat_vel = (lateral - self.biped_prev_lateral) / span
+                self.biped_prev_lateral = lateral
+                leg_len = 0.78 * max(scale, 1e-6)
+                lat_target = lat_kp * lateral / leg_len + lat_kd * lat_vel / leg_len
+                lat_target = max(-0.25, min(0.25, lat_target))
+            for name in names:
+                info = self.biped_actuators[name]
+                d.ctrl[info["act"]] = self.biped_ref[name] + info["ratio"] * self.biped_ref_vel[name]
+            for side in ("L", "R"):
+                d.ctrl[self.biped_actuators[f"{side}_hip_roll"]["act"]] = lat_target
+                d.ctrl[self.biped_actuators[f"{side}_ankle_roll"]["act"]] = -lat_target
+                d.ctrl[self.biped_actuators[f"{side}_hip_yaw"]["act"]] = hip_yaw
+            d.ctrl[self.biped_internal["waist_roll"]["act"]] = sway
+            d.ctrl[self.biped_internal["waist_pitch"]["act"]] = 0.0
+            self.mj.mj_step(m, d)
+            self.biped_time += span
+        self.mj.mj_forward(m, d)
+        self._publish(world)
+
     def step(self, world, dt):
         if not dt:
+            return
+        if self.biped:
+            self._step_biped(world, dt)
             return
         count = max(1, math.ceil(dt * self.hz))
         span = dt / count
@@ -432,11 +818,28 @@ class MujocoBackend:
         world.yaw_rate = -float(r[1] @ d.qvel[3:6]) if self.free else 0.0
         world.contact = any(c.geom1 in self.primary_geoms or c.geom2 in self.primary_geoms
                             for c in d.contact)
+        if self.biped:
+            for name, spec in self.biped_specs.items():
+                info = self.biped_actuators[name]
+                raw = math.degrees(float(d.qpos[info["qpos"]])) + info["zero"]
+                world.joints[spec.index] = 180.0 - raw if spec.mirror else raw
+            for info in self.biped_internal.values():
+                spec = info["spec"]
+                if spec is None:
+                    continue
+                raw = math.degrees(float(d.qpos[info["qpos"]])) + info["zero"]
+                world.joints[spec.index] = 180.0 - raw if info["mirror"] else raw
+            return
         for k, joint in enumerate(self.axes):
             raw = math.degrees(d.actuator_length[k]) + self.zeros[k]
             world.joints[joint.index] = 180 - raw if joint.mirror else raw
 
     def foot(self, index):
         d = self.data
+        if self.biped:
+            side = "L" if index == 0 else "R"
+            gid = self.model.site(f"foot_{side}").id
+            local = d.xmat[1].reshape(3, 3).T @ (d.site_xpos[gid] - d.xpos[1])
+            return float(local[0]), float(local[2])
         local = d.xmat[1].reshape(3, 3).T @ (d.site_xpos[index] - d.xpos[1])
         return float(local[0]), float(local[2])

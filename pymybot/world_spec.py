@@ -155,6 +155,10 @@ class JointSpec:
     # ``[physics].max_rate``; an explicit value lets one joint turn faster or
     # slower than the body's default on both simulation backends.
     max_rate: float | None = None
+    # A simulated-only balance joint (waist, hip yaw) that no structure servo
+    # drives.  The structure merge keeps it in the body without requiring a
+    # matching actuator row, and the MuJoCo backend owns its target.
+    internal: bool = False
 
 
 @dataclass(frozen=True)
@@ -197,6 +201,11 @@ class PhysicsSpec:
     max_torque: float = 1.0
     rigid_body: dict | None = None
     claw: dict | None = None
+    # Dynamic biped parameters (MuJoCo only).  ``None`` selects the original
+    # constrained-leg spur spider model; a table selects the two-legged
+    # articulated model driven by the same six SCSCL leg servos plus internal
+    # balance joints.
+    biped: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -398,7 +407,7 @@ _PHYSICS_KEYS = ("backend", "model", "gravity", "friction", "substep_hz", "max_r
                  "stance_tolerance", "hip_arm", "limb", "body_drop", "splay",
                  "stand_height", "ground_height", "support_groups")
 _JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "offset",
-               "max_rate")
+               "max_rate", "internal")
 _LEG_KEYS = ("id", "yaw", "hip_x", "hip_z", "joints")
 _DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base",
                 "temperature", "humidity", "pressure", "lux", "max_speed", "max_yaw_rate")
@@ -449,9 +458,63 @@ def _rigid_body(raw, where):
     return spec
 
 
+# Physical fixture defaults for a dynamic biped ``[physics.biped]`` table.
+# Lengths are model-local metres (scaled with the instance); masses, gains
+# and torques are authored at unit scale and the MuJoCo backend scales them
+# with the instance so the same command script keeps the same dynamics.
+_BIPED_LENGTHS = {
+    "thigh": 0.55, "shin": 0.23, "ankle_height": 0.12,
+    "hip_height": 0.90, "foot_length": 0.44, "foot_width": 0.32,
+    "foot_height": 0.10, "foot_forward": 0.02,
+}
+_BIPED_MASSES = {
+    "pelvis_mass": 1.4, "torso_mass": 0.9, "head_mass": 0.15,
+    "spear_mass": 0.15, "thigh_mass": 0.35, "shin_mass": 0.22,
+    "foot_mass": 0.15,
+}
+_BIPED_GAINS = {
+    "kp": 800.0, "kv": 35.0, "torque": 80.0,
+    "waist_sway": 0.20, "yaw_kp": 1.0, "yaw_kd": 0.05, "yaw_ki": 4.0,
+    "lateral_kp": 0.0, "lateral_kd": 0.0,
+    "row_period": 0.12, "foot_torsion": 0.5,
+}
+_BIPED_KEYS = tuple((*_BIPED_LENGTHS, *_BIPED_MASSES, *_BIPED_GAINS))
+
+
+def _parse_biped(raw, where):
+    table = _require_table(raw, where)
+    _reject_unknown(table, _BIPED_KEYS, where)
+    biped = {}
+    for key, default in _BIPED_LENGTHS.items():
+        low, high = (-1.0, 1.0) if key == "foot_forward" else (1e-4, 10.0)
+        biped[key] = _number(table.get(key, default), f"{where}.{key}",
+                             minimum=low, maximum=high)
+    for key, default in _BIPED_MASSES.items():
+        biped[key] = _number(table.get(key, default), f"{where}.{key}",
+                             minimum=1e-6, maximum=1000.0)
+    limits = {
+        "kp": (1e-3, 1e6), "kv": (0.0, 1e5), "torque": (1e-4, 1e6),
+        "waist_sway": (0.0, 1.0), "yaw_kp": (0.0, 100.0),
+        "yaw_kd": (0.0, 100.0), "yaw_ki": (0.0, 100.0),
+        "lateral_kp": (-10.0, 10.0), "lateral_kd": (-10.0, 10.0),
+        "row_period": (0.02, 1.0), "foot_torsion": (0.0, 10.0),
+    }
+    for key, default in _BIPED_GAINS.items():
+        low, high = limits[key]
+        biped[key] = _number(table.get(key, default), f"{where}.{key}",
+                             minimum=low, maximum=high)
+    leg_length = biped["thigh"] + biped["shin"] + biped["ankle_height"]
+    if abs(biped["hip_height"] - leg_length) > 1e-6:
+        raise WorldSpecError(
+            f"{where}.hip_height must equal thigh + shin + ankle_height "
+            f"({leg_length:g}) so the neutral feet rest on the floor")
+    return biped
+
+
 def _parse_physics(raw, where):
     table = _require_table(raw, where)
-    _reject_unknown(table, _PHYSICS_KEYS + _BODY_SCALARS + ("chassis_size", "rigid_body", "claw"), where)
+    _reject_unknown(table, _PHYSICS_KEYS + _BODY_SCALARS
+                    + ("chassis_size", "rigid_body", "claw", "biped"), where)
     physics = PhysicsSpec()
     if "model" in table:
         physics = PhysicsSpec(model=_enum(table["model"], PHYSICS_MODELS, f"{where}.model"))
@@ -489,6 +552,8 @@ def _parse_physics(raw, where):
         values["claw"] = claw
     if "rigid_body" in table:
         values["rigid_body"] = _rigid_body(table["rigid_body"], f"{where}.rigid_body")
+    if "biped" in table:
+        values["biped"] = _parse_biped(table["biped"], f"{where}.biped")
     groups = {}
     raw_groups = table.get("support_groups", {})
     if raw_groups:
@@ -548,7 +613,9 @@ def _parse_joints(raw, limits, where):
                                 mirror=mirror, leg=leg, limits=limits_pair,
                                 offset=_number(item.get("offset", 0.0),
                                                f"{where}[{position}].offset"),
-                                max_rate=rate))
+                                max_rate=rate,
+                                internal=_boolean(item.get("internal", False),
+                                                  f"{where}[{position}].internal")))
     if sorted(seen_indexes) != list(range(len(joints))):
         raise WorldSpecError(f"{where} indexes must be unique and cover 0..{len(joints) - 1}")
     return tuple(joints)
@@ -1317,6 +1384,15 @@ def _scale_rigid_body(raw, scale):
     return updated
 
 
+def _scale_biped(raw, scale):
+    if raw is None:
+        return None
+    updated = dict(raw)
+    for key in _BIPED_LENGTHS:
+        updated[key] = updated[key] * scale
+    return updated
+
+
 def _scale_physics(physics, scale):
     if scale == 1.0:
         return physics
@@ -1330,6 +1406,8 @@ def _scale_physics(physics, scale):
         for key in ("length", "radius", "outset"):
             claw[key] = claw[key] * scale
         changes["claw"] = claw
+    if physics.biped is not None:
+        changes["biped"] = _scale_biped(physics.biped, scale)
     return replace(physics, **changes)
 
 
@@ -1459,6 +1537,17 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         raise WorldSpecError("physics.claw requires legs")
     if physics.rigid_body and legs:
         raise WorldSpecError("physics.rigid_body cannot be combined with articulated legs")
+    if physics.biped is not None:
+        if len(legs) != 2:
+            raise WorldSpecError("physics.biped requires exactly two legs")
+        if physics.rigid_body is not None:
+            raise WorldSpecError("physics.biped cannot be combined with rigid_body")
+        if physics.claw is not None:
+            raise WorldSpecError("physics.biped cannot be combined with claw")
+        if physics.stand_height <= 0:
+            raise WorldSpecError("physics.biped requires a positive stand_height")
+        if physics.biped["hip_height"] < physics.stand_height:
+            raise WorldSpecError("physics.biped.hip_height must not be below stand_height")
     for group, members in physics.support_groups.items():
         for leg_id in members:
             if leg_id not in {leg.id for leg in legs}:
@@ -1611,14 +1700,18 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
     spec_devices = {device.id: device for device in spec.devices}
 
     actuator_names = [row[0] for row in servos] + [row[0] for row in scscl_servos]
-    extra = set(spec_joints) - set(actuator_names)
+    internal_joints = [joint for joint in spec_joints.values()
+                       if joint.internal and joint.id not in actuator_names]
+    extra = set(spec_joints) - set(actuator_names) - {joint.id for joint in internal_joints}
     if extra:
         raise WorldSpecError(
             f"world spec declares joints the structure does not have: {', '.join(sorted(extra))}")
     reserved = {joint.index for joint in spec_joints.values()}
     if len(set(actuator_names)) != len(actuator_names):
         raise WorldSpecError("structure contains duplicate servo IDs")
-    undeclared_indexes = (index for index in range(len(actuator_names)) if index not in reserved)
+    undeclared_indexes = (index for index in
+                          range(len(actuator_names) + len(internal_joints))
+                          if index not in reserved)
     joints = []
 
     def add_joint(name, maximum, offset_text):
@@ -1646,6 +1739,7 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
         add_joint(name, maximum, offset_text)
     for name, _bus_name, _servo_id, maximum, _minimum, offset_text in scscl_servos:
         add_joint(name, maximum, offset_text)
+    joints.extend(internal_joints)
 
     # Keep the joint list in index order so it reads like the joint array.
     joints.sort(key=lambda joint: joint.index)

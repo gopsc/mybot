@@ -110,6 +110,34 @@
 - 不使用 `body_drop`、`ground_height`、`stance_tolerance` 等轻量支撑规则；非空 `support_groups` 与 MuJoCo 不兼容，带 `rigid_body` 的模型可保留旧 `static_support` 配置供轻量预览。主机器人与声明碰撞体的实例共用求解器；模型可选双指物理爪夹，云台仍限速更新，无机器人自碰撞。MuJoCo 第一人称 PNG 需要可用的离屏 OpenGL 上下文。抓图时复制当前模型和关节状态，不推进时钟。相机随机身旋转，云台中位朝局部 -Z，正向水平舵量绕 +Y；水平安装偏移取 `view.gimbal.position` 的 X/Z，高度、焦距、俯仰校准和近裁剪取 `camera`。轻量后端仍用原 Pillow 相机。
 - 验证：`python -m pytest -q tests/test_sim_mujoco.py`。未装可选依赖时，动力学测试跳过。
 
+#### 动态双足 `[physics.biped]`（MuJoCo）
+
+在模型的 `[physics]` 下增加 `[physics.biped]` 后，MuJoCo 后端会生成带自由关节的动态双足，而不再生成蜘蛛的两铰链腿。模型必须声明恰好两条 `[[legs]]`，且不能同时使用 `[physics.claw]` 或 `[physics.rigid_body]`。六路 SCSCL 舵机仍按 `left_hip/left_knee/left_foot/right_hip/right_knee/right_foot` 绑定到每条腿的髋俯仰、膝、踝俯仰关节（`neutral = 90`，读数 `0..1023` 对应 `0..180°`）；`left_foot`/`right_foot` 现在驱动真实脚踝，3D 视觉的膝/踝枢轴也使用相同轴向与角度。
+
+`[[joints]]` 新增可选字段 `internal = true`：这类 `role = "aux"` 关节由模型或 MuJoCo 后端驱动，不要求结构 SQL 有对应舵机行。`apply_structure` 会把它们保留在合并后的关节表中，因此已有 6 路 SCSCL 结构（如 `demos/sim_hero/hero_sim.sql`）无需改动即可配合带腰部/平衡内部关节的新模型。没有对应视觉部件的内部关节（髋偏航、髋/踝侧摆）也可以只存在于后端生成的物理模型中；声明在模型里的 `waist_roll`/`waist_pitch` 会通过 `snapshot().joints` 发布实测角度，供 `[view.articulated_parts]` 分层绘制。
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `thigh` / `shin` / `ankle_height` | `0.55` / `0.23` / `0.12` | 髋→膝、膝→踝、踝关节到鞋底的长度（米，随实例 `scale` 缩放） |
+| `hip_height` | `0.90` | 站立时髋关节离地高度；必须等于 `thigh + shin + ankle_height` 且不低于 `stand_height` |
+| `foot_length` / `foot_width` / `foot_height` | `0.44` / `0.32` / `0.10` | 脚底碰撞盒尺寸（米，随 `scale` 缩放）；宽长脚底作为隐藏的稳定支撑面（`group = 3`，不参与视觉叠加） |
+| `foot_forward` | `0.02` | 脚底碰撞盒相对踝关节的前向偏移（米，随 `scale` 缩放） |
+| `pelvis_mass` / `torso_mass` / `head_mass` / `spear_mass` | `1.4` / `0.9` / `0.15` / `0.15` | 上身与骨盆质量（kg，单位尺度值，后端按 `scale³` 缩放） |
+| `thigh_mass` / `shin_mass` / `foot_mass` | `0.35` / `0.22` / `0.15` | 腿部质量（kg，同上） |
+| `kp` / `kv` / `torque` | `800` / `35` / `80` | 舵机位置伺服刚度、阻尼系数与力矩上限（单位尺度值，后端按 `scale⁴`/`scale⁴·⁵` 缩放） |
+| `waist_sway` | `0.20` | 行走时腰部左右 roll 目标相对左右髋参考角差的比例（弧度/弧度），驱动分层上身、双手和长矛同步晃动 |
+| `yaw_kp` / `yaw_kd` / `yaw_ki` | `1.0` / `0.05` / `4.0` | 内部髋偏航关节的航向 PD/I 回正增益，把机身拉回场景初始朝向 |
+| `lateral_kp` / `lateral_kd` | `0.0` / `0.0` | 可选的横向位置保持增益（单位为腿长归一化）；默认关闭，准静态步态本身已稳定 |
+| `row_period` | `0.12` | SCSCL 动作行目标变化时的默认线性插值时长（秒）；连续变化时自动采用实测行间隔（`0.02..0.25 s`） |
+| `foot_torsion` | `0.5` | 足底扭转摩擦系数；双足场景的地面与足底滑动摩擦至少按 `4.0` 处理，避免准静态支撑脚打滑 |
+
+后端实现要点（`pymybot/mujoco_backend.py`）：
+
+- 动态双足包含自由关节、髋偏航/侧摆/俯仰、膝俯仰、踝俯仰/侧摆、脚掌碰撞体，以及 `waist_pitch`/`waist_roll` 两个内部腰关节；内部髋偏航关节只存在于物理模型，用于航向回正。几何长度已按实例缩放，质量/增益/扭矩和接触 `solref` 按实例尺度换算，内部积分步长随 `scale` 取 `0.001·√scale` 量级，保持四分之一缩放实例的动力学与步态比例。
+- 每个子步读取六路 SCSCL 的 `world.targets`（`raw = 180 - value if mirror else value`，再减去 `offset + neutral` 得到弧度目标），目标变化时在 `row_period`/实测行间隔内线性插值，并用 `ctrl = ref + (kv/kp) * ref_vel` 的位置伺服速度前馈跟踪；脚底接触位掩码与 `group = 3` 沿用主机器人约定，MuJoCo 图传只绘制 `[view.articulated_parts]`。
+- `waist_roll` 目标为 `waist_sway * (ref_left_hip - ref_right_hip)`；内部髋偏航两关节目标由初始朝向误差的 PI/PD 给出；其余内部侧摆关节默认保持 0。快照 `joints` 会回读六路舵机关节与内部腰关节的实测角度，`robot_geometry` 给出双足大腿/小腿胶囊连杆列表。
+- 视觉上 `hero.toml` 的手、长矛和头部都挂在 `waist_pivot` → `chest_pivot` 下；双手坐标落在长矛轴线上，因此腰部晃动时双手始终持矛一起运动。`[view]` 缩放同样作用于这些分层关节枢轴。
+
 #### 双指爪夹（仅 MuJoCo，模型可选）
 
 在蜘蛛模型 `[physics.claw]` 中提供 `length`、`radius`、`outset`（指长、胶囊半径、掌部外伸长度，米），`mass`（单指质量，掌部同值，kg），`friction`（滑动摩擦系数），`max_torque`（N·m）和 `kp`、`kv`（弧度制位置伺服增益）。示例采用足端径向外伸、水平对夹的假设，未按实物标定。省略整个表时保持原视觉爪夹。
@@ -160,6 +188,7 @@ INSERT INTO RainSensor (name, I2C, address) VALUES ('rain', '$i2c-sim', '0x31');
 | `leg` | str | 否 | 所属 leg id；`gimbal_*` 与 `aux` 可省略 |
 | `limits` | `[float,float]` | 否 | 角度钳制；不写则不钳制（由驱动侧保留钳制职责） |
 | `max_rate` | float | 否 | 该关节的角速度上限（deg/s，`0`–`100000`）；不写则继承 `[physics].max_rate`。适用于腿部、云台与 `aux` 关节，以及 kinematic 和 MuJoCo 两个后端；`0` 冻结该关节 |
+| `internal` | bool | 否 | `true` 表示模拟器内部平衡关节（通常 `role = "aux"`），结构合并时保留且不要求结构 SQL 有对应舵机行；MuJoCo 双足的腰/平衡关节使用 |
 
 ### 4.4 `[[legs]]`
 

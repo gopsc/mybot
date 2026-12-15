@@ -7,9 +7,9 @@ description = "A weathered wayfarer in layered charcoal robes, carrying a long s
 primary = "hero"
 
 [physics]
-backend = "kinematic"
+backend = "mujoco"
 gravity = 9.81
-friction = 2.5
+friction = 4.0
 substep_hz = 120
 
 [view]

@@ -8,6 +8,21 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Dynamic MuJoCo biped (`[physics.biped]`) for the wayfarer hero: a free-joint
+  two-legged body with waist pitch/roll, hip yaw/roll/pitch, knee, ankle and
+  wide hidden contact soles, driven by the existing six SCSCL bus servos. The
+  backend interpolates SCSCL row targets with velocity feed-forward, sways the
+  waist with the hip reference difference, keeps the initial heading with
+  internal hip-yaw feedback, and scales fixture masses/gains/contact parameters
+  for quarter-scale instances. `[[joints]] internal = true` lets structure
+  merging preserve model-only balance joints without adding servo rows.
+- `hero.toml` visual rig now pivots the upper body around a waist joint, adds
+  ankle pivots matching the foot servo, and poses both hands on a front-held
+  spear so the spear and both arms ride the swaying waist as one articulated
+  pose during walking.
+- New hero `walk.mt` (8 alternating quasi-static steps plus a closing step and
+  final stand settle) and `hero_world.toml` now selects the MuJoCo backend.
+
 - Simulator UART `sim://` backend and `SCSCL` bus-servo endpoint (`[[devices]] type = "scscl"`):
   structure SQL `UART` + `SCSCL` tables derive the device and station-id bindings, HAL routes
   UART bytes to the simulated FT-SCS protocol endpoint, and the unmodified `UART.py` /

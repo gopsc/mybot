@@ -67,7 +67,10 @@ def test_hero_structure_reads_uart_scscl_topology_and_maps_servo_ids():
     assert bindings == {"left_hip": 1, "left_knee": 2, "left_foot": 3,
                         "right_hip": 4, "right_knee": 5, "right_foot": 6}
     assert [joint.id for joint in merged.shape.joints] == [
-        "left_hip", "left_knee", "left_foot", "right_hip", "right_knee", "right_foot"]
+        "left_hip", "left_knee", "left_foot", "right_hip", "right_knee", "right_foot",
+        "waist_roll", "waist_pitch"]
+    assert [joint.id for joint in merged.shape.joints if joint.internal] == [
+        "waist_roll", "waist_pitch"]
 
 
 def test_scscl_world_spec_validation_and_binding_ranges():
@@ -174,13 +177,16 @@ def test_robot_rig_without_a_world_still_recognises_the_scscl_bus():
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
 def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
+    pytest.importorskip("mujoco")
     scene = ('spec_version = 1\nname = "hero-scale"\nprimary = "hero"\n'
+             '[physics]\nbackend = "mujoco"\n'
              '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
              'position = [0.0, %.6f, 0.0]\nscale = %s\n' % (0.88 * scale, scale))
     spec = parse_world_spec(
         scene, model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
     rig = build_rig_from_spec(spec, structure=SQL)
     world = rig.world
+    assert world._engine.biped
     device = rig.device_on_bus("uart", "sim://hero")
     dt = 1.0 / 60.0
     for _ in range(120):
@@ -188,6 +194,7 @@ def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
     start = (world.x, world.z, world.yaw)
     matrix = parse_matrices(WALK)[0]
     columns = [head.split(".") for head in matrix.header]
+    waist_samples = []
     for row in matrix.data:
         delay = 0.0
         for (name, param), cell in zip(columns, row):
@@ -199,15 +206,26 @@ def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
                 raise AssertionError(f"unexpected walk cell {name}.{param}={cell}")
         for _ in range(round(delay / 1000.0 / dt)):
             world.step(dt)
+            waist_samples.append(world.joints[6])
     assert world.z - start[1] > 1.0 * scale
     assert abs(world.x - start[0]) < 0.02 * scale
     assert abs(world.yaw - start[2]) < 0.01
     assert world.contact
-    assert world.joints == pytest.approx([90.0] * 6, abs=1.0)
+    assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0, 0.0], abs=1.0)
+    # The waist joint visibly sways side to side while walking and settles.
+    assert max(waist_samples) - min(waist_samples) > 4.0
     assert world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
     snapshot = world.snapshot()
+    assert snapshot["robot_geometry"]["links"]
     assert [leg["id"] for leg in snapshot["scene"]["legs"]] == ["left", "right"]
     assert snapshot["scene"]["legs"][0]["y"] == pytest.approx(0.88 * scale * 1000.0, abs=0.1)
+    parts = {part["id"]: part for part in snapshot["scene"]["articulatedParts"]}
+    assert parts["waist_pivot"]["jointIndex"] == 6
+    assert parts["waist_pivot"]["axis"] == "z"
+    assert parts["chest_pivot"]["jointIndex"] == 7
+    assert parts["left_ankle_pivot"]["joint"] == "left_foot"
+    assert parts["right_ankle_pivot"]["joint"] == "right_foot"
 
 
 def test_legged_primary_at_ground_position_starts_standing():
