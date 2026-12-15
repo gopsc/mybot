@@ -266,7 +266,7 @@ yaw_deg = 90
 - `structure` 是相对的 `.sql` 路径：本地场景从场景目录解析，DNFS 场景按机器人 `root` 下的 dnfs 节点路径解析（下载后落在 `instances/<id>/`）。两种来源都不允许跳出各自根目录；`INCLUDE` 相对 SQL 所在目录。支持无腿的固定底座 `kinematic` / `static_support` 模型；在 MuJoCo 场景中可有静态碰撞外壳，外壳不跟随挥手等关节动作。主实例仍由入口提供结构 SQL。
 - 非主实例可用 `[instances.rigid_body]` 为当前摆放声明静态碰撞体，字段与 `[physics.rigid_body]` 相同，只支持 `motion = "static"`。它替换该实例的模型碰撞体，不修改模型本身，也不改变视觉几何；尺寸和中心同样随实例缩放。主实例仍在模型中声明碰撞体。
 - 挂载结构的实例用入口配置的驱动目录，但各有独立的变量、设备、Reflex 和 Daemon。设备全部构建后才开始执行 Daemon；预览和静态检查不启动。实例 HAL 不允许真机、宿主网络或命令执行；只使用可信驱动，Python 驱动不因此变成沙箱。
-- DNFS 下实例结构可自行解析：按 `root` 解析节点路径并下载到该机器人自己的缓存，驱动仍只能取自 `dnfs.toml` 里该机器人的 `modules` 组；结构需要的驱动在组内找不到时 `prepare` 直接失败，不会启动半套实例。结构里的 `INCLUDE` 从该结构的 dnfs 同名目录下载到 `instances/<id>/` 下，保持相对路径；若缓存缺少这些脚本，`prepare` 会重新下载。CLI 的 `--world` 也以世界文件所在目录为根解析缓存实例，避免 `check` 与服务端加载路径不一致。
+- DNFS 下实例结构可自行解析：按 `root` 解析节点路径并下载到该机器人自己的缓存，驱动仍只能取自 `dnfs.toml` 里该机器人的 `modules` 组；结构需要的驱动在组内找不到时 `prepare` 直接失败，不会启动半套实例。结构里的 `INCLUDE` 从该结构的 dnfs 同名目录下载到 `instances/<id>/` 下，保持相对路径；若缓存缺少这些脚本或实例的驱动副本，`prepare` 会重新下载。CLI 的 `--world` 也以世界文件所在目录为根解析缓存实例，避免 `check` 与服务端加载路径不一致。
 - 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角。Qt 更新位姿但不重建场景。MuJoCo 的 `instance_poses` 仍只给出求解器里的刚体位姿；相机可绘制自主实例的实时关节，但这些关节不进入碰撞求解。轻量后端的第一人称抓图仍不渲染附属实例。
 - 示例：[`autonomous_fuxi_world.toml`](../demos/autonomous_fuxi_world.toml)，主结构仍用 `sim_spider/spider_sim.sql`；两只伏羲加载同一份结构，各自运行 `idle_wave`。在仓库根目录启动：
 

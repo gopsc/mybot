@@ -675,6 +675,34 @@ def test_dnfs_instance_includes_are_materialised_and_repaired(dnfs_server, tmp_p
     assert layout.instance_modules["actor"]["scripts/_wave.mt"].is_file()
 
 
+def test_dnfs_instance_modules_outside_instance_subtree_and_cache_repair(dnfs_server, tmp_path):
+    """Instance drivers are shared operator-group nodes, copied beside each instance.
+
+    The drivers live in the entry robot's ``modules`` group, not under the
+    instance's own dnfs subtree. An old cache that lacks the copied modules
+    folder must be rebuilt instead of being reused and failing at activation.
+    """
+    import shutil
+
+    source, api = make_source(dnfs_server, tmp_path, refresh=True, world="A2/scene.toml")
+    add_actor_scene(api)
+    layout = source.prepare("demo")
+    files = layout.instance_modules["actor"]
+    assert files["modules/I2C.lua"].is_file()
+    assert files["modules/PCA9685.lua"].is_file()
+    assert files["modules/Servo.lua"].is_file()
+
+    # Drop the copied driver folders, as a cache materialised by an older
+    # build would have been left; the fingerprint still matches the remote.
+    shutil.rmtree(files["actor.sql"].parent / "modules")
+    shutil.rmtree(layout.module_paths[0])
+    repaired = source.prepare("demo")
+    files = repaired.instance_modules["actor"]
+    assert files["modules/I2C.lua"].is_file()
+    assert files["modules/Servo.lua"].is_file()
+    assert (repaired.module_paths[0] / "LoopbackProbe.py").is_file()
+
+
 def test_dnfs_instance_daemon_copies_the_whole_operator_group(dnfs_server, tmp_path):
     """A Daemon table hides which drivers a row calls, so the group is copied."""
     source, api = make_source(dnfs_server, tmp_path, refresh=True, world="A2/scene.toml")

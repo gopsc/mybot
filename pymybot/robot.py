@@ -159,6 +159,13 @@ class Robot:
 
     def _driver(self, name):
         safe_ident(name)
+        # Materialised scene instances keep their own driver copies under
+        # ``modules/`` relative to the instance folder; consult that mapping
+        # first so resolution does not depend on the folder layout on disk.
+        for suffix in (".py", ".lua"):
+            materialised = self._instance_modules.get(f"modules/{name}{suffix}")
+            if materialised is not None and Path(materialised).is_file():
+                return Path(materialised)
         for root in self.module_paths:
             for suffix in (".py", ".lua"):
                 candidate = root / (name + suffix)

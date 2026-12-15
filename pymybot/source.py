@@ -551,12 +551,55 @@ class DnfsSource:
         except (OSError, UnicodeDecodeError) as exc:
             raise SourceError(f"cached world spec for robot {spec.name!r} cannot be read: {exc}") from None
 
+    # Tables that never load a driver module.
+    _NO_DRIVER_TABLES = frozenset({"Alias", "Vars", "Action"})
+
+    @staticmethod
+    def _driver_table_names(structure_text: str) -> list[str]:
+        """Driver table names with at least one data row, or [] if unreadable."""
+        try:
+            from .sql import load_structure
+            tables = load_structure(structure_text, topology_only=True)
+        except Exception:
+            return []
+        return [name for name, table in tables.items()
+                if name not in DnfsSource._NO_DRIVER_TABLES
+                and len(getattr(table, "rows", ())) > 1]
+
+    @staticmethod
+    def _missing_cached_drivers(modules: Path, structure_text: str) -> list[str]:
+        """Driver tables that prove a cached modules copy is absent.
+
+        Scene instances resolve their drivers through the operator's module
+        groups even when those live outside the instance's own dnfs subtree, so
+        the download copies them beside the structure. A cache whose modules
+        folder is missing or empty cannot serve a structure that declares
+        drivers; it is treated as incomplete and fetched again. A populated
+        folder is accepted as-is, which keeps the historical unknown-driver
+        whole-group fallback working.
+        """
+        names = [name for name in DnfsSource._driver_table_names(structure_text)
+                 if name != "Daemon"]  # rows may name a Reflex, a chunk or drivers
+        if not names:
+            return []
+        if modules.is_dir() and any(path.is_file() for path in modules.rglob("*")):
+            return []
+        return names
+
     @staticmethod
     def _layout(cache: Path, spec: RobotSpec) -> Layout:
         structure = cache / "robots" / PurePosixPath(spec.structure).name
         if not structure.is_file():
             raise SourceError(f"cached structure missing: {structure}")
         modules = cache / "modules"
+        if spec.modules:
+            try:
+                structure_text = structure.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise SourceError(f"cached structure for robot {spec.name!r} cannot be read: {exc}") from None
+            missing = DnfsSource._missing_cached_drivers(modules, structure_text)
+            if missing:
+                raise SourceError(f"cached drivers for robot {spec.name!r} are incomplete: {', '.join(missing)}")
         world = None
         if spec.world:
             world = cache / "world.toml"
@@ -579,14 +622,19 @@ class DnfsSource:
                     raise SourceError(f"cached structure for instance {instance.id!r} is missing")
                 from .sql import parse_sql
                 try:
+                    sibling_text = sibling.read_text(encoding="utf-8")
                     includes = [statement.values[0]
-                                for statement in parse_sql(sibling.read_text(encoding="utf-8"))
+                                for statement in parse_sql(sibling_text)
                                 if statement.kind == "INCLUDE"]
                 except Exception as exc:
                     raise SourceError(f"cached structure for instance {instance.id!r} cannot be read: {exc}") from None
                 for relative in includes:
                     if not (folder / relative).is_file():
                         raise SourceError(f"cached included script {relative!r} for instance {instance.id!r} is missing")
+                missing = DnfsSource._missing_cached_drivers(folder / "modules", sibling_text)
+                if missing:
+                    raise SourceError(
+                        f"cached drivers for instance {instance.id!r} are incomplete: {', '.join(missing)}")
                 files = instance_modules.setdefault(instance.id, {})
                 for path in sorted(folder.rglob("*")):
                     if path.is_file() and not path.name.startswith("."):
@@ -810,6 +858,8 @@ class DnfsSource:
             # A Daemon table or an unknown driver: the drivers are only known at
             # run time, so the instance gets the same whole-group copy the main
             # robot gets in that case.
+            if not index and self._driver_table_names(structure_text):
+                raise SourceError("configured modules groups provide no drivers for this structure")
             for title, child in index.items():
                 self._write_indexed_module(modules_dir, title, child)
             return
@@ -824,6 +874,8 @@ class DnfsSource:
         index = self._module_index(root_id, spec)
         needed = self._needed_module_titles(index, structure_text)
         if needed is None:  # static analysis unsure -> fetch everything (safe)
+            if not index and self._driver_table_names(structure_text):
+                raise SourceError("configured modules groups provide no drivers for this structure")
             for title, child in index.items():
                 self._write_indexed_module(modules_dir, title, child)
             return
