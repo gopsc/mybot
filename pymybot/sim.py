@@ -274,6 +274,9 @@ class SimWorld:
     instances: tuple = ()
     weather: WeatherSpec = field(default_factory=WeatherSpec)
     instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    # (vx, vz, yaw_rate) commanded by a sim-only MotionSim. The hold stays
+    # active until the script writes zero to the same axis.
+    _motion_hold: tuple | None = field(default=None, init=False, repr=False, compare=False)
     # Driver threads write targets while the scene clock steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
@@ -476,6 +479,10 @@ class SimWorld:
     def _advance(self, span):
         before = [self._foot(leg) for leg in range(len(self.shape.legs))]
         self._advance_joints(span)
+        # A MotionSim command is a set-point: re-assert it before each tick and
+        # keep the body-frame velocity fixed for the whole tick.
+        if self._motion_hold is not None:
+            self.vx, self.vz, self.yaw_rate = self._motion_hold
 
         support = self._support_height()
         if self.y <= support:
@@ -499,10 +506,12 @@ class SimWorld:
         self.x += self.vx * span
         self.z += self.vz * span
         decay = max(0.0, 1.0 - self.friction * span)
-        self.vx *= decay
-        self.vz *= decay
+        if self._motion_hold is None:
+            self.vx *= decay
+            self.vz *= decay
         self.yaw += self.yaw_rate * span
-        self.yaw_rate *= max(0.0, 1.0 - 4.0 * span)
+        if self._motion_hold is None:
+            self.yaw_rate *= max(0.0, 1.0 - 4.0 * span)
 
         # Ground friction: a planted foot sticks to the floor, so the motion a
         # leg sweeps out under it moves the body the other way. Solving the
@@ -566,6 +575,47 @@ class SimWorld:
         tolerance = self.shape.physics.stance_tolerance
         return [leg for leg in range(len(self.shape.legs))
                 if self._leg_support(leg) >= stance - tolerance]
+
+    def command_velocity(self, *, forward=None, right=None, yaw_rate=None):
+        """Set a body-frame velocity hold.
+
+        ``forward`` is +X in the body frame (m/s), ``right`` is +Z (the
+        model's lateral axis, m/s), and ``yaw_rate`` is radians per second --
+        the same unit as ``SimWorld.yaw`` and MuJoCo's angular velocity.
+        Omitting an axis leaves it unchanged. The hold is re-applied once per
+        world tick by the kinematic backend and fed into the free joint by
+        MuJoCo.
+        """
+        with self._lock:
+            heading = self.yaw
+            cos_y, sin_y = math.cos(heading), math.sin(heading)
+            if self._motion_hold is not None:
+                previous_forward = self._motion_hold[0] * cos_y + self._motion_hold[1] * sin_y
+                previous_right = -self._motion_hold[0] * sin_y + self._motion_hold[1] * cos_y
+            else:
+                previous_forward = self.vx * cos_y + self.vz * sin_y
+                previous_right = -self.vx * sin_y + self.vz * cos_y
+            local_forward = previous_forward if forward is None else float(forward)
+            local_right = previous_right if right is None else float(right)
+            if yaw_rate is not None:
+                local_yaw = float(yaw_rate)
+            elif self._motion_hold is not None:
+                local_yaw = self._motion_hold[2]
+            else:
+                local_yaw = self.yaw_rate
+            # Body-frame components pass through cos/sin when a hold exists, so
+            # a zero command can carry a tiny float residue; treat it as zero so
+            # clearing all three axes actually releases the hold.
+            if (abs(local_forward) < 1e-12 and abs(local_right) < 1e-12
+                    and abs(local_yaw) < 1e-12):
+                self.vx = self.vz = 0.0
+                self.yaw_rate = 0.0
+                self._motion_hold = None
+            else:
+                self.vx = local_forward * cos_y - local_right * sin_y
+                self.vz = local_forward * sin_y + local_right * cos_y
+                self.yaw_rate = local_yaw
+                self._motion_hold = (self.vx, self.vz, self.yaw_rate)
 
     def set_joint(self, index, degrees):
         index = int(index)
@@ -800,6 +850,95 @@ class RainSensorSim:
         return list(raw[:count].ljust(count, b"\0"))
 
     def i2c_write(self, address, data):
+        return True
+
+
+class MotionSim:
+    """Simulator-only velocity source for the simulated body.
+
+    Registers (all big-endian signed 16-bit, two's complement, fixed 100 per
+    unit):
+
+    - ``1``: body-frame forward speed (m/s * 100)
+    - ``3``: body-frame lateral speed, +right (m/s * 100)
+    - ``5``: yaw rate (deg/s * 100) -- converted to the world's rad/s
+    - ``7``: clearance height above the support surface (m * 100)
+
+    A write to a speed register arms a hold for the next tick of the world:
+    the kinematic backend re-applies it after friction, and the MuJoCo backend
+    feeds it into the free-joint velocity. A zero value clears that axis.
+    Writes are clamped to the device's ``max_speed`` / ``max_yaw_rate``. No
+    real hardware has this register map; it only exists on ``sim://`` buses.
+    """
+
+    SCALE = 100.0
+
+    def __init__(self, world, *, base=0x00, max_speed=10.0, max_yaw_rate=360.0):
+        self.world = world
+        self.base = int(base)
+        self.max_speed = float(max_speed)
+        self.max_yaw_rate = float(max_yaw_rate)
+
+    @staticmethod
+    def _encode(value):
+        raw = int(round(value * MotionSim.SCALE))
+        raw = max(-0x8000, min(0x7FFF, raw))
+        return [(raw >> 8) & 0xFF, raw & 0xFF]
+
+    @staticmethod
+    def _decode(high, low):
+        raw = (high << 8) | low
+        if raw & 0x8000:
+            raw -= 0x10000
+        return raw / MotionSim.SCALE
+
+    def _registers(self):
+        world = self.world
+        speed = min(self.max_speed, math.hypot(world.vx, world.vz))
+        angle = math.atan2(world.vz, world.vx) if speed > 0 else 0.0
+        yaw = world.yaw
+        forward = speed * math.cos(angle + yaw)
+        right = -speed * math.sin(angle + yaw)
+        clearance = world.y - world.shape.physics.ground_height
+        values = (forward, right, math.degrees(world.yaw_rate), clearance)
+        registers = []
+        for value in values:
+            registers.extend(self._encode(value))
+        return registers
+
+    def i2c_read(self, address, count):
+        registers = self._registers()
+        start = max(0, int(address) - self.base)
+        return [registers[index] if index < len(registers) else 0
+                for index in range(start, start + count)]
+
+    def i2c_write(self, address, data):
+        data = list(data or [])
+        if len(data) < 3:
+            return True
+        # The write frame is a register pointer followed by big-endian pairs.
+        # Registers are addressed relative to the device base, so a driver can
+        # use the same base..base+8 window it reads.
+        register = (data[0] & 0xFF) - self.base
+        if register == 1:
+            value = max(-self.max_speed, min(self.max_speed, self._decode(data[1], data[2])))
+            self.world.command_velocity(forward=value)
+        elif register == 3:
+            value = max(-self.max_speed, min(self.max_speed, self._decode(data[1], data[2])))
+            self.world.command_velocity(right=value)
+        elif register == 5:
+            # Clamp the raw signed value before scaling: a large command wraps in
+            # the 16-bit register (e.g. 1000 deg/s * 100 -> negative), so clamp
+            # the scaled register value to the device's limit first.
+            raw_deg = self._decode(data[1], data[2])
+            value = max(-self.max_yaw_rate, min(self.max_yaw_rate, raw_deg))
+            self.world.command_velocity(yaw_rate=math.radians(value))
+        elif register == 7:
+            target = max(0.0, self._decode(data[1], data[2]))
+            world = self.world
+            with world._lock:
+                world.y += target - (world.y - world.shape.physics.ground_height)
+                world.vy = 0.0
         return True
 
 
@@ -1064,6 +1203,10 @@ RIG_PROFILES = ("default", "spider")
 # fills in parameters, so a remote world cannot introduce new behaviour.
 COMPONENT_REGISTRY = {
     "rain_sensor": lambda world, device, spec: RainSensorSim(world),
+    "motion": lambda world, device, spec: MotionSim(
+        world, base=device.params.get("base", device.address),
+        max_speed=device.params.get("max_speed", 10.0),
+        max_yaw_rate=device.params.get("max_yaw_rate", 360.0)),
     "pose_sensor": lambda world, device, spec: PoseSensor(
         world, base=device.params.get("base", 0x40)),
     "servo_bank": lambda world, device, spec: ServoBank(world),

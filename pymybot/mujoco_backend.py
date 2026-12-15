@@ -390,7 +390,14 @@ class MujocoBackend:
         self.model.opt.timestep = span
         d = self.data
         rate = math.radians(world.max_rate * span)
+        hold = world._motion_hold if self.free else None
         for _ in range(count):
+            if hold is not None:
+                # A MotionSim velocity is a set-point: overwrite the free-shell
+                # velocity each substep so friction cannot absorb it. MuJoCo
+                # qvel[3:6] is rad/s about +Y; yaw_rate is rad/s too.
+                d.qvel[:3] = hold[0], world.vy, hold[1]
+                d.qvel[3:6] = -hold[2] * d.xmat[1, 3:6]
             for k, joint in enumerate(self.axes):
                 value = world.targets[joint.index]
                 raw = 180 - value if joint.mirror else value

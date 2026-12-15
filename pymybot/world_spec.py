@@ -25,8 +25,11 @@ from .bindings import BindingError, BindingRule, parse_binding_rules
 SPEC_VERSION = 1
 
 # Component types the simulator implements. The behaviour lives in
-# ``pymybot.sim``; this list is the vocabulary a spec may use.
-COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750", "rain_sensor")
+# ``pymybot.sim``; this list is the vocabulary a spec may use. ``motion`` is
+# simulator-only: it exists solely behind a ``sim://`` bus so no real hardware
+# is ever asked for a velocity register.
+COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750", "rain_sensor",
+                   "motion")
 
 # Structure tables that name a sensor a world can simulate, and the component
 # each one maps to. Reading them is what keeps a simulation faithful to the
@@ -371,6 +374,9 @@ _BODY_SCALARS = ("chassis_mass", "hip_mass", "thigh_mass", "hip_radius", "thigh_
 _MAX_INSTANCES = 32
 _MAX_MODEL_PARTS = 64
 _MODEL_PRIMITIVES = ("cube", "cylinder", "sphere")
+# Primitives the active robot renderer draws but the passive scene renderer
+# cannot: they are omitted when a spec_version model is used as an instance.
+_ACTIVE_ONLY_PRIMITIVES = ("gimbal_2dof",)
 _MODEL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}")
 # A model reference may not point into the controller's own asset trees:
 # ``world.toml`` would make a world reference itself, and ``robots``,
@@ -389,7 +395,7 @@ _PHYSICS_KEYS = ("backend", "model", "gravity", "friction", "substep_hz", "max_r
 _JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "offset")
 _LEG_KEYS = ("id", "yaw", "hip_x", "hip_z", "joints")
 _DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base",
-                "temperature", "humidity", "pressure", "lux")
+                "temperature", "humidity", "pressure", "lux", "max_speed", "max_yaw_rate")
 _BINDING_KEYS = ("device", "channel", "joint")
 _PROP_KEYS = ("id", "kind", "position", "height", "color")
 _CAMERA_KEYS = ("id", "yaw_joint", "pitch_joint", "width", "height",
@@ -631,6 +637,24 @@ def _parse_devices(raw, where):
             params["lux"] = _number(
                 item.get("lux", 450.0), f"{where}[{position}].lux",
                 minimum=0.0, maximum=54612.0)
+        elif device_type == "motion":
+            # A simulator-only velocity source for the simulated body. It lives
+            # on a sim:// bus by construction (checked above), so a world can
+            # never ask real hardware for this register map. Register 0 is its
+            # base; the fields sit at fixed offsets from it.
+            base = item.get("base", address)
+            if isinstance(base, str):
+                try:
+                    base = int(base, 16)
+                except ValueError:
+                    raise WorldSpecError(f"{where}[{position}].base must be a hex string") from None
+            params["base"] = _integer(base, f"{where}[{position}].base", minimum=0, maximum=0x7F)
+            params["max_speed"] = _number(
+                item.get("max_speed", 10.0), f"{where}[{position}].max_speed",
+                minimum=0.0, maximum=1000.0)
+            params["max_yaw_rate"] = _number(
+                item.get("max_yaw_rate", 360.0), f"{where}[{position}].max_yaw_rate",
+                minimum=0.0, maximum=100000.0)
         devices.append(DeviceSpec(id=device_id, type=device_type, bus=bus, path=path,
                                    address=address, params=params))
     return tuple(devices)
@@ -931,7 +955,8 @@ def _parse_model(text, where, *, active=False):
         if active:
             # The regular robot renderer handles articulated geometry (e.g. gimbal_2dof).
             return {}, source_spec
-        parts = {name: part for name, part in source_spec.view.parts.items() if name != "floor"}
+        parts = {name: part for name, part in source_spec.view.parts.items()
+                 if name != "floor" and part.get("primitive") not in _ACTIVE_ONLY_PRIMITIVES}
         if not parts and any(part["primitive"] for part in source_spec.view.articulated_parts.values()):
             # Passive articulated models show their rest pose only. Neither their
             # joint readings nor their device topology are shared with the rig.

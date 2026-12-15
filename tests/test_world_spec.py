@@ -169,6 +169,19 @@ def test_filesystem_reuses_a_model_at_different_positions(tmp_path):
     assert first.yaw_deg == 0 and second.yaw_deg == 90
 
 
+def test_passive_model_omits_active_only_view_primitives():
+    """A robot spec used as a scene instance drops gimbal_2dof, which only the
+    active robot renderer draws, instead of failing primitive validation."""
+    model = ('spec_version = 1\nname = "spider"\njoints = []\n'
+             '[view.body]\nprimitive = "cube"\nposition = [0, 0.15, 0]\nscale = [1.6, 0.6, 2.0]\n'
+             '[view.gimbal]\nprimitive = "gimbal_2dof"\nposition = [0, 0.214, -0.055]\n')
+    text = _with(PLACEMENT.replace("pot-a", "spider-a").replace("models/pot.toml", "models/spider.toml"))
+    spec = parse_world_spec(text, model_resolver={"models/spider.toml": model}.__getitem__)
+    parts = spec.instances[0].parts
+    assert parts["body"]["primitive"] == "cube"
+    assert "gimbal" not in parts
+
+
 def test_referenced_world_rejects_invalid_hardware_and_nested_instances():
     invalid = MINIMAL + '\n[[devices]]\nid = "probe"\ntype = "invalid"\n'
     with pytest.raises(WorldSpecError, match=r"devices\[0\] requires 'bus'"):

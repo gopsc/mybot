@@ -180,6 +180,38 @@ v1 注册表：
 | `pose_sensor` | `PoseSensor` | `base` |
 | `servo_bank` | `ServoBank` | — |
 | `pca9685` | `PCA9685Sim` | `frame = "pca9685_v1"` |
+| `rain_sensor` | `RainSensorSim` | — |
+| `bme280` | `Bme280Sim` | `temperature` / `humidity` / `pressure`（可选） |
+| `bh1750` | `Bh1750Sim` | `lux`（可选） |
+| `motion` | `MotionSim` | `base` / `max_speed` / `max_yaw_rate`（可选） |
+
+`motion` 是**仅模拟器可用**的速度来源：校验器要求它的 `path` 必须是 `sim://` 总线，真实硬件不存在这套寄存器，因此任何结构打开它都只会落到进程内的 `SimWorld`。寄存器为大端有符号 16 位、`100/单位`，相对 `base` 的固定偏移：`+1` 前进速度（m/s×100）、`+3` 右向速度（m/s×100）、`+5` 偏航角速度（deg/s×100，内部换算为 rad/s）、`+7` 离支撑面高度（m×100）。写入 `+1/+3/+5` 之后该速度成为保持量：`kinematic` 后端在每拍钳制摩擦后重新施加，MuJoCo 后端在子步写入自由关节速度；写 `0` 清除该轴。结构 SQL 在 `i2c-sim` 总线上打开这个 bus 并用普通驱动表读写即可，例如 `demos/sim_spider/modules/Motion.py` 负责前进/侧向速度与高度，`demos/sim_spider/modules/Steer.py` 负责转向：它只写 `base+5` 偏航角速度，接受有符号 `yaw_rate`/`turn`（deg/s，正值左转）或无符号 `left`/`right`。`Motion.py` 只写动作里出现的轴，因此两个驱动可在同一动作行里分别保持移动与转向：
+
+```toml
+[[devices]]
+id = "motion"
+type = "motion"
+bus = "i2c"
+path = "sim://spider"
+address = "0x30"
+base = "0x30"
+max_speed = 2.0
+max_yaw_rate = 90.0
+```
+
+```sql
+CREATE TABLE Motion (name String, I2C String, address String);
+INSERT INTO Motion (name, I2C, address) VALUES ('motion', '$i2c-sim', '0x30');
+```
+
+```mt
+@Action
+motion.forward;
+0.5;
+@
+```
+
+动作示例见 `tests/test_sim_motion.py`。不写入 `motion` 的世界行为不变（现有蜘蛛等模型不声明该设备）。
 
 > 仿真**相机不属于 `[[devices]]`**：现有 `hal.py:1172-1176` 的 `camera_capture` 分支直接调 `render_camera()`，不经过 `SimRig.device()`。它由独立的 `[camera]` 段描述。
 

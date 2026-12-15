@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Simulator-only `motion` device (`[[devices]] type = "motion"`, `sim://` bus
+  only) lets a structure SQL write the simulated body's forward/lateral speed,
+  yaw rate and clearance through ordinary I²C registers. The velocity is held
+  across ticks on both the kinematic and MuJoCo backends; `demos/sim_spider/modules/Motion.py`
+  and `tests/test_sim_motion.py` show the driver and MT usage. A companion
+  `demos/sim_spider/modules/Steer.py` writes only the yaw-rate register
+  (`turn` / `yaw_rate`, or `left` / `right` convenience columns) so movement
+  and steering can hold independent axes in the same action; `Motion.py` now
+  writes only the axes named by the action instead of clearing the others.
 - Portable runtime root: when `MYBOT_HOME` is unset and a `.mybot` directory
   exists beside the executable (frozen builds) or the checkout/script, config,
   prompts, roles, sessions and the dnfs cache resolve there instead of

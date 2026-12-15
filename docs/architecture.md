@@ -69,7 +69,9 @@ access disabled, including legacy device-looking paths under explicit
 `proto=virt`; they never fall back to physical hardware. I2C/SPI buses and
 cameras opened with a `sim://` or `sim-*` path route to the deterministic
 in-process simulation world in `pymybot/sim.py`; like `virt`, sim paths are
-non-physical and exempt from `--allow-hardware`. See
+non-physical and exempt from `--allow-hardware`. The `motion` device type is
+simulator-only: its world-spec entry is rejected on any non-`sim://` bus and
+its registers drive the simulated body's velocity hold. See
 [`p3-simulation-design.md`](p3-simulation-design.md) for the simulated state
 model.
 Lua device drivers retain their existing `virtbus` models and per-runtime

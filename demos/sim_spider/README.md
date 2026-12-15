@@ -51,7 +51,32 @@ dnfs 运行时不会加载 `sim_spider/modules`（旧 Python 驱动节点保留�
 | --- | --- |
 | `spider_sim.sql` | `sim://spider` 总线 + PCA9685 + 14 路舵机 + Timer + 相机，与真机结构同构 |
 | `modules/Camera.py` | 离线测试用的仿真相机（dnfs 运行时改用操作员映射的相机驱动） |
+| `modules/Motion.py` | 仅模拟器可用的移动驱动：向 world 的 `motion` 器件写前进/侧向速度与离地高度（只写动作里出现的轴） |
+| `modules/Steer.py` | 仅模拟器可用的转向驱动：向同一个 `motion` 器件写偏航角速度（`yaw_rate`/`turn` 有符号，正值左转；或用 `left`/`right` 无符号列） |
 | `scripts/snap.mt` | 从仿真相机取一帧，把 `b64` 返回在动作结果里 |
+
+## 仅模拟器可用的速度变量（`motion`）
+
+世界 TOML 声明一个 `type = "motion"` 的 `[[devices]]`（`path` 必须是 `sim://` 总线），
+结构 SQL 用普通表打开该总线并绑定 `Motion.py`，动作脚本用 `motion.forward`、
+`motion.right`、`motion.height` 控制模拟机身速度；转向用独立表 `Steer` 绑定 `Steer.py`，写同一个 `motion` 器件的 `base+5` 偏航角速度寄存器，不写 `forward`/`right`，因此两者可以同时保持各自的轴。速度写入后是**保持量**，
+直到写 `0` 清除；`kinematic` 与 MuJoCo 后端都支持。真机没有这套寄存器，`--allow-hardware`
+不需要也不会打开。完整寄存器与示例见 [`docs/sim-world-spec.md`](../../docs/sim-world-spec.md#45-devices--bindings)。
+
+```sql
+CREATE TABLE Steer (name String, I2C String, address String);
+INSERT INTO Steer (name, I2C, address) VALUES ('steer', '$i2c-sim', '0x30');
+```
+
+```mt
+@Action
+motion.forward steer.left;
+0.5            30;
+@
+```
+
+`steer.left`/`steer.right` 接受无符号角速度（deg/s），`steer.yaw_rate` 或 `steer.turn`
+接受有符号值；正值为左转（俯视逆时针，仿真的 +yaw），负值为右转。写 `0` 只清除偏航保持，不影响前进速度。
 
 动作脚本可复用真机脚本（由 dnfs 映射提供）：`std.mt`、`walk-fl.mt`、
 `left-turn.mt`、`clawd-r.mt`、`head-mv.mt` 等，列名是 `s1.A … s14.A`、`spk.F spk.delay`。
