@@ -233,6 +233,7 @@ class App(QMainWindow):
         self._start_timer.start(120)
         self.task_box.setPlainText(self.cfg.task.strip())
         self._refresh_status()
+        self._sync_weather_enabled()
 
     def _build(self):
         self.setWindowTitle(TITLE)
@@ -1184,12 +1185,25 @@ class App(QMainWindow):
         self.sim_pages.setCurrentWidget(self.dnfs_loading_page if message else self.center_tabs)
         self.center_tabs.setEnabled(not message)
         self.editor.set_commands_locked(bool(message))
-        if message:
-            self.scene3d.stop_weather_audio()
+        self._sync_weather_enabled()
         self._refresh_status()
 
     def _dnfs_blocked(self):
         return self.sim_pages.currentWidget() is self.dnfs_loading_page
+
+    def _weather_ready(self):
+        """Weather plays only while the simulator backend is up and usable."""
+        client = self.serve
+        if (client is None or not getattr(client, "alive", True) or self._stopping
+                or self.starting or self._retiring or self._restart_pending):
+            return False
+        if self._dnfs_blocked() or self._loading_robot is not None:
+            return False
+        return not self._gui_load or self._robot_active
+
+    def _sync_weather_enabled(self):
+        """Suppress world-spec rain/thunder when the simulator is not running normally."""
+        self.scene3d.set_weather_enabled(self._weather_ready())
 
     def _dnfs_failed(self, reason):
         self._show_dnfs_loading(f"dnfs 加载失败\n{_last_line(reason)}\n请检查配置或使用「同步 dnfs」重试。")
@@ -1239,7 +1253,7 @@ class App(QMainWindow):
         self.hardware_note.setText("正在激活结构…")
         workspace = self.cfg.workspace or default_workspace()
         name = Path(robot).name
-        self.scene3d.stop_weather_audio()
+        self._sync_weather_enabled()
         self.scene3d.show_activity(f"正在激活结构：{name}" if robot else "当前未选择结构")
         hardware = bool(robot and self.hardware_toggle.isChecked())
         denied = hardware and not self._confirm_hardware()
@@ -1264,10 +1278,12 @@ class App(QMainWindow):
             self._loading_robot = None
             self.scene3d.allow_show(True)
             self._robot_active = not error and (value or {}).get("state") == "Active"
+            self._sync_weather_enabled()
             if not self._robot_active:
                 reason = str(error) if error else ("未授权实体硬件" if denied else "未选择结构")
                 if dnfs:
                     self._dnfs_failed(reason)
+                self._sync_weather_enabled()
                 self.hardware_note.setText("未激活：" + reason)
                 self.scene3d.show_activity(f"结构未激活：{_last_line(reason, 160)}")
                 self._log(f"[gui] 未激活：{reason}\n")
@@ -1284,6 +1300,7 @@ class App(QMainWindow):
             self.udp_preview.receive_local_stream(items)
             if dnfs and not self._dnfs_waiting():
                 self._show_dnfs_loading()
+            self._sync_weather_enabled()
             if self.pending_task:
                 task, self.pending_task = self.pending_task, ""
                 self._submit_task(task)
@@ -1472,6 +1489,7 @@ class App(QMainWindow):
         self.generation += 1
         generation = self.generation
         self.serve_state = "启动中…"
+        self._sync_weather_enabled()
         self._refresh_status()
         workspace = self.cfg.workspace or default_workspace()
         workspace = str(Path(workspace).expanduser())
@@ -1534,6 +1552,7 @@ class App(QMainWindow):
             return
         if error is not None:
             self.serve = None
+            self._sync_weather_enabled()
             self.serve_state = f"启动失败：{error}"
             self.scene3d.show_activity(f"模拟器后端启动失败：{_last_line(str(error), 160)}")
             if self._dnfs_blocked() and not self._dnfs_waiting():
@@ -1551,6 +1570,7 @@ class App(QMainWindow):
         self._gui_load = bool(info.get("guiLoad"))
         self._loading_robot = None
         self._robot_active = False
+        self._sync_weather_enabled()
         self.agent_available = bool(info.get("agent"))
         self._subscribe_sim(client)
         if not self._gui_load:
@@ -1602,7 +1622,7 @@ class App(QMainWindow):
         self.mcp_available = False
         self.generation += 1
         self._dismiss_approvals()
-        self.scene3d.stop_weather_audio()
+        self._sync_weather_enabled()
         self.serve_state = "重新启动…"
         self.scene3d.show_activity("正在重新启动模拟器后端…")
         if self.busy:
@@ -1626,7 +1646,7 @@ class App(QMainWindow):
         self.agent_available = False
         self.mcp_available = False
         self._dismiss_approvals()
-        self.scene3d.stop_weather_audio()
+        self._sync_weather_enabled()
         self.serve_state = f"已退出（{code}）"
         self._loading_robot = None
         self._robot_active = False
@@ -1648,6 +1668,7 @@ class App(QMainWindow):
         if method == "session":
             if self._gui_load and self._loading_robot is None and params.get("state") == "Inactive":
                 self._robot_active = False
+                self._sync_weather_enabled()
                 self._set_binding_instances()
                 self.udp_preview.release_local_stream()
                 self.hardware_note.setText("未激活 · 按 F5 重新加载")
@@ -1670,6 +1691,7 @@ class App(QMainWindow):
     def _apply_sim_state(self, state):
         if not isinstance(state, dict):
             return
+        self._sync_weather_enabled()
         pose = state.get("pose")
         if isinstance(pose, dict):
             self.scene3d.set_pose(pose.get("roll", 0.0), pose.get("pitch", 0.0), pose.get("y"),
@@ -1989,6 +2011,7 @@ class App(QMainWindow):
             suffix = f"（{failures} 个 safe() 失败）" if failures else ""
             self._notice("急停完成，硬件会话已释放" + suffix, seconds=12)
         self._robot_active = False
+        self._sync_weather_enabled()
         self.refresh_context(reload_robot=False)
 
     def new_conversation(self):
@@ -2415,7 +2438,7 @@ class App(QMainWindow):
             if self._stopping:
                 return
             self._stopping = True
-            self.scene3d.stop_weather_audio()
+            self._sync_weather_enabled()
             self.editor.stop()
             clients = [client for client, event in self._clients.items() if event is None]
             if self.serve is not None and self.serve not in self._clients:

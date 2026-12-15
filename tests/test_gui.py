@@ -1323,6 +1323,72 @@ def test_dnfs_sync_stays_black_until_activation_succeeds(ui, monkeypatch, qapp):
     assert app.editor.run_button.isEnabled()
 
 
+def test_dnfs_loading_and_restart_suppress_world_weather(ui, monkeypatch, qapp):
+    from unittest.mock import Mock
+
+    _, app = ui
+    app.cfg.source = "dnfs"
+    app.cfg.dnfs_robot = "camera"
+    app.context_entries["source"].setText("dnfs")
+    app._gui_load = True
+    app._robot_active = True
+    client = attach_client(app)
+    callbacks = []
+    monkeypatch.setattr(app, "_background", lambda work, done=None, **kwargs: callbacks.append(done) if done else work())
+    recorder = {}
+    rain = Mock()
+    played = []
+    monkeypatch.setattr(app.scene3d, "_set", lambda name, value: recorder.__setitem__(name, value) or True)
+    monkeypatch.setattr(app.scene3d, "_reset_view", lambda *a, **k: None)
+    monkeypatch.setattr(app.scene3d, "_push_floor", lambda *a, **k: True)
+    monkeypatch.setattr(app.scene3d, "_start_rain", rain)
+    monkeypatch.setattr(app.scene3d, "_play_thunder", lambda: played.append(True))
+
+    def frame(t, strike=0, flash=0.0):
+        return {
+            "pose": {"x": 0.0, "y": 0.0, "z": 0.0, "yaw": 0.0, "roll": 0.0, "pitch": 0.0},
+            "joints": [90.0] * 14,
+            "scene_revision": 1,
+            "t": t,
+            "objects": [],
+            "weather": {"rain_mm_h": 25, "strike": strike, "flash": flash},
+            "scene": {"legs": [{"id": "lf", "x": 0.1, "z": 0.1, "yaw": 0.0}],
+                      "parts": {"floor": {}}, "order": []},
+        }
+
+    app._apply_sim_state(frame(1))
+    assert app.scene3d._weather_enabled
+    assert recorder["rainRate"] == 25 and rain.call_count == 1
+
+    app._refresh_hardware(sync=True)
+    assert app._dnfs_blocked()
+    assert not app.scene3d._weather_enabled
+    assert recorder["rainRate"] == recorder["lightning"] == 0
+    assert rain.return_value.stop.call_count == 1
+    app._apply_sim_state(frame(2, strike=1, flash=0.8))
+    assert recorder["rainRate"] == recorder["lightning"] == 0
+    assert played == [] and rain.call_count == 1
+
+    callbacks.pop(0)(SimpleNamespace(json={"ok": True}), None)
+    assert client.requests[-1][0] == "gui.load"
+    assert app._dnfs_blocked() and not app.scene3d._weather_enabled
+
+    callbacks.pop(0)({"state": "Active"}, None)
+    assert not app._dnfs_blocked() and app.scene3d._weather_enabled
+    app._apply_sim_state(frame(3, strike=1))
+    assert recorder["rainRate"] == 25 and played == [] and rain.call_count == 2
+    app._apply_sim_state(frame(4, strike=2, flash=0.4))
+    assert recorder["lightning"] == 0.4 and played == [True]
+
+    app._restart_server()
+    assert not app.scene3d._weather_enabled
+    assert recorder["rainRate"] == recorder["lightning"] == 0
+    app._apply_sim_state(frame(5, strike=3, flash=0.9))
+    assert recorder["rainRate"] == recorder["lightning"] == 0
+    assert len(played) == 1
+    app.serve = None
+
+
 def test_dnfs_failure_keeps_controls_locked_and_allows_retry(ui, monkeypatch):
     _, app = ui
     app.cfg.source = "dnfs"

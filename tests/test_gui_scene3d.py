@@ -685,6 +685,52 @@ def test_weather_updates_without_scene_reset_and_thunder_once(monkeypatch):
         widget.close()
 
 
+def test_weather_suppressed_and_resumed_without_replaying_thunder(monkeypatch):
+    from unittest.mock import Mock
+    widget, recorder = _patched_scene(monkeypatch)
+    played = []
+    rain = Mock()
+    monkeypatch.setattr(widget, "_start_rain", rain)
+    monkeypatch.setattr(widget, "_play_thunder", lambda: played.append(True))
+    frame = _scene_snapshot()
+    frame.update(t=1, scene_revision=1, weather=dict(rain_mm_h=25, strike=0, flash=0))
+    try:
+        widget.set_scene(frame)
+        assert recorder.values["rainRate"] == 25
+        rain.assert_called_once_with(25)
+
+        widget.set_weather_enabled(False)
+        assert recorder.values["rainRate"] == 0
+        assert recorder.values["weatherTime"] == 0
+        assert recorder.values["lightning"] == 0
+        rain.return_value.stop.assert_called_once()
+        assert widget._rain_sound is None
+
+        # A thunder strike while suppressed must stay silent, and enabling
+        # later must not replay it from the missed frame.
+        frame["t"] = 2
+        frame["weather"].update(strike=1, flash=0.8)
+        widget.set_scene(frame)
+        assert recorder.values["rainRate"] == 0
+        assert recorder.values["lightning"] == 0
+        assert played == [] and rain.call_count == 1
+
+        widget.set_weather_enabled(True)
+        frame["t"] = 3
+        frame["weather"].update(flash=0)
+        widget.set_scene(frame)
+        assert recorder.values["rainRate"] == 25 and recorder.values["weatherTime"] == 3
+        assert played == [] and rain.call_count == 2
+
+        frame["t"] = 4
+        frame["weather"].update(strike=2, flash=0.4)
+        widget.set_scene(frame)
+        assert recorder.values["lightning"] == pytest.approx(0.4)
+        assert played == [True]
+    finally:
+        widget.close()
+
+
 def test_camera_pivot_teleport_aligns_at_once(monkeypatch):
     """A jump beyond the threshold is a teleport, not a walk to animate."""
     widget, recorder = _patched_scene(monkeypatch)

@@ -352,6 +352,8 @@ class RobotScene3D(QWidget):
         self._audio = None
         self._rain_rate = 0.0
         self._rain_sound = None
+        self._weather_enabled = True
+        self._weather_shown = False
         self._allow_show = False
         # Eased camera pivot, in scene millimetres. None means "not aligned
         # yet": the first pose sample snaps instead of easing from the origin.
@@ -590,9 +592,39 @@ class RobotScene3D(QWidget):
         if self._audio:
             self._audio[0].reset()
 
+    def _clear_weather(self):
+        """Silence and hide rain, lightning and thunder for the current frame."""
+        self.stop_weather_audio()
+        self._set("rainRate", 0)
+        self._set("weatherTime", 0)
+        self._set("lightning", 0)
+        self._weather_shown = False
+
+    def set_weather_enabled(self, enabled):
+        """Allow or suppress the world's weather effects.
+
+        The scene may still be updated while the simulator backend is starting,
+        loading dnfs resources or activating a structure, but its weather must
+        not play during those phases. Suppressing clears both audio and the QML
+        rain/lightning properties; enabling lets the next snapshot resume them.
+        """
+        enabled = bool(enabled)
+        if enabled == self._weather_enabled:
+            return
+        self._weather_enabled = enabled
+        if not enabled:
+            self._clear_weather()
+
     def _set_weather(self, state, changed):
         weather = state.get("weather") or {}
         strike = weather.get("strike", 0)
+        if not self._weather_enabled:
+            # Remember strikes that happen while muted so enabling later does
+            # not replay thunder for an event the operator never heard.
+            self._strike = strike
+            if self._weather_shown or self._rain_rate or self._rain_sound is not None:
+                self._clear_weather()
+            return
         if changed:
             self.stop_weather_audio()
         self._set_rain(weather.get("rain_mm_h", 0))
@@ -603,6 +635,7 @@ class RobotScene3D(QWidget):
             self._set("rainRate", weather.get("rain_mm_h", 0))
             self._set("weatherTime", state.get("t", 0))
             self._set("lightning", weather.get("flash", 0))
+            self._weather_shown = bool(weather)
 
     def set_scene(self, state):
         """Push a whole world snapshot: legs, props and per-leg angles.
