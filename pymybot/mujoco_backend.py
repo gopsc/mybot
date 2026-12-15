@@ -587,6 +587,7 @@ class MujocoBackend:
                 self.biped_actuators[name] = {
                     "act": act, "qpos": int(m.jnt_qposadr[m.joint(name).id]),
                     "zero": 0.0, "mirror": False,
+                    "kp": kp, "kv": kv,
                     "ratio": (kv / kp) if kp > 1e-12 else 0.0,
                 }
         self.zeros = []
@@ -630,6 +631,19 @@ class MujocoBackend:
         self.biped_yaw_int = 0.0
         self.biped_origin = d.xpos[1].copy()
         self.biped_prev_lateral = 0.0
+        # Turning state: steering rotates the pelvis over planted feet through
+        # the internal hip-yaw joints; the following knee lifts re-place each
+        # unloaded foot, so the final heading keeps its feet aligned.
+        self.biped_yaw_target = self.biped_yaw0
+        self.biped_turn_steering = False
+        self.biped_turn_realign = False
+        self.biped_turn_comp = False
+        self.biped_turn_air = {"L": False, "R": False}
+        self.biped_turn_done = {"L": False, "R": False}
+        self.biped_turn_hold = {"L": 0.0, "R": 0.0}
+        self.biped_turn_base = self.biped_yaw0
+        self.biped_turn_int = 0.0
+        self.biped_foot_geoms = {side: m.geom(f"{side}_foot").id for side in ("L", "R")}
         self._publish(world)
 
     def robot_geometry(self):
@@ -691,7 +705,9 @@ class MujocoBackend:
         m.opt.timestep = span
         names = ("L_hip", "L_knee", "L_ankle", "R_hip", "R_knee", "R_ankle")
         row_period = self.biped_row_period
+        g = scale ** 4
         for _ in range(count):
+            raw_ref = {}
             any_change = False
             for name in names:
                 spec = self.biped_specs[name]
@@ -699,6 +715,7 @@ class MujocoBackend:
                          else spec.neutral)
                 raw = 180.0 - value if spec.mirror else value
                 target = math.radians(raw - (spec.offset + spec.neutral))
+                raw_ref[name] = target
                 if abs(target - self.biped_last_raw[name]) > 1e-12:
                     quiet = (self.biped_time - self.biped_last_change
                              if self.biped_last_change is not None else None)
@@ -727,19 +744,117 @@ class MujocoBackend:
                     u = max(0.0, u)
                     self.biped_ref[name] = start_value + (end_value - start_value) * u
                     self.biped_ref_vel[name] = (end_value - start_value) / duration
-            sway = float(cfg["waist_sway"]) * (
-                self.biped_ref["L_hip"] - self.biped_ref["R_hip"])
+            # Turning command: a turn script holds a common-mode hip offset
+            # (both hips the same way, ankles compensating) above the deadband.
+            # The command is a small yaw request: while it is present the
+            # physical legs stay neutral (compensated below) and the internal
+            # hip-yaw joints rotate the body. Walking's alternating stride has
+            # common-mode hip below the deadband, so it never steers.
+            raw_common = 0.5 * (raw_ref["L_hip"] + raw_ref["R_hip"])
+            ref_common = 0.5 * (self.biped_ref["L_hip"] + self.biped_ref["R_hip"])
+            steer_deadband = float(cfg["turn_deadband"])
+            steering = abs(raw_common) > steer_deadband
+            phys_ref = dict(self.biped_ref)
+            phys_vel = dict(self.biped_ref_vel)
+            if steering or self.biped_turn_comp:
+                phys_ref["L_hip"] -= ref_common
+                phys_ref["R_hip"] -= ref_common
+                phys_ref["L_ankle"] += ref_common
+                phys_ref["R_ankle"] += ref_common
+                ref_vel_common = 0.5 * (
+                    self.biped_ref_vel["L_hip"] + self.biped_ref_vel["R_hip"])
+                phys_vel["L_hip"] -= ref_vel_common
+                phys_vel["R_hip"] -= ref_vel_common
+                phys_vel["L_ankle"] += ref_vel_common
+                phys_vel["R_ankle"] += ref_vel_common
+            kl = self.biped_ref["L_knee"]
+            kr = self.biped_ref["R_knee"]
+            if steering:
+                if not self.biped_turn_steering:
+                    self.biped_turn_base = self.biped_yaw_target
+                excess = raw_common - math.copysign(steer_deadband, raw_common)
+                # Positive raw bias turns the world yaw positive (left); the
+                # internal yaw convention is the negation of world.yaw.
+                self.biped_yaw_target = (
+                    self.biped_turn_base - float(cfg["turn_gain"]) * excess)
+                self.biped_turn_comp = True
+                self.biped_turn_steering = True
+                self.biped_turn_realign = False
+                self.biped_turn_air = {"L": False, "R": False}
+                self.biped_turn_done = {"L": False, "R": False}
+            else:
+                if self.biped_turn_steering:
+                    self.biped_turn_steering = False
+                    self.biped_turn_realign = True
+                    self.biped_turn_air = {"L": False, "R": False}
+                    self.biped_turn_done = {"L": False, "R": False}
+                    for side in ("L", "R"):
+                        self.biped_turn_hold[side] = float(
+                            d.qpos[self.biped_actuators[f"{side}_hip_yaw"]["qpos"]])
+                if (self.biped_turn_comp and abs(ref_common) < 1e-4
+                        and not any(self.biped_ramp.get(n) for n in
+                                    ("L_hip", "R_hip", "L_ankle", "R_ankle"))):
+                    self.biped_turn_comp = False
+            sway = float(cfg["waist_sway"]) * (phys_ref["L_hip"] - phys_ref["R_hip"])
             sway = max(-0.5, min(0.5, sway))
             r = d.xmat[1].reshape(3, 3)
             yaw = math.atan2(float(r[0, 2]), float(r[2, 2]))
-            yaw_err = math.remainder(yaw - self.biped_yaw0, math.tau)
             yaw_rate = (yaw - self.biped_prev_yaw) / span
             self.biped_prev_yaw = yaw
-            self.biped_yaw_int = max(-2.0, min(2.0, self.biped_yaw_int + yaw_err * span))
-            hip_yaw = (float(cfg["yaw_kp"]) * yaw_err
-                       + float(cfg["yaw_kd"]) * yaw_rate
-                       + float(cfg["yaw_ki"]) * self.biped_yaw_int)
-            hip_yaw = max(-0.4, min(0.4, hip_yaw))
+            hy_l = hy_r = 0.0
+            if steering:
+                yaw_err = math.remainder(yaw - self.biped_yaw_target, math.tau)
+                hip_yaw = (float(cfg["turn_kp"]) * yaw_err
+                           + float(cfg["turn_kd"]) * yaw_rate)
+                hip_yaw = max(-0.4, min(0.4, hip_yaw))
+                hy_l = hy_r = hip_yaw
+            elif self.biped_turn_realign:
+                # Feet re-placement: an unloaded swing foot unwinds its
+                # internal hip-yaw angle with a small, torque-limited pull
+                # while the planted leg holds the heading, so the body does
+                # not spin back as the feet catch up.
+                yaw_err = math.remainder(yaw - self.biped_yaw_target, math.tau)
+                unwind_k = 12.0 * g
+                unwind_d = 1.0 * g
+                unwind_torque = float(cfg["turn_torque"]) * g
+                stance_gain = float(cfg["turn_stance_gain"])
+                for side, knee in (("L", kl), ("R", kr)):
+                    info = self.biped_actuators[f"{side}_hip_yaw"]
+                    if self.biped_turn_done[side]:
+                        ctrl = 0.0
+                    else:
+                        q = float(d.qpos[info["qpos"]])
+                        dof = int(m.jnt_dofadr[m.joint(f"{side}_hip_yaw").id])
+                        qv = float(d.qvel[dof])
+                        if knee > 0.20 and not self._biped_foot_touching(side):
+                            self.biped_turn_air[side] = True
+                        if self.biped_turn_air[side]:
+                            force = max(-unwind_torque, min(
+                                unwind_torque, -unwind_k * q - unwind_d * qv))
+                            ctrl = q + (force + info["kv"] * qv) / info["kp"]
+                            if knee <= 0.05 and abs(q) < 0.05:
+                                self.biped_turn_done[side] = True
+                        else:
+                            ctrl = self.biped_turn_hold[side] + stance_gain * yaw_err
+                    if side == "L":
+                        hy_l = ctrl
+                    else:
+                        hy_r = ctrl
+                if (self.biped_turn_done["L"] and self.biped_turn_done["R"]
+                        and kl <= 0.20 and kr <= 0.20):
+                    self.biped_turn_realign = False
+                    # Latch the heading the feet actually reached so normal
+                    # control holds it without twisting the legs.
+                    self.biped_yaw_target = yaw
+                    self.biped_yaw_int = 0.0
+            else:
+                yaw_err = math.remainder(yaw - self.biped_yaw_target, math.tau)
+                self.biped_yaw_int = max(-2.0, min(2.0, self.biped_yaw_int + yaw_err * span))
+                hip_yaw = (float(cfg["yaw_kp"]) * yaw_err
+                           + float(cfg["yaw_kd"]) * yaw_rate
+                           + float(cfg["yaw_ki"]) * self.biped_yaw_int)
+                hip_yaw = max(-0.4, min(0.4, hip_yaw))
+                hy_l = hy_r = hip_yaw
             # Lateral position hold: both legs abduct/adduct together and
             # the ankles counter-rotate so the soles stay flat.
             lat_kp = float(cfg.get("lateral_kp", 0.0))
@@ -756,17 +871,26 @@ class MujocoBackend:
                 lat_target = max(-0.25, min(0.25, lat_target))
             for name in names:
                 info = self.biped_actuators[name]
-                d.ctrl[info["act"]] = self.biped_ref[name] + info["ratio"] * self.biped_ref_vel[name]
-            for side in ("L", "R"):
+                d.ctrl[info["act"]] = phys_ref[name] + info["ratio"] * phys_vel[name]
+            for side, hy in (("L", hy_l), ("R", hy_r)):
                 d.ctrl[self.biped_actuators[f"{side}_hip_roll"]["act"]] = lat_target
                 d.ctrl[self.biped_actuators[f"{side}_ankle_roll"]["act"]] = -lat_target
-                d.ctrl[self.biped_actuators[f"{side}_hip_yaw"]["act"]] = hip_yaw
+                d.ctrl[self.biped_actuators[f"{side}_hip_yaw"]["act"]] = hy
             d.ctrl[self.biped_internal["waist_roll"]["act"]] = sway
             d.ctrl[self.biped_internal["waist_pitch"]["act"]] = 0.0
             self.mj.mj_step(m, d)
             self.biped_time += span
         self.mj.mj_forward(m, d)
         self._publish(world)
+
+    def _biped_foot_touching(self, side):
+        """True while the named foot collider participates in any contact."""
+        fid = self.biped_foot_geoms[side]
+        for index in range(self.data.ncon):
+            contact = self.data.contact[index]
+            if contact.geom1 == fid or contact.geom2 == fid:
+                return True
+        return False
 
     def step(self, world, dt):
         if not dt:

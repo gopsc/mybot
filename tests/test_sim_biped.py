@@ -38,6 +38,12 @@ def test_biped_spec_defaults_scale_and_visual_pivots():
     assert biped["foot_length"] == pytest.approx(0.80)
     assert biped["foot_width"] == pytest.approx(0.50)
     assert biped["waist_sway"] == pytest.approx(0.20)
+    assert biped["turn_deadband"] == pytest.approx(0.12)
+    assert biped["turn_gain"] == pytest.approx(2.9)
+    assert biped["turn_kp"] == pytest.approx(8.0)
+    assert biped["turn_kd"] == pytest.approx(0.5)
+    assert biped["turn_torque"] == pytest.approx(2.0)
+    assert biped["turn_stance_gain"] == pytest.approx(0.6)
     assert [joint.id for joint in spec.shape.joints[6:]] == ["waist_roll", "waist_pitch"]
     assert all(joint.internal for joint in spec.shape.joints[6:])
     merged = apply_structure(spec, SQL)
@@ -132,6 +138,15 @@ def test_biped_stand_and_walkable_world_uses_real_mujoco_contacts():
         assert snapshot["joints"][:6] == pytest.approx([90.0] * 6, abs=1.0)
         assert snapshot["joints"][6:] == pytest.approx([0.0, 0.0], abs=1.0)
         assert len(snapshot["robot_geometry"]["links"]) == 4
+
+
+def test_hero_model_binds_walk_stand_and_turn_keys():
+    spec = load_world_spec(HERO)
+    rules = {rule.key: (rule.script, rule.mode, rule.final) for rule in spec.events}
+    assert rules["w"] == ("hero/walk.mt", "keep", "hero/stand.mt")
+    assert rules["Space"] == ("hero/stand.mt", "keep", "")
+    assert rules["a"] == ("hero/left-turn.mt", "press", "")
+    assert rules["d"] == ("hero/right-turn.mt", "press", "")
 
 
 def test_two_hand_spear_and_waist_pivot_are_one_articulated_pose():

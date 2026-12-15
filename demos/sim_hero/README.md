@@ -13,7 +13,10 @@ FT-SCS 帧（PING / READ / WRITE）驱动关节目标。
   双臂和长矛都随腰部枢轴一起摆动；
 - 长矛竖持在身前，双手（`left_hand`、`right_hand`）坐标落在矛杆轴线上，行走
   全程保持双手持矛姿态；
-- 控制器的内部髋偏航关节把机身航向回正到场景初始朝向。
+- 控制器的内部髋偏航关节把机身航向回正到场景初始朝向；
+- `left-turn.mt` / `right-turn.mt` 做小幅快速原地转向（约 ±15°，约 1.85 s）：先用双腿
+  同向髋偏移发出转向命令并由内部髋偏航旋转机身（腿部保持中立），再用两次交替抬膝把
+  双脚重新落位并保持新航向；转向后可继续正常 `walk.mt`。
 
 ## 文件
 
@@ -22,7 +25,9 @@ FT-SCS 帧（PING / READ / WRITE）驱动关节目标。
 | `hero.toml` | 双足模型：6 路 SCSCL 关节（左右髋/膝/踝）、2 个内部腰关节（`waist_roll`/`waist_pitch`）、`[physics.biped]` 参数、分层服饰/踝/腰枢轴与双手持矛视觉 |
 | `hero_sim.sql` | 仿真等效结构：1 路 `sim://hero` UART + 6 路 SCSCL（站号 1..6）+ Timer `beat`；**不需要增加舵机行** |
 | `scripts/walk.mt` | 快走前进动作：8 步 + 收步回到中立站姿，共 64 行（每步 7 行 × 120 ms = 0.84 s，末行停留 2500 ms，约 10.1 秒；满尺寸约走 2.53 m） |
-| `scripts/stand.mt` | 回到中立站姿 |
+| `scripts/left-turn.mt` | 小幅快速左转（约 15°）：5 行转向命令 + 2 步交替抬膝落位（每步 10 行 × 60 ms）+ 350 ms 回中，共约 1.85 s；对应按键 `a` |
+| `scripts/right-turn.mt` | 小幅快速右转（约 15°）：结构同左转，髋偏移方向相反；对应按键 `d` |
+| `scripts/stand.mt` | 回到中立站姿（对应按键 `Space`） |
 | `../hero_world.toml` | 场景入口：hero 主实例（MuJoCo 后端）+ 蜘蛛挂载实例 |
 
 ## 通道与位置
@@ -73,8 +78,9 @@ python -m pymybot gui --source filesystem \
 ## 在 dnfs 中运行
 
 需要确认场景入口 `world`/`world.toml` 的 `[physics]` 为 `backend = "mujoco"`（四分之一
-缩放实例同样适用），并把本目录更新后的 `hero.toml`、`scripts/walk.mt`、`scripts/stand.mt`
-发布到 dnfs 树上对应节点（`hero.sql` 项目若仍是 6 路 SCSCL 则可保持不变）。事件绑定
+缩放实例同样适用），并把本目录更新后的 `hero.toml`、`scripts/walk.mt`、`scripts/left-turn.mt`、
+`scripts/right-turn.mt`、`scripts/stand.mt` 发布到 dnfs 树上对应节点（`hero.sql` 项目若仍是
+6 路 SCSCL 则可保持不变）。事件绑定
 默认指向 `hero/walk.mt` 与 `hero/stand.mt`；模型现在包含内部腰/平衡关节，旧结构合并
 时不会因为缺少舵机行而报错。若此前为兼容 kinematic 临时把远端/缓存 `world.toml`
 改成了 `backend = "kinematic"`，请改回 `"mujoco"` 后重启 GUI/同步。

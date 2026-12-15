@@ -28,6 +28,13 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   heavier pelvis and lighter torso/head. The script now walks ~2.53 m at full
   scale (~0.64 m at 0.25 scale) in ~10.1 s, over five times faster than before,
   while keeping the path, heading, waist sway and stand recovery.
+- Hero small/fast in-place turns: `left-turn.mt` / `right-turn.mt` (bound to
+  `a` / `d` in `hero.toml`) rotate about ±15° in ~1.85 s using only the same
+  six SCSCL servos. The biped backend treats a common-mode hip offset above
+  `turn_deadband` as a yaw request, cancels it from the physical leg targets
+  and turns through the internal hip-yaw joints; the following alternating
+  knee lifts re-place each unloaded foot with a torque-limited hip-yaw unwind
+  and latch the new heading, so straight walking works immediately afterwards.
 
 - Simulator UART `sim://` backend and `SCSCL` bus-servo endpoint (`[[devices]] type = "scscl"`):
   structure SQL `UART` + `SCSCL` tables derive the device and station-id bindings, HAL routes

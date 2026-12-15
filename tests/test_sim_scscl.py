@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HERO = ROOT / "demos" / "sim_hero" / "hero.toml"
 SQL = (ROOT / "demos" / "sim_hero" / "hero_sim.sql").read_text(encoding="utf-8")
 WALK = (ROOT / "demos" / "sim_hero" / "scripts" / "walk.mt").read_text(encoding="utf-8")
+TURN_LEFT = (ROOT / "demos" / "sim_hero" / "scripts" / "left-turn.mt").read_text(encoding="utf-8")
+TURN_RIGHT = (ROOT / "demos" / "sim_hero" / "scripts" / "right-turn.mt").read_text(encoding="utf-8")
 BASIC = ROOT / "tests" / "fixtures" / "basic"
 SERVOS = {"left_hip": 1, "left_knee": 2, "left_foot": 3,
           "right_hip": 4, "right_knee": 5, "right_foot": 6}
@@ -226,6 +228,83 @@ def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
     assert parts["chest_pivot"]["jointIndex"] == 7
     assert parts["left_ankle_pivot"]["joint"] == "left_foot"
     assert parts["right_ankle_pivot"]["joint"] == "right_foot"
+
+
+def _run_hero_script(world, device, text, dt):
+    matrix = parse_matrices(text)[0]
+    columns = [head.split(".") for head in matrix.header]
+    elapsed = 0.0
+    for row in matrix.data:
+        delay = 0.0
+        for (name, param), cell in zip(columns, row):
+            if name == "beat":
+                delay = float(cell)
+            elif param == "position":
+                _write_goal(device, SERVOS[name], int(float(cell)))
+            else:
+                raise AssertionError(f"unexpected script cell {name}.{param}={cell}")
+        elapsed += delay / 1000.0
+        for _ in range(round(delay / 1000.0 / dt)):
+            world.step(dt)
+    return elapsed
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.25])
+@pytest.mark.parametrize("script,direction", [(TURN_LEFT, 1.0), (TURN_RIGHT, -1.0)])
+def test_hero_turn_scripts_are_small_fast_and_recover(scale, script, direction):
+    pytest.importorskip("mujoco")
+    scene = ('spec_version = 1\nname = "hero-turn"\nprimary = "hero"\n'
+             '[physics]\nbackend = "mujoco"\n'
+             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
+             'position = [0.0, %.6f, 0.0]\nscale = %s\n' % (0.88 * scale, scale))
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
+    rig = build_rig_from_spec(spec, structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    dt = 1.0 / 60.0
+    for _ in range(120):
+        world.step(dt)
+    start = (world.x, world.z, world.yaw)
+    elapsed = _run_hero_script(world, device, script, dt)
+    dyaw = math.remainder(world.yaw - start[2], math.tau)
+    assert direction * dyaw > math.radians(11.0)
+    assert direction * dyaw < math.radians(20.0)
+    assert 1.5 < elapsed < 2.0
+    assert abs(world.x - start[0]) < 0.05 * scale
+    assert abs(world.z - start[1]) < 0.05 * scale
+    assert world.contact
+    assert world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
+    assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0, 0.0], abs=1.0)
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.25])
+def test_hero_walk_after_turn_keeps_new_heading(scale):
+    pytest.importorskip("mujoco")
+    scene = ('spec_version = 1\nname = "hero-turn-walk"\nprimary = "hero"\n'
+             '[physics]\nbackend = "mujoco"\n'
+             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
+             'position = [0.0, %.6f, 0.0]\nscale = %s\n' % (0.88 * scale, scale))
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
+    rig = build_rig_from_spec(spec, structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    dt = 1.0 / 60.0
+    for _ in range(120):
+        world.step(dt)
+    _run_hero_script(world, device, TURN_LEFT, dt)
+    start = (world.x, world.z, world.yaw)
+    _run_hero_script(world, device, WALK, dt)
+    dx, dz = world.x - start[0], world.z - start[1]
+    forward = -dx * math.sin(start[2]) + dz * math.cos(start[2])
+    side = dx * math.cos(start[2]) + dz * math.sin(start[2])
+    assert forward > 1.0 * scale
+    assert abs(side) < 0.15 * scale
+    assert abs(math.remainder(world.yaw - start[2], math.tau)) < math.radians(2.0)
+    assert world.contact and world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
+    assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
 
 
 def test_legged_primary_at_ground_position_starts_standing():

@@ -476,6 +476,13 @@ _BIPED_GAINS = {
     "kp": 800.0, "kv": 35.0, "torque": 80.0,
     "waist_sway": 0.20, "yaw_kp": 1.0, "yaw_kd": 0.05, "yaw_ki": 4.0,
     "lateral_kp": 0.0, "lateral_kd": 0.0,
+    # Turning: a common-mode hip offset (with ankle compensation) above the
+    # deadband asks the controller for a small yaw change; the following
+    # alternating knee lifts re-place the feet. Walking stays below the
+    # deadband, and turn gains are separate from the straight-walk yaw PD.
+    "turn_deadband": 0.12, "turn_gain": 2.9,
+    "turn_kp": 8.0, "turn_kd": 0.5, "turn_torque": 2.0,
+    "turn_stance_gain": 0.6,
     "row_period": 0.12, "foot_torsion": 0.5,
 }
 _BIPED_KEYS = tuple((*_BIPED_LENGTHS, *_BIPED_MASSES, *_BIPED_GAINS))
@@ -497,6 +504,9 @@ def _parse_biped(raw, where):
         "waist_sway": (0.0, 1.0), "yaw_kp": (0.0, 100.0),
         "yaw_kd": (0.0, 100.0), "yaw_ki": (0.0, 100.0),
         "lateral_kp": (-10.0, 10.0), "lateral_kd": (-10.0, 10.0),
+        "turn_deadband": (0.0, 0.5), "turn_gain": (0.0, 20.0),
+        "turn_kp": (0.0, 200.0), "turn_kd": (0.0, 100.0),
+        "turn_torque": (1e-4, 1000.0), "turn_stance_gain": (0.0, 5.0),
         "row_period": (0.02, 1.0), "foot_torsion": (0.0, 10.0),
     }
     for key, default in _BIPED_GAINS.items():

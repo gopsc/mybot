@@ -133,6 +133,16 @@ waist_sway = 0.20
 yaw_kp = 1.0
 yaw_kd = 0.05
 yaw_ki = 4.0
+# Turning: a script stages a common-mode hip offset above turn_deadband
+# (both hips the same way with ankles compensating) as a yaw request; the
+# controller keeps the legs neutral, turns through the internal hip-yaw
+# joints, and re-places each unloaded foot during the following knee lifts.
+turn_deadband = 0.12
+turn_gain = 2.9
+turn_kp = 8.0
+turn_kd = 0.5
+turn_torque = 2.0
+turn_stance_gain = 0.6
 row_period = 0.12
 foot_torsion = 0.5
 
@@ -235,3 +245,15 @@ key = "Space"
 script = "hero/stand.mt"
 mode = "keep"
 vars = {}
+
+[[events]]
+event = "key"
+key = "a"
+script = "hero/left-turn.mt"
+mode = "press"
+
+[[events]]
+event = "key"
+key = "d"
+script = "hero/right-turn.mt"
+mode = "press"
