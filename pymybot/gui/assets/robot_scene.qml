@@ -251,16 +251,17 @@ View3D {
         x: view.cameraFollowX
         z: view.cameraFollowZ
         Node {
-        id: orbit
-        y: view.cameraHeight
-        eulerRotation.x: view.cameraPitch
-        onEulerRotationChanged: {
-            view.cameraYawDeg = orbit.eulerRotation.y
-            view.cameraPitchDeg = orbit.eulerRotation.x
-        }
-        PerspectiveCamera {
+            id: orbit
+            objectName: "cameraOrbit"
+            y: view.cameraHeight
+            eulerRotation.x: view.cameraPitch
+            onEulerRotationChanged: view.limitOrbit()
+            onYChanged: view.limitOrbit()
+            PerspectiveCamera {
                 id: camera
+                objectName: "orbitCamera"
                 position: Qt.vector3d(0, 0, view.cameraDistance)
+                onZChanged: view.limitOrbit()
             }
         }
     }
@@ -824,12 +825,36 @@ View3D {
     // camera once the user drags, and it keeps that state across a world swap.
     // Re-frame whenever a new world arrives, so a planter is not viewed from
     // wherever a two-metre robot was last orbited to.
+    property bool adjustingOrbit: false
+    readonly property real minCameraHeight: 2 // mm above the rendered Y=0 ground
+
+    function limitOrbit() {
+        if (adjustingOrbit || !orbit || !camera)
+            return
+        adjustingOrbit = true
+        // The pivot and eye must both stay above the floor. For a positive
+        // orbit radius d the eye is at y = pivotY - d * sin(pitch).
+        orbit.y = Math.max(minCameraHeight, orbit.y)
+        camera.z = Math.max(1, camera.z)
+        const available = (orbit.y - minCameraHeight) / camera.z
+        const maxPitch = Math.asin(Math.min(1, available)) * 180 / Math.PI
+        const angles = orbit.eulerRotation
+        const pitch = Math.max(-89.9, Math.min(89.9, maxPitch, angles.x))
+        if (pitch !== angles.x)
+            orbit.eulerRotation = Qt.vector3d(pitch, angles.y, 0)
+        view.cameraYawDeg = orbit.eulerRotation.y
+        view.cameraPitchDeg = orbit.eulerRotation.x
+        adjustingOrbit = false
+    }
+
+    Component.onCompleted: limitOrbit()
+
     function resetView() {
+        adjustingOrbit = true
         orbit.y = view.cameraHeight
-        orbit.eulerRotation.x = view.cameraPitch
-        orbit.eulerRotation.y = 0
-        view.cameraYawDeg = 0
-        view.cameraPitchDeg = view.cameraPitch
+        orbit.eulerRotation = Qt.vector3d(view.cameraPitch, 0, 0)
         camera.position = Qt.vector3d(0, 0, view.cameraDistance)
+        adjustingOrbit = false
+        limitOrbit()
     }
 }

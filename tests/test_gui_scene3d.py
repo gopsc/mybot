@@ -312,6 +312,48 @@ def test_camera_direction_uses_the_gimbal_frame(monkeypatch):
     assert widget.camera_direction() is None
 
 
+def test_orbit_camera_stays_above_ground(monkeypatch):
+    from PySide6.QtCore import QMetaObject, QObject, QUrl
+    from PySide6.QtGui import QVector3D
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from pymybot.gui.scene3d import _QML
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    root = component.create()
+    assert root is not None, component.errorString()
+    orbit = root.findChild(QObject, "cameraOrbit")
+    camera = root.findChild(QObject, "orbitCamera")
+
+    # Low angles are allowed until the camera actually reaches the floor.
+    orbit.setProperty("eulerRotation", QVector3D(4, 35, 0))
+    assert root.property("cameraPitchDeg") == pytest.approx(4)
+    orbit.setProperty("eulerRotation", QVector3D(45, 35, 0))
+    assert camera.property("scenePosition").y() == pytest.approx(2, abs=0.002)
+    assert root.property("cameraYawDeg") == pytest.approx(35)
+    assert root.property("cameraPitchDeg") < 10
+
+    # Zooming out at the limit and panning down must also respect the floor.
+    camera.setProperty("z", 4000)
+    assert camera.property("scenePosition").y() == pytest.approx(2, abs=0.002)
+    orbit.setProperty("position", QVector3D(10, -500, 20))
+    assert orbit.property("position").toTuple() == pytest.approx((10, 2, 20))
+    assert camera.property("scenePosition").y() >= 1.998
+    camera.setProperty("z", -50)
+    assert camera.property("z") == 1
+
+    # A world can request an underground starting camera; reset must clamp it.
+    root.setProperty("cameraPitch", 50)
+    root.setProperty("cameraHeight", -100)
+    assert QMetaObject.invokeMethod(root, "resetView")
+    assert camera.property("scenePosition").y() >= 1.998
+    assert root.property("cameraPitchDeg") == pytest.approx(0)
+    root.deleteLater()
+    app.processEvents()
+
+
 class _Recorder:
     """Records the properties the scene pushes, without a real Qt canvas."""
 
