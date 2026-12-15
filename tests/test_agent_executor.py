@@ -473,6 +473,7 @@ def test_path_rejection(setup, path):
 
 @pytest.mark.parametrize("text", ["@Action\nsensor.test;\n1 2;\n@", "@Include\npath;\n../secret.mt;\n@",
                                    "@Merge\npath;\nmissing.mt;\n@",
+                                   "@Replay\npath;\nmissing.mt;\n@",
                                    "@Reflex\nname sensor.test;\nf 1;\n@",
                                    "@Trigger\ntrigger;\nf;\n@",
                                    "@if(0>1)\n@Reflex\nname sensor.test;\nf 1;\n@\n@",
@@ -485,6 +486,23 @@ def test_script_parse_and_include_precheck(setup, text):
         try:
             rejected(await ex.call("run_action_script", {"script": "bad.mt"}))
             assert not any(name == "active" for name, _ in setup.trace)
+        finally:
+            await ex.close()
+    asyncio.run(scenario())
+
+
+def test_replay_snapshot_cannot_change_during_activation(setup):
+    (setup.scripts / "action.mt").write_text("@Replay\npath;\npart.mt;\n@\n", encoding="utf-8")
+    part = setup.scripts / "part.mt"
+    part.write_text(ACTION.replace("1;", "2;"), encoding="utf-8")
+    setup.options.active = lambda _: part.write_text(ACTION.replace("1;", "99;"), encoding="utf-8")
+    async def scenario():
+        ex = setup.factory()
+        try:
+            assert (await ex.call("run_action_script", {"script": "action.mt"}))["ok"]
+            frozen = setup.made[0].last_run[0]
+            assert "@Replay" not in frozen
+            assert parse_matrices(frozen) == parse_matrices(ACTION.replace("1;", "2;"))
         finally:
             await ex.close()
     asyncio.run(scenario())

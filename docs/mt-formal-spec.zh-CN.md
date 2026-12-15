@@ -44,7 +44,7 @@
 
 ```ebnf
 program       = { top } ;
-top           = executable | declaration | reflex | include | merge ;
+top           = executable | declaration | reflex | include | merge | replay ;
 executable    = action | guard | loop | parallel ;
 declaration   = alias | vars | struct ;
 
@@ -61,6 +61,7 @@ vars          = "@Vars" , row , { row } , close ;
 struct        = "@Struct(" , id , ")" , header-tail , json-value , struct-end ;
 include       = "@Include" , { row } , close ;
 merge         = "@Merge" , { row } , close ;
+replay        = "@Replay" , { row } , close ;
 close         = "@" ;
 
 header-tail   = { space | tab | cr } , [ comment ] , lf ;
@@ -121,12 +122,13 @@ json-ws       = { space | tab | cr | lf } ;
 
 - **矩阵表与隐式动作块：** 可执行块体内连续出现的数据行组成一张矩形表（表头 + 零或多行数据）。纯 `@Action` 直接保留这些行；与子块混排，或写在 `@if`、`@while`、`@Reflex` 内的矩阵行会在原位置归约为隐式 `@Action` 子块。
 - **`@Parallel` 子块：** 每个分支必须是显式子块，`@Parallel` 内任何位置出现裸矩阵行都属于语法错误。
-- **顶层限定：** `@Reflex(name)` 与 `@Include` 只能出现在顶层；局部 `@Merge` 必须紧邻在其目标纯矩阵之前（或多个连续 `@Merge` 之前）。
+- **顶层限定：** `@Reflex(name)` 与 `@Include` 只能出现在顶层；局部 `@Merge` 必须紧邻在其目标纯矩阵之前（或多个连续 `@Merge` 之前）。`@Replay` 可出现在顶层或任意可执行 body 内，但不能直接作为 `@Parallel` 的子块（需包在 `@Action` 中）。
 - **声明表模式：**
   - `@Alias`：需包含 `name`、`alias` 列；字面单元格原样存储（含引号）。
   - `@Vars`：需包含 `name`、`value` 列，可选任意顺序的 `round`、`precision`（0..15）；`value` 接受 `matrix-number` 或 `$(expr)`；`value`/`round`/`precision` 支持 `-` 纵向继承，`name` 不继承。
   - `@Struct(name)`：从声明行的下一行起按原始 JSON 解析，直到独占行首的 `@` 结束。对象键不可重复，所有数字必须是有限的 IEEE-754 binary64，字符串须合法 UTF-8（代理对解码为标量码点），嵌套深度 ≤ 32，ASCII 紧凑序列化 ≤ 8 MiB，保留对象键序。
-  - `@Include` 仅支持 `path` 列；`@Merge` 支持 `path` 与可选整数 `phase`；空指令无操作。
+  - `@Include` 与 `@Replay` 仅支持 `path` 列；`@Merge` 支持 `path` 与可选整数 `phase`；空指令无操作。
+  - `@Replay` 目标在任意嵌套层级都允许可执行块（`@Action`、`@if`、`@while`、`@Parallel`）与声明（`@Alias`、`@Vars`、`@Struct`）；`@Reflex` 定义和文件指令（`@Include`、`@Merge`、`@Replay`）会被拒绝；空目标同样报错。被重放文件的顶层声明属于该文件自己的词法作用域（隐式 `@Action` 作用域）：执行期间遮蔽外层同名变量，退出时恢复，不改变调用方作用域。
 - **动作表头：** `literal-name` 为非空单元格文本，整个表头在平衡括号与引号外恰有一个分隔点 `.`；`receipt-key` 为点分隔的非空键名片段。
 
 ---
@@ -185,7 +187,7 @@ json-ws       = { space | tab | cr | lf } ;
 
 ---
 
-## 4. 文件展开（`@Include` 与 `@Merge`）
+## 4. 文件展开（`@Include`、`@Merge` 与 `@Replay`）
 
 1. **`@Include`（顶层文本拼接）：**
    - 按行序把相对 `.mt` 文件的顶层块复制到当前位置。
@@ -204,6 +206,12 @@ json-ws       = { space | tab | cr | lf } ;
    - 输出第 $r \ge 1$ 行取左表第 $r$ 行与右表第 $r - p$ 行，缺行补原始 `-`。
    - 当 $p < 0$ 且 $n > 0$：若 $-p \ge n$ 则报错；否则在丢弃前 $-p$ 行前，先沿每列向前追溯最近的非 `-` 源以播种首保留行。
    - 分配前强制检查上限：**20,000 行**与 **200,000 数据格**。
+5. **`@Replay`（带作用域内联）：**
+   - 展开阶段一次性读取每个相对 `.mt` 路径并将其块序列原地拼入；改写后的块共享调用处词法作用域与捕获，不创建调用会话。
+   - 目标递归校验，任意层级允许可执行块与声明；`@Reflex` 定义及 `@Include`/`@Merge`/`@Replay` 指令一律拒绝；空目标报错。
+   - 目标顶层声明属于该文件自己的作用域：存在顶层声明时，整个目标块序列包入隐式 `@Action` body，使声明在进入时安装、在被重放文件内遮蔽外层同名变量、退出时恢复。声明只影响该文件的词法作用域；写入未被该文件声明的名字仍遵守普通词法捕获规则。无顶层声明的目标直接拼接其块。
+   - `@Replay` 可位于顶层或任意可执行 body（`@Action`、`@if`、`@while`、`@Reflex` body 及 `@Parallel` 分支 body），但不可直接作为 `@Parallel` 子块。
+   - 路径表达式、沙箱检查、相对声明文件目录解析、共享包含限额与依赖追踪均与 `@Include` 一致；重复引用同一目标会重复复制（不采用 `once` 语义）。
 
 ---
 
@@ -234,10 +242,10 @@ json-ws       = { space | tab | cr | lf } ;
 
 | 资源项 | 上限 |
 | --- | --- |
-| 脚本 / Struct JSON / 累计 Include / 输出总字节预算 | 8 MiB |
+| 脚本 / Struct JSON / 累计 Include/Replay / 输出总字节预算 | 8 MiB |
 | 输出回执条数 | 10,000 条真实驱动回执 |
 | `Robot.run(..., parallel_wait="timer")`（解释器 / LLVM JIT，默认 `blocking`） | 仅供纯软件 Lua `Timer`。Parallel 内直接调用且无触发器、控制器和元数据引用时，累加本次 HAL `sleep_ms`，延后回执、捕获和同一行后续设备；Lua 函数本身同步返回，不能用于睡眠后有副作用的自定义 Timer。全部叶分支等待时按最近截止时间休眠；可取消。其他驱动、组外调用和独立导出保持同步。 |
-| 源码块 / 执行 / Reflex / Struct JSON / Include 嵌套深度 | 32；默认 `parallel_depth="shared"`，执行与 Reflex 深度计入挂起分支 |
+| 源码块 / 执行 / Reflex / Struct JSON / Include/Replay 嵌套深度 | 32；默认 `parallel_depth="shared"`，执行与 Reflex 深度计入挂起分支 |
 | `Robot.run(..., parallel_depth="path")`（解释器 / LLVM JIT 可选，非独立导出） | 执行和 Reflex 深度沿父路径继承，兄弟不累加。整次运行最多同时存活 64 个分支、256 个执行块（含挂起及根块）。新组创建前检查分支余额，动态进入块时检查块余额。错误不撤销已派发动作，不改变行轮转或合并顺序。 |
 | 单表达式运算符与选择器总数 | 512（严格模式计入一元运算符） |
 | 表达式括号或选择器链深度 | 128 |
@@ -247,6 +255,6 @@ json-ws       = { space | tab | cr | lf } ;
 ### 规范化表示与内容摘要
 
 - **源码冻结（`freeze_matrices`）：** 将展开树规范序列化、校验 8 MiB UTF-8 上限、重新解析并要求与原树结构相等（Agent 执行器借此防止审批与执行之间的 TOCTOU 文件替换）。
-- **可执行规范摘要（`cir_sha256`）：** 对展开后程序的版本化 MT-CIR 序列化计算 SHA-256。注释、词元外空白及等价的 `@Include` 拆分都归约为相同摘要；引号内空白、JSON 键序、设备顺序与行边界保持可观测且影响摘要。
+- **可执行规范摘要（`cir_sha256`）：** 对展开后程序的版本化 MT-CIR 序列化计算 SHA-256。注释、词元外空白及等价的 `@Include`/`@Replay` 拆分都归约为相同摘要；引号内空白、JSON 键序、设备顺序与行边界保持可观测且影响摘要。
 
 相关源码实现：[`lexer.py`](../pymybot/compiler/lexer.py)、[`sema.py`](../pymybot/compiler/sema.py)、[`cir.py`](../pymybot/compiler/cir.py)、[`canonical.py`](../pymybot/compiler/canonical.py)、[`actions.py`](../pymybot/actions.py)。

@@ -242,8 +242,8 @@ class _Scripts:
             dirs[:] = sorted(allowed)
             for name in sorted(files):
                 if not name.endswith(".mt") or name.startswith("_"):
-                    # A leading underscore marks an Include/Merge fragment: it is
-                    # not an entry script, so the agent should not see it listed.
+                    # A leading underscore marks an Include/Merge/Replay fragment:
+                    # it is not an entry script, so the agent should not see it listed.
                     continue
                 path = Path(base) / name
                 try:
@@ -293,7 +293,7 @@ class _Scripts:
         directives = False
         while pending:
             matrix = pending.pop()
-            directives |= matrix.name.strip() in {"Include", "Merge"}
+            directives |= matrix.name.strip() in {"Include", "Merge", "Replay"}
             pending.extend(matrix.children)
         matrices = (_PinnedExpander(path.parent, self, check, bindings).run(matrices) if directives
                     else expand_includes(matrices, path.parent, bindings))

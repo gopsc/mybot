@@ -543,7 +543,7 @@ class ActionRunner:
                 # definitions are collected by run() before execution starts.
                 continue
             else:
-                raise ScriptError(f"Unsupported action block @{name[:160]}; Include/Merge must be expanded first")
+                raise ScriptError(f"Unsupported action block @{name[:160]}; Include/Merge/Replay must be expanded first")
         return actionable
 
     def _path_steps(self, steps):

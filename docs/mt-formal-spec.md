@@ -44,7 +44,7 @@ In the grammar below, `{ ... }` denotes zero or more repetitions, `[ ... ]` deno
 
 ```ebnf
 program       = { top } ;
-top           = executable | declaration | reflex | include | merge ;
+top           = executable | declaration | reflex | include | merge | replay ;
 executable    = action | guard | loop | parallel ;
 declaration   = alias | vars | struct ;
 
@@ -61,6 +61,7 @@ vars          = "@Vars" , row , { row } , close ;
 struct        = "@Struct(" , id , ")" , header-tail , json-value , struct-end ;
 include       = "@Include" , { row } , close ;
 merge         = "@Merge" , { row } , close ;
+replay        = "@Replay" , { row } , close ;
 close         = "@" ;
 
 header-tail   = { space | tab | cr } , [ comment ] , lf ;
@@ -121,12 +122,13 @@ json-ws       = { space | tab | cr | lf } ;
 
 - **Matrix tables & implicit actions:** Contiguous rows inside an executable block form a rectangular table (header row + zero or more data rows). A plain `@Action` keeps these rows directly. Rows interleaved with child blocks, or written inside `@if`, `@while`, or `@Reflex`, are lowered to implicit `@Action` children in source order.
 - **`@Parallel` children:** Every `@Parallel` branch must be an explicit block; raw rows anywhere inside `@Parallel` are rejected.
-- **Top-level-only blocks:** `@Reflex(name)` and `@Include` are only valid at the top level. A local `@Merge` must immediately precede its target plain table (or another pending `@Merge`).
+- **Top-level-only blocks:** `@Reflex(name)` and `@Include` are only valid at the top level. A local `@Merge` must immediately precede its target plain table (or another pending `@Merge`). `@Replay` is valid at the top level and inside any executable body, but not as a direct child of `@Parallel` (wrap it in `@Action`).
 - **Declaration schemas:**
   - `@Alias`: requires `name` and `alias` columns. Stores literal cell text verbatim (including quotes).
   - `@Vars`: requires `name` and `value` columns, plus optional `round` and `precision` (0..15) in any order. `value` accepts a `matrix-number` or `$(expr)`. `value`, `round`, and `precision` inherit `-` vertically; `name` does not.
   - `@Struct(name)`: consumes raw JSON starting on the next line until a line-leading `@`. Keys must be unique, numbers must be finite IEEE-754 binary64, strings must be valid UTF-8 (surrogate pairs decoded to scalar code points), nesting depth is at most 32, compact ASCII serialization fits 8 MiB, and object key order is preserved.
-  - `@Include`: `path` column only. `@Merge`: `path` and optional integer `phase`. Empty directives have no effect.
+  - `@Include` and `@Replay`: `path` column only. `@Merge`: `path` and optional integer `phase`. Empty directives have no effect.
+  - `@Replay` targets may contain executable blocks (`@Action`, `@if`, `@while`, `@Parallel`) and declarations (`@Alias`, `@Vars`, `@Struct`) at every nesting level: `@Reflex` definitions and file directives (`@Include`, `@Merge`, `@Replay`) are rejected; an empty target is an error. Top-level declarations of a replayed file live in a file-local lexical scope (an implicit `@Action` scope): they shadow outer names while the replayed file runs and are restored on exit without changing the caller's scope.
 - **Action headers:** `literal-name` is nonempty cell text with exactly one `.` outside balanced parentheses and quotes. `receipt-key` is any nonempty dot-separated segment.
 
 ---
@@ -185,7 +187,7 @@ For values whose runtime tag cannot be known statically (such as driver receipts
 
 ---
 
-## 4. File Expansion (`@Include` & `@Merge`)
+## 4. File Expansion (`@Include`, `@Merge` & `@Replay`)
 
 1. **`@Include` (top-level textual splicing):**
    - Copies a relative `.mt` file's top-level blocks in row order at the directive site.
@@ -204,6 +206,12 @@ For values whose runtime tag cannot be known statically (such as driver receipts
    - Output row $r \ge 1$ takes left row $r$ and right row $r - p$, padding missing rows with raw `-`.
    - If $p < 0$ and $n > 0$: reject $-p \ge n$; otherwise seed the first retained right row by scanning backwards to each column's latest non-`-` source before dropping the first $-p$ rows.
    - Enforces **20,000 rows** and **200,000 cells** before allocating.
+5. **`@Replay` (scoped inlining):**
+   - Reads each relative `.mt` path once at expansion time and splices its blocks in place. Rewritten blocks share the caller's lexical scope and captures; no call session is created.
+   - The target is validated recursively and may contain executable blocks and declarations anywhere. `@Reflex` definitions and `@Include`/`@Merge`/`@Replay` directives anywhere in the target are rejected; empty targets are rejected.
+   - Top-level declarations in the target belong to that file's own scope: when present, the target blocks are wrapped in an implicit `@Action` body so the declarations are installed on entry, shadow outer names inside the replayed file, and are restored on exit. Declarations only affect the replayed file's lexical scope; captures to names not declared by that file keep ordinary lexical behavior. A declaration-free target splices its blocks directly.
+   - `@Replay` may appear at top level or inside any executable body (`@Action`, `@if`, `@while`, `@Reflex` body and `@Parallel` branches' bodies), but not directly as a `@Parallel` child.
+   - Path expressions, sandbox checks, relative-to-declaring-file resolution, shared include limits and dependency tracking match `@Include`; repeated targets are copied repeatedly (no `once` semantics).
 
 ---
 
@@ -234,10 +242,10 @@ Write $\langle C, \sigma, \beta, O \rangle \to \langle C', \sigma', \beta', O' \
 
 | Resource | Limit |
 | --- | --- |
-| Script / Struct JSON / cumulative Include / output budget | 8 MiB |
+| Script / Struct JSON / cumulative Include/Replay / output budget | 8 MiB |
 | Output receipt count | 10,000 actual driver receipts |
 | `Robot.run(..., parallel_wait="timer")` (interpreter / LLVM JIT, default `blocking`) | Pure software Lua `Timer` only. For direct dispatch inside Parallel with no triggers, controllers or metadata references, accumulate HAL `sleep_ms` and delay receipt, capture and subsequent devices in that row. The Lua function returns synchronously; do not use for custom timers with post-sleep side effects. When all leaves wait, park until the nearest deadline or cancellation. Other drivers, calls outside Parallel and standalone exports remain synchronous. |
-| Source block / execution / Reflex / Struct JSON / Include depth | 32; default `parallel_depth="shared"` counts suspended branches toward execution and Reflex depth |
+| Source block / execution / Reflex / Struct JSON / Include/Replay depth | 32; default `parallel_depth="shared"` counts suspended branches toward execution and Reflex depth |
 | `Robot.run(..., parallel_depth="path")` (opt-in interpreter / LLVM JIT, not standalone exports) | Execution and Reflex nesting inherit the parent path without counting siblings. Per run: at most 64 live branches and 256 live execution blocks (including suspended blocks and root). Check branch capacity before creating each group and block capacity on entry. Errors do not undo prior dispatches. Row rotation and merge order are unchanged. |
 | Expression operators + selectors | 512 (strict mode includes unary ops) |
 | Expression parentheses / selector chain depth | 128 |
@@ -247,6 +255,6 @@ Write $\langle C, \sigma, \beta, O \rangle \to \langle C', \sigma', \beta', O' \
 ### Canonical Representation & Digest
 
 - **Source freezing (`freeze_matrices`):** Serializes the expanded tree, enforces the 8 MiB UTF-8 limit, reparses it, and requires structural equality (used by the agent executor to prevent TOCTOU swaps between approval and execution).
-- **Executable canonical digest (`cir_sha256`):** SHA-256 of the versioned MT-CIR serialization of an expanded program. Comments, outside-token whitespace, and equivalent `@Include` layouts normalize to the same digest; quoted whitespace, JSON object key order, device order, and row boundaries remain significant.
+- **Executable canonical digest (`cir_sha256`):** SHA-256 of the versioned MT-CIR serialization of an expanded program. Comments, outside-token whitespace, and equivalent `@Include`/`@Replay` layouts normalize to the same digest; quoted whitespace, JSON object key order, device order, and row boundaries remain significant.
 
 Related implementation files: [`lexer.py`](../pymybot/compiler/lexer.py), [`sema.py`](../pymybot/compiler/sema.py), [`cir.py`](../pymybot/compiler/cir.py), [`canonical.py`](../pymybot/compiler/canonical.py), [`actions.py`](../pymybot/actions.py).

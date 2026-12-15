@@ -84,7 +84,7 @@ pymybot run --robot robot.sql --input action.mt --parallel-depth=path --parallel
   [formal specification](mt-formal-spec.md) ([简体中文](mt-formal-spec.zh-CN.md)).
 - **Backends & caching:** `Robot.run(script, backend="auto")` uses MCJIT when LLVM is installed
   and falls back cleanly to `backend="interpreter"`. Up to eight compiled images are cached in
-  memory (with dependency re-checks for `@Include`/`@Merge`). Set `PYMYBOT_MT_CACHE` to a private,
+  memory (with dependency re-checks for `@Include`/`@Merge`/`@Replay`). Set `PYMYBOT_MT_CACHE` to a private,
   user-owned directory to reuse verified bitcode across processes. Static checking and AOT
   compilation enforce strict unary typing; live execution preserves compatibility unary parity.
 - **Verification & diagnostics:** Run `python -m formal.run_proofs` for the 36 language-level Z3

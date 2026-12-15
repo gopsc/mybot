@@ -9,7 +9,8 @@ from pathlib import Path, PureWindowsPath
 
 from .errors import ScriptError
 from .expr import Expression, expr_body
-from .matrix import Matrix, is_control, parse_matrices, reflex_name, split_action_column, struct_name
+from .matrix import (Matrix, is_control, is_parallel, parse_matrices, reflex_name, split_action_column,
+                     struct_name)
 
 MAX_INCLUDES = 32
 MAX_INCLUDE_DEPTH = 32
@@ -85,7 +86,7 @@ def _merge(a: Matrix, b: Matrix, phase: int) -> Matrix:
 
 
 class _PathEnv:
-    """Values an Include/Merge path may use before any block is executed.
+    """Values an Include/Merge/Replay path may use before any block is executed.
 
     Only top-level @Alias literals from the supplied sequence and session
     bindings are visible: declarations inside merged fragments cannot select
@@ -110,18 +111,18 @@ class _PathEnv:
                 self.values[name] = matrix.inherited(index, alias_col)
         for name, value in (bindings or {}).items():
             if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-                raise ScriptError("Session bindings used in Include/Merge paths must be text or numbers")
+                raise ScriptError("Session bindings used in Include/Merge/Replay paths must be text or numbers")
             self.values[name] = value
             self.duplicates.discard(name)
 
     def resolve(self, name: str):
         if name in self.duplicates:
-            raise ScriptError(f"@Alias '{name}' is declared more than once; cannot resolve an Include/Merge path")
+            raise ScriptError(f"@Alias '{name}' is declared more than once; cannot resolve an Include/Merge/Replay path")
         try:
             return self.values[name]
         except KeyError:
             raise ScriptError(
-                f"'{name}' is not available to Include/Merge paths; "
+                f"'{name}' is not available to Include/Merge/Replay paths; "
                 "use a top-level @Alias literal or a session binding") from None
 
 
@@ -188,7 +189,7 @@ def validate_include_path(requested: str, *, sql: bool = False) -> None:
     if not requested.endswith(suffixes):
         if sql:
             raise ScriptError("SQL INCLUDE only accepts relative .mt or .sql paths")
-        raise ScriptError("Include/Merge only accepts relative .mt scripts (after evaluating any path expression)")
+        raise ScriptError("Include/Merge/Replay only accepts relative .mt scripts (after evaluating any path expression)")
 
 
 def with_public_reflexes(matrices, public):
@@ -216,7 +217,7 @@ class _Expander:
     def path(self, base: Path, requested: str, depth: int, *, sql: bool = False) -> Path:
         self.count += 1
         if self.count > MAX_INCLUDES or depth > MAX_INCLUDE_DEPTH:
-            raise ScriptError(f"Include/Merge exceeds the row/depth limit of {MAX_INCLUDES}")
+            raise ScriptError(f"Include/Merge/Replay exceeds the row/depth limit of {MAX_INCLUDES}")
         validate_include_path(requested, sql=sql)
         path = base.joinpath(*requested.split("/"))
         self.check_path(path)
@@ -274,19 +275,55 @@ class _Expander:
                 f"Cannot parse included script {str(path)[-180:]!r}{where}; "
                 f"open that file or set {DETAIL_ENV}=1 for the parser message") from None
 
+    def replay(self, path: Path) -> list[Matrix]:
+        """Read a replay target, validate it recursively and scope its declarations."""
+        seq = self.read(path)
+        if not seq:
+            raise ScriptError(f"@Replay target {path.name!r} has no executable blocks")
+
+        def validate(blocks: list[Matrix]) -> None:
+            for matrix in blocks:
+                name = matrix.name.strip()
+                declaration = name in {"Alias", "Vars"} or struct_name(matrix.name) is not None
+                executable = name == "Action" or is_control(name) or is_parallel(name)
+                if (name in {"Include", "Merge", "Replay"}
+                        or reflex_name(matrix.name) is not None
+                        or not (declaration or executable)):
+                    raise ScriptError(
+                        f"@Replay target {path.name!r} may contain only executable blocks and declarations "
+                        "(@Action, @if, @while, @Parallel, @Alias, @Vars, @Struct); "
+                        "@Reflex definitions and file directives are not allowed")
+                if matrix.children:
+                    validate(matrix.children)
+
+        validate(seq)
+        # Top-level declarations in a replayed file belong to that file's own
+        # scope. Wrap them in an implicit Action body so the normal lexical
+        # scope machinery shadows and restores them without touching the caller.
+        if any(matrix.name.strip() in {"Alias", "Vars"} or struct_name(matrix.name) is not None
+               for matrix in seq):
+            return [Matrix("Action", [], seq)]
+        return seq
+
     def splice(self, seq: list[Matrix], base: Path, depth: int = 0,
                active: frozenset[Path] = frozenset()) -> list[tuple[Matrix, Path]]:
         out = []
-        # Each source file resolves its own Include paths against its own
+        # Each source file resolves its own Include/Replay paths against its own
         # top-level aliases; aliases from included files cannot select the
-        # Include that would read them.
+        # directive that would read them.
         env = _PathEnv(seq, self.bindings)
         for matrix in seq:
-            if matrix.name.strip() != "Include":
+            name = matrix.name.strip()
+            if name not in {"Include", "Replay"}:
                 out.append((matrix, base))
                 continue
             for relative, _ in _specs(matrix, env):
                 path = self.path(base, relative, depth + 1)
+                if name == "Replay":
+                    # Replay targets are executable-only and cannot contain
+                    # directives, so repetition is safe and needs no active set.
+                    out.extend((block, path.parent) for block in self.replay(path))
+                    continue
                 # Include is textual copy even for *.once.mt; only Merge has
                 # once semantics. Repeated non-recursive copies remain legal.
                 if path in active:
@@ -294,13 +331,23 @@ class _Expander:
                 out.extend(self.splice(self.read(path), path.parent, depth + 1, active | {path}))
         return out
 
-    def nested(self, seq: list[Matrix], base: Path, env: _PathEnv) -> list[Matrix]:
+    def nested(self, seq: list[Matrix], base: Path, env: _PathEnv, *,
+               parent_parallel: bool = False) -> list[Matrix]:
         pending: list[Matrix] = []
         out = []
         for matrix in seq:
             name = matrix.name.strip()
             if name == "Include":
                 raise ScriptError("@Include may only appear at the outermost level")
+            if name == "Replay":
+                if parent_parallel:
+                    raise ScriptError("@Replay cannot be a direct child of @Parallel; wrap it in @Action")
+                if pending:
+                    raise ScriptError("Nested @Merge must be followed by a plain matrix table")
+                for relative, _ in _specs(matrix, env):
+                    path = self.path(base, relative, 1)
+                    out.extend(self.replay(path))
+                continue
             if name == "Merge":
                 pending.append(matrix)
                 continue
@@ -315,12 +362,13 @@ class _Expander:
                         if not targets:
                             raise ScriptError("Nested @Merge target has no matrix")
                         for target in targets:
-                            if (target.name.strip() in {"Alias", "Vars", "Include", "Merge"}
+                            if (target.name.strip() in {"Alias", "Vars", "Include", "Merge", "Replay"}
                                     or reflex_name(target.name) is not None or struct_name(target.name) is not None):
                                 raise ScriptError("Nested @Merge target must contain only plain matrix tables")
                             matrix = _merge(matrix, target, phase)
                 pending.clear()
-            children = self.nested(matrix.children, base, env) if matrix.children else []
+            children = (self.nested(matrix.children, base, env, parent_parallel=is_parallel(name))
+                        if matrix.children else [])
             out.append(Matrix(matrix.name, matrix.rows, children, matrix.json_text))
         if pending:
             raise ScriptError("Nested @Merge has no following table to merge into")
@@ -391,7 +439,8 @@ class _Expander:
         # blocks declared. Fragment-owned aliases stay invisible to keep the
         # expansion acyclic.
         env = _PathEnv([matrix for matrix, _ in spliced], self.bindings)
-        seq = [Matrix(m.name, m.rows, self.nested(m.children, base, env), m.json_text) for m, base in spliced]
+        seq = [Matrix(m.name, m.rows, self.nested(m.children, base, env, parent_parallel=is_parallel(m.name)),
+                      m.json_text) for m, base in spliced]
         if not any(m.name.strip() == "Merge" for m in seq):
             return seq
         acc = self.accumulate(seq, base, 0, env, origins=[origin for _, origin in spliced])
@@ -413,11 +462,11 @@ class _Expander:
 
 
 def expand_includes(matrices: list[Matrix], base_dir: Path, bindings=None, *, expander=_Expander) -> list[Matrix]:
-    """Expand Include copies, local nested Merges, then top-level Merge trees."""
+    """Expand Include/Replay copies, local nested Merges, then top-level Merge trees."""
     pending = list(matrices)
     while pending:
         matrix = pending.pop()
-        if matrix.name.strip() in {"Include", "Merge"}:
+        if matrix.name.strip() in {"Include", "Merge", "Replay"}:
             return expander(Path(base_dir), bindings).run(matrices)
         pending.extend(matrix.children)
     return matrices  # No file directives: no filesystem access or reordering.

@@ -342,8 +342,8 @@ def make_agent(model, *, read_vars=(), camera_vars=(), skills=None, workspace=Fa
         returned in a parallel `descriptions` map (path -> text) so you can tell
         what a script does without reading it first. Scripts without such a
         comment are absent from the map. Paths whose file name starts with '_'
-        are Include/Merge fragments rather than entry scripts, so they are not
-        listed."""
+        are Include/Merge/Replay fragments rather than entry scripts, so they
+        are not listed."""
         return await ctx.deps.dispatch("list_action_scripts", {})
 
     async def read_action_script(ctx: RunContext[AgentSession], script: str) -> dict:

@@ -23,7 +23,7 @@ def freeze_matrices(matrices: list[Matrix]) -> str:
                 append(" ".join(row) + ";\n")
             return
         for matrix in seq:
-            if matrix.name.strip() in {"Include", "Merge"}:
+            if matrix.name.strip() in {"Include", "Merge", "Replay"}:
                 raise SecurityError("Unexpanded file directive")
             if depth >= MAX_BLOCK_DEPTH:
                 raise SecurityError(f"Block nesting depth exceeds {MAX_BLOCK_DEPTH}")
