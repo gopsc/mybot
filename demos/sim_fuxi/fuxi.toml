@@ -18,6 +18,11 @@ key = "Ctrl+2"
 script = "pose.mt"
 vars = { ANGLE = "90" }
 
+[[events]]
+event = "key"
+key = "Ctrl+3"
+script = "cross_arms.mt"
+
 [state]
 y = 0.0
 
@@ -128,7 +133,9 @@ nose = { primitive = "sphere", position = [0, 1.465, 0.104], scale = [0.18, 0.33
 mouth = { primitive = "sphere", position = [0, 1.431, 0.100], scale = [0.23, 0.048, 0.09], color = "#89594c" }
 
 # Anatomical left is +X in the model (right side of a front view).
-left_shoulder_pivot = { joint = "left_shoulder", axis = "-x", position = [0.172, 1.251, 0.016], rotation = [0, 0, 20] }
+# Shoulder mounts are twisted 40° around the arm axis: the one-DOF arms can
+# then fold inward across the chest instead of staying in a vertical plane.
+left_shoulder_pivot = { joint = "left_shoulder", axis = "-x", position = [0.172, 1.251, 0.016], rotation = [12.7, -38.256, 15.579] }
 left_pauldron = { parent = "left_shoulder_pivot", primitive = "sphere", position = [0, -0.041, 0], scale = [1.88, 1.63, 2.23], color = "#5e5140" }
 left_sleeve_top = { parent = "left_shoulder_pivot", primitive = "sphere", position = [0, -0.143, 0], scale = [1.63, 3.12, 1.68], color = "#313940" }
 left_elbow_pivot = { parent = "left_shoulder_pivot", joint = "left_elbow", axis = "-x", position = [0, -0.256, 0], rotation = [-12, 0, 0] }
@@ -137,7 +144,7 @@ left_cuff = { parent = "left_elbow_pivot", primitive = "cylinder", position = [0
 left_wrist_pivot = { parent = "left_elbow_pivot", joint = "left_wrist", axis = "-x", position = [0, -0.218, 0] }
 left_hand = { parent = "left_wrist_pivot", primitive = "sphere", position = [0, -0.064, 0.018], scale = [0.70, 1.39, 0.33], color = "#c69a7c" }
 left_thumb = { parent = "left_wrist_pivot", primitive = "sphere", position = [-0.032, -0.062, 0.025], rotation = [0, 0, -26], scale = [0.22, 0.57, 0.21], color = "#bc8c70" }
-right_shoulder_pivot = { joint = "right_shoulder", axis = "-x", position = [-0.172, 1.251, 0.016], rotation = [0, 0, -20] }
+right_shoulder_pivot = { joint = "right_shoulder", axis = "-x", position = [-0.172, 1.251, 0.016], rotation = [12.7, 38.256, -15.579] }
 right_pauldron = { parent = "right_shoulder_pivot", primitive = "sphere", position = [0, -0.041, 0], scale = [1.88, 1.63, 2.23], color = "#5e5140" }
 right_sleeve_top = { parent = "right_shoulder_pivot", primitive = "sphere", position = [0, -0.143, 0], scale = [1.63, 3.12, 1.68], color = "#313940" }
 right_elbow_pivot = { parent = "right_shoulder_pivot", joint = "right_elbow", axis = "-x", position = [0, -0.256, 0], rotation = [-12, 0, 0] }
