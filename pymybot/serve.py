@@ -855,7 +855,8 @@ class Server:
                        state["velocity"], state["objects"], state["scene"],
                        state.get("instance_poses"), state.get("robot_geometry"), state.get("claws"),
                        state.get("instance_joints"), state.get("weather"),
-                       state["t"] if (state.get("weather") or {}).get("rain_mm_h") else None)
+                       state["t"] if (state["scene"].get("timeAnimated") or
+                                      (state.get("weather") or {}).get("rain_mm_h")) else None)
                 if key != last:
                     last = key
                     try:

@@ -220,6 +220,10 @@ tile_size = 0.1          # 每张图片宽度，单位米，默认 0.1，范围 
 
 主蜘蛛的程序化表面使用 `[view.textures]`，例如 `body = "textures/shell.png"`、`"lf.hip" = "textures/leg.png"`。腿 ID 来自 `[[legs]]`，角色为 `hip`、`thigh`、`palm`、`left`、`right`；MuJoCo 相机只会在实际存在的几何上显示，物理爪未启用时没有对应的爪碰撞几何。Qt 和 MuJoCo 共用图片，但原生图元的 UV、光照不保证逐像素一致。轻量运动学的 Pillow 相机不绘制 3D 贴图。
 
+#### 关节模型的自动摆动
+
+`[view.articulated_parts]` 的节点可加 `sway = { amplitude = [0, 6, 0], period = 3.2, lag = 65 }`。`amplitude` 是局部 X、Y、Z 三轴转角振幅（度），`period` 是仿真秒数（最小 0.01），`lag` 是滞后角（度，默认 0）。每个轴在原 `rotation` 上叠加 `amplitude × sin(360° × t / period − lag)`。父节点带动子节点，逐节增大滞后角就能形成从根部向末端传递的波。示例见 `demos/sim_fuxi/fuxi.toml` 的 `tail_root` 至 `tail_end`。摆动只影响显示，随仿真暂停，不占用舵机通道，也不改变碰撞体。
+
 #### World 地面与背景
 
 在场景入口或单独运行的世界中设置，不写进 `[[instances]]` 引用的模型。已有 `[view]` 时合并字段，不要重复声明同名表。

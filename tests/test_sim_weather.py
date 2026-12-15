@@ -142,4 +142,7 @@ def test_rain_and_flash_on_camera(backend):
     world.weather = WeatherSpec()
     dry = photo()
     assert wet != dry
-    assert ImageStat.Stat(Image.open(io.BytesIO(flash))).mean[0] > ImageStat.Stat(Image.open(io.BytesIO(wet))).mean[0]
+    with Image.open(io.BytesIO(flash)) as flash_image, Image.open(io.BytesIO(wet)) as wet_image:
+        flash_red = ImageStat.Stat(flash_image).mean[0]
+        wet_red = ImageStat.Stat(wet_image).mean[0]
+    assert flash_red > wet_red

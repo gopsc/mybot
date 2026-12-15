@@ -155,7 +155,14 @@ def test_fuxi_arm_pivots_follow_simulated_servos(monkeypatch):
         assert moved[1] > left[1] + 100
         assert moved[2] > left[2] + 200
         assert xyz("right_hand") == pytest.approx(right)
+        assert xyz("coil_tip") != pytest.approx(tail)
+        assert xyz("coil_08") == pytest.approx((360, 90, -250), abs=0.01)
+        # At the same time the arms can move without affecting the tail.
+        snapshot = rig.snapshot()
+        snapshot["t"] = 0.0
+        assert view.set_scene(snapshot)
         assert xyz("coil_tip") == pytest.approx(tail)
+        assert xyz("left_hand") == pytest.approx(moved)
         assert root.findChild(QObject, "articulated-left_hand") is left_node
     finally:
         view.close()
@@ -242,7 +249,7 @@ def test_simulator_side_columns_collapse_independently(monkeypatch, tmp_path):
     try:
         app.show()
         qapp.processEvents()
-        splitter = app.center_tabs.parentWidget()
+        splitter = app.sim_pages.parentWidget()
         settings = splitter.widget(0).findChild(QToolButton)
         dialogue = splitter.widget(2).findChild(QToolButton)
         assert settings.text() == "展开设置" and dialogue.text() == "展开对话"

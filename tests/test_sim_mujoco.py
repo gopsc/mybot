@@ -493,6 +493,26 @@ def test_active_fuxi_changes_visual_transforms_without_a_solver_collider():
     assert world._engine.data.qpos == pytest.approx(passive._engine.data.qpos, abs=1e-12)
 
 
+def test_fuxi_wave_reaches_tip_and_repeats_with_idle_servos():
+    np = pytest.importorskip("numpy")
+    from pymybot.mujoco_camera import _part_transforms
+    from pymybot.world_spec import load_world_spec
+
+    world = build_rig_from_spec(load_world_spec(DEMO.parent / "multi_model_world.toml")).world
+    scene = world.snapshot()["scene"]
+    assert scene["timeAnimated"]
+    nodes = next(item["restParts"] for item in scene["instances"] if item["id"] == "fuxi")
+    names = ("coil_08", "coil_09", "coil_10", "coil_11", "coil_tip")
+    frames = []
+    for t in np.linspace(0, 3.2, 65):
+        poses = {part["id"]: pos for part, pos, _ in _part_transforms(nodes, (), t)}
+        frames.append([poses[name] for name in names])
+    spans = np.ptp(frames, axis=0)[:, 0]
+    assert spans[0] == 0 and np.all(np.diff(spans) > 0)
+    assert spans[-1] > 0.10
+    np.testing.assert_allclose(frames[0], frames[-1], atol=1e-8)
+
+
 def _collision_demo(**state):
     spec = load_world_spec(DEMO.parent / "mujoco_collision_world.toml")
     return replace(spec, state={**spec.state, **state})

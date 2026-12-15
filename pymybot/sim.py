@@ -690,6 +690,9 @@ class SimWorld:
                     entry["restParts"] = [{**part, "id": name, "jointIndex": None}
                                           for name, part in item.source_spec.view.articulated_parts.items()]
                 scene["instances"].append(entry)
+        if any(node.get("sway") for group in (scene, *scene.get("instances", ()))
+               for node in (group.get("articulatedParts") or group.get("restParts") or ())):
+            scene["timeAnimated"] = True
         return scene
 
     def articulated_parts(self):
@@ -1394,7 +1397,7 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
     if engine is not None:
         from .mujoco_camera import capture
         image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb,
-                        instance_joints, state["joints"], flash=flash)
+                        instance_joints, state["joints"], flash=flash, t=t)
         buffer = io.BytesIO()
         _camera_weather(Image.fromarray(image), weather, t).save(buffer, format="PNG")
         return buffer.getvalue()

@@ -154,6 +154,8 @@ _FOLLOW_EPS_MM = 0.5
 
 def _articulated_transforms(parts, state):
     """Evaluate rigid parent transforms; visual scales never scale children."""
+    from ..world_spec import visual_rotation
+
     pose = state.get("pose") or {}
     root = (QVector3D(*(1000 * pose.get(axis, 0) for axis in "xyz")),
             QQuaternion.fromEulerAngles(math.degrees(pose.get("pitch", 0)),
@@ -164,7 +166,7 @@ def _articulated_transforms(parts, state):
     for part in parts:
         position, rotation = transforms.get(part["parent"], root)
         local = QVector3D(*(1000 * value for value in part["position"]))
-        rest = QQuaternion.fromEulerAngles(*part["rotation"])
+        rest = QQuaternion.fromEulerAngles(*visual_rotation(part, state.get("t", 0.0)))
         index = part["jointIndex"]
         if index is not None and 0 <= index < len(joints):
             axis = part["axis"]
@@ -632,9 +634,12 @@ class RobotScene3D(QWidget):
         parts = scene.get("articulatedParts") or ()
         ok = self._set("articulatedTransforms", _articulated_transforms(parts, state)) and ok
         angles = state.get("instance_joints") or {}
-        transforms = {item["id"]: _articulated_transforms(item["articulatedParts"],
-                                                         {"joints": angles.get(item["id"])})
-                      for item in scene.get("instances", ()) if item.get("articulatedParts")}
+        transforms = {}
+        for item in scene.get("instances", ()):
+            nodes = item.get("articulatedParts") or item.get("restParts") or ()
+            if item.get("articulatedParts") or any(node.get("sway") for node in nodes):
+                transforms[item["id"]] = _articulated_transforms(
+                    nodes, {"joints": angles.get(item["id"]), "t": state.get("t", 0.0)})
         ok = self._set("instancePartTransforms", transforms) and ok
         return self._apply_scene_pose(state, values, ok and geometry_ok)
 

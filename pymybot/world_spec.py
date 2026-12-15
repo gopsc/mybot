@@ -723,6 +723,16 @@ def _parse_camera(raw, joints, where):
                       pitch_limit=pitch_limit, **values)
 
 
+def visual_rotation(part, t):
+    """Sample local Euler angles at simulation time without mutating the scene."""
+    rotation = part["rotation"]
+    sway = part.get("sway")
+    if not sway:
+        return rotation
+    phase = math.tau * t / sway["period"] - math.radians(sway["lag"])
+    return tuple(a + b * math.sin(phase) for a, b in zip(rotation, sway["amplitude"]))
+
+
 def _parse_articulated_parts(raw, joints, where):
     """Read a bounded, parent-first tree of body-local visual nodes."""
     table = _require_table(raw, where)
@@ -734,7 +744,17 @@ def _parse_articulated_parts(raw, joints, where):
         label = f"{where}.{name}"
         _name(name, label)
         part = _require_table(value, label)
-        _reject_unknown(part, (*_VIEW_PART_KEYS, "parent", "rotation", "joint", "axis"), label)
+        _reject_unknown(part, (*_VIEW_PART_KEYS, "parent", "rotation", "joint", "axis", "sway"), label)
+        motion = {}
+        if "sway" in part:
+            key = f"{label}.sway"
+            sway = _require_table(part["sway"], key)
+            _reject_unknown(sway, ("amplitude", "period", "lag"), key)
+            motion["sway"] = {
+                "amplitude": _vector(sway.get("amplitude"), f"{key}.amplitude", length=3),
+                "period": _number(sway.get("period"), f"{key}.period", minimum=0.01),
+                "lag": _number(sway.get("lag", 0), f"{key}.lag"),
+            }
         parent = part.get("parent")
         if parent is not None and _name(parent, f"{label}.parent") not in parts:
             raise WorldSpecError(f"{label}.parent must name an earlier node")
@@ -752,6 +772,7 @@ def _parse_articulated_parts(raw, joints, where):
         if not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
             color = _enum(color, COLOR_NAMES, f"{label}.color")
         parts[name] = {
+            **motion,
             "parent": parent, "joint": joint, "primitive": primitive,
             "axis": _enum(part.get("axis", "x"), ("x", "y", "z", "-x", "-y", "-z"), f"{label}.axis"),
             "position": _vector(part.get("position", [0, 0, 0]), f"{label}.position", length=3),
@@ -1080,7 +1101,7 @@ def load_world_spec(path, *, allow_structures=True, model_root=None, instance_st
         if instance_structures is None and model_root is not None:
             found = sorted((Path(model_root) / "instances").glob(f"*/{Path(relative).name}"))
             if len(found) == 1:
-                return found[0]
+                return resolve(found[0].relative_to(model_root), "structure")
         return resolve(relative, "structure")
 
     resolver = Path if instance_structures else resolve_local_structure
