@@ -6,6 +6,18 @@ spec_version = 1
 name = "fuxi"
 description = "Fuxi: dark robes, coiled serpent body and independently articulated arms"
 
+[[events]]
+event = "key"
+key = "Ctrl+1"
+script = "pose.mt"
+vars = { ANGLE = "135" }
+
+[[events]]
+event = "key"
+key = "Ctrl+2"
+script = "pose.mt"
+vars = { ANGLE = "90" }
+
 [state]
 y = 0.0
 

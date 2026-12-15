@@ -102,7 +102,8 @@ pymybot run --robot robot.sql --input action.mt --parallel-depth=path --parallel
 ## Agent roles
 
 See [roles.md](roles.md) for the directory format, GUI behavior and history
-semantics. Typical usage:
+semantics. Set `PYMB_PROMPTS_BUNDLE` to a trusted local bundle before creating a
+role with a standard install. Typical usage:
 
 ```sh
 pymybot roles create technician --description "Field technician"
@@ -112,8 +113,8 @@ pymybot agent --role technician --robot robots/mybot-arm.sql --task "列出硬�
 pymybot roles clear-history technician --yes
 ```
 
-Creation copies the bundled prompt baseline. Optional `--skills-dir` and
-`--mcp-config` on `roles create` import those capabilities into the role. Once
+Creation copies the trusted local prompt baseline. Optional `--skills-dir` and
+`--mcp-config` on `roles create` import those resources into the role. Once
 loaded, `--role` owns these resources and is therefore not combined with the
 agent-level `--skills-dir`/`--mcp-config` overrides.
 
@@ -284,14 +285,30 @@ Relative paths resolve against `paths.workspace` when it is set, otherwise
 against the directory holding `config.toml`; `~` expands. The directories a
 path points at must already exist: `pymybot` does not create a workspace, so a
 missing one is reported instead of silently started in the launch directory. Under
-`[robots.<name>]`, `robot` is the structure path for `--source filesystem` and
-the robot name for `--source dnfs`; `[defaults].robot` names the preset and is
-used as the robot name when no preset matches.
+`[robots.<name>]`, `robot` is the structure path in filesystem mode and the
+robot name in dnfs mode; `[defaults].robot` names the preset and is used as the
+robot name when no preset matches. In dnfs mode, a relative `input` such as
+`<group>/<script>.mt` refers to the robot's cached scripts, not the local
+workspace. This applies whether dnfs is selected by `[defaults].source` or
+`--source dnfs`. An explicit `--source` overrides the file setting. To check or
+run a local script against a dnfs robot, pass its absolute path to `--input`.
 
 A config `module_path` replaces the module search path unless `--module-path` is
 given (same rule as the flag), and `paths.*` fill the corresponding options for
 every command that has them. A preset's `read_var`/`camera_var` merge with
 repeated flags; `vars` behave like `--var` and lose to an explicit binding.
+
+`[agent].enable_file_tools` and `[agent].enable_shell` are switches over
+`[paths].workspace`: the workspace becomes `--workspace-dir`, so a config file
+enables the file and shell tools without repeating the flag (the GUI's 文件工具
+toggle means the same thing). `[agent].workspace_dir` names the directory
+directly and wins over `[paths].workspace`; with neither set, turning a tool on
+is a usage error rather than a silently ignored setting. `[agent].dnfs_prompts`
+is the CLI's prompt node (`--dnfs-prompts` still wins); the GUI keeps taking that
+node from the robot's `prompts` entry in `dnfs.toml`, and sends the same value to
+`serve` as `dnfsPrompts` only from a frontend that sets it.
+`[agent].debug_tool_errors` applies to both entry points and is the same
+opt-in as `--debug-tool-errors`.
 
 Device bindings become session aliases (`Alias`/`Vars` rows, `$name` in SQL), so
 a port that moves between machines can be overridden without editing the file or
@@ -476,9 +493,9 @@ without `jsonrpc`.
 | `sim.subscribe` | optional `intervalMs` (16–1000, default 66) | starts or keeps a throttled `sim.state` notification stream; returns `ok`, `intervalMs` |
 | `sim.unsubscribe` | — | stops the `sim.state` stream; returns `ok` |
 | `agent.ask` | `task`, `robot`, `scriptsDir`, optional `role`, `vars`, `mcpConfig`, `allowMcpTools`, `historyTurns`, `maxHistoryBytes`, `maxContextTokens`, `contextReserveTokens`, `summarizeContext` (boolean; requires `maxContextTokens`), `summaryTargetTokens` (128–4096, default 1024), `summaryKeepRecentTurns` (0–10, default 2), `promptFile`, `autoStats` (boolean, default `true`), `contextBytes`, `intent`, `sandbox`, `enableWeb`, `allowWeb`, `searchEndpoint`, `workspaceDir`, `enableShell`, `allowShell`, `allowFileWrites`, agent options; with `source="dnfs"`, also `dnfsConfig`/`dnfsRobot`/`refresh` | multi-turn result with `intent` metadata and `agent.event` notifications |
-| `agent.reset` | optional `role`, `clearHistory` | closes the conversation and releases hardware; clears role history only when requested |
+| `agent.reset` | optional `role`, `clearHistory` | closes the conversation and releases any Agent-owned robot; a running GUI-owned robot and its Daemons remain active. Clears role history only when requested |
 | `roles.list` / `roles.show` | optional `name` for `show` | list or inspect role-owned resources |
-| `roles.create` | `name`, optional `description`, `skillsDir`, `mcpConfig` | create from the bundled prompt baseline |
+| `roles.create` | `name`, optional `description`, `skillsDir`, `mcpConfig` | create from the [trusted local prompt baseline](roles.md#directory-format) |
 | `roles.clear_history` | `name` | clear an inactive role's resumable history |
 | `cancel` | `id` | cancels a request (`-32800` for the cancelled request) |
 | `shutdown` | — | cleanup and exit |

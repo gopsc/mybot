@@ -246,6 +246,31 @@ def test_autonomous_instances_are_independent_and_stop_with_scene():
     assert rig._clock_thread is None
 
 
+def test_collision_demo_runs_the_push_script_and_fuxi_wave_daemon():
+    import math
+
+    import pytest
+
+    from pymybot.world_spec import load_world_spec
+
+    pytest.importorskip("mujoco")
+    spec = load_world_spec(DEMO.parent / "mujoco_collision_world.toml")
+    script = (DEMO.parent / "collision_push.mt").read_text(encoding="utf-8")
+    robot = Robot.from_file(DEMO / "spider_sim.sql", module_paths=MODULE_PATHS, world_spec=spec)
+    with robot:
+        child = robot._instance_robots["fuxi"]
+        daemon = child.registry.require("idle_wave")
+        start = robot.sim.snapshot()["instance_poses"]["push-pot"]["position"]
+        outputs = robot.run(script, backend="interpreter")
+        assert outputs and all(row["result"] == "OK" for row in outputs)
+        poses = robot.sim.snapshot()["instance_poses"]
+        end = poses["push-pot"]["position"]
+        assert math.hypot(end[0] - start[0], end[2] - start[2]) > 0.025
+        assert poses["fuxi"]["position"] == [-0.08, 0.0, -0.46]
+        assert daemon.wait_for_sample(timeout=4)["count"] >= 1
+    assert not daemon._thread.is_alive()
+
+
 def test_autonomous_start_failure_stops_waiting_daemons(monkeypatch):
     import pytest
 

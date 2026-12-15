@@ -1,0 +1,526 @@
+import pytest
+
+pytest.importorskip("PySide6.QtWidgets")
+
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QKeyEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit  # noqa: E402
+
+from pymybot.bindings import BindingRule  # noqa: E402
+from pymybot.gui.bindings import BindingController, BindingPanel, ROLE_KIND  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+def config(tmp_path, document):
+    (tmp_path / "a.mt").write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    (tmp_path / "bindings.toml").write_text(document, encoding="utf-8")
+    return tmp_path / "bindings.toml"
+
+
+class FakeScene:
+    def __init__(self, direction=(0.0, -24.0)):
+        self.direction = direction
+
+    def camera_direction(self):
+        return self.direction
+
+
+def test_key_binding_fires_without_typing(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    window.menuBar()
+    fired = []
+    text = QPlainTextEdit(window)
+    window.setCentralWidget(text)
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n')
+    controller = BindingController(window, FakeScene(), lambda rule, vars: fired.append((rule, vars)) or True)
+    controller.configure(path, tmp_path)
+    assert list(controller._keys) == ["Ctrl+1"]
+    event = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_1, Qt.KeyboardModifier.ControlModifier)
+    # The filter passes keys through while the operator is typing.
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: text)
+    assert controller.eventFilter(text, event) is False
+    assert fired == []
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+    assert controller.eventFilter(window, event) is True
+    assert fired[0][1] == {}
+    assert fired[0][0].script == "a.mt"
+
+
+def test_key_binding_skips_reserved_shortcuts(app, tmp_path):
+    from PySide6.QtGui import QAction, QKeySequence
+    window = QMainWindow()
+    action = QAction("do", window)
+    action.setShortcut(QKeySequence("Ctrl+1"))
+    window.menuBar().addAction(action)
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n')
+    controller = BindingController(window, FakeScene(), lambda rule, vars: True)
+    controller.configure(path, tmp_path)
+    assert controller.rules == ()
+    assert controller._keys == {}
+    assert any("already used" in item for item in controller._skipped)
+
+
+def test_camera_binding_is_throttled_and_injects_direction(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    fired = []
+    scene = FakeScene()
+    path = config(tmp_path,
+                  'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\n'
+                  'throttle_ms = 120\ndeadzone_deg = 1.0\nyaw_var = "H"\npitch_var = "V"\n')
+    controller = BindingController(window, scene,
+                                   lambda rule, vars: fired.append(vars) or True)
+    controller.configure(path, tmp_path)
+    assert controller._timer.isActive()
+    controller._poll()  # unchanged baseline
+    scene.direction = (10.0, -20.0)
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: 1.0)
+    controller._poll()
+    assert fired == [{"H": "10.000", "V": "-20.000"}]
+    scene.direction = (11.5, -20.0)
+    controller._poll()  # within throttle
+    assert len(fired) == 1
+    scene.direction = (11.75, -20.0)
+    controller._poll()  # a newer angle replaces the one we did not send
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: 1.2)
+    controller._poll()  # send the latest angle even though rotation stopped
+    assert fired == [{"H": "10.000", "V": "-20.000"}, {"H": "11.750", "V": "-20.000"}]
+
+
+def test_camera_binding_accumulates_small_movements_from_last_dispatch(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    scene = FakeScene((0.0, 0.0))
+    runner = Runner()
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\n'
+                            'throttle_ms = 120\ndeadzone_deg = 1.0\n')
+    controller = BindingController(window, scene, runner)
+    controller.configure(path, tmp_path)
+    now = 1.0
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: now)
+
+    scene.direction = (0.5, 0.0)
+    controller._poll()
+    assert not runner.runs
+    scene.direction = (1.0, 0.0)
+    runner.accept = False
+    controller._poll()
+    assert controller.take_notes() == ("a.mt: skipped while busy",)
+    assert not runner.runs
+    runner.accept = True
+    now += 0.04
+    controller._poll()  # a rejected dispatch consumes neither the baseline nor throttle
+    assert [vars["CAM_YAW"] for _, _, vars in runner.runs] == ["1.000"]
+    now += 0.2
+    scene.direction = (1.5, 0.0)
+    controller._poll()
+    assert len(runner.runs) == 1
+    scene.direction = (2.0, 0.0)
+    controller._poll()
+    assert [vars["CAM_YAW"] for _, _, vars in runner.runs] == ["1.000", "2.000"]
+
+
+def test_camera_binding_zero_deadzone_does_not_dispatch_at_rest(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    scene = FakeScene(None)  # The 3D view is not ready at configuration time.
+    fired = []
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\n'
+                            'deadzone_deg = 0\n')
+    controller = BindingController(window, scene, lambda rule, vars: fired.append(vars) or True)
+    controller.configure(path, tmp_path)
+    now = 0.01
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: now)
+    controller._poll()
+    scene.direction = (0.0, 0.0)
+    controller._poll()
+    controller._poll()
+    assert fired == []
+    scene.direction = (0.25, 0.0)
+    controller._poll()  # No previous dispatch to throttle the first movement.
+    assert len(fired) == 1
+    now = 1.0
+    controller._poll()
+    assert len(fired) == 1
+
+
+def test_binding_fire_rejection_is_noted_once(app, tmp_path):
+    window = QMainWindow()
+    scene = FakeScene()
+    lines = []
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "F5"\nscript = "a.mt"\n')
+    controller = BindingController(window, scene, lambda rule, vars: False, log=lines.append)
+    controller.configure(path, tmp_path)
+    assert controller._dispatch(controller.rules[0], {}) is False
+    assert controller._dispatch(controller.rules[0], {}) is False
+    assert controller.take_notes() == ("a.mt: skipped while busy",)
+    assert controller.take_notes() == ()
+    # The operator sees one line, not one per dropped trigger.
+    assert sum("本次触发已跳过" in line for line in lines) == 1
+
+
+def test_configure_reports_skipped_rules(app, tmp_path):
+    from PySide6.QtGui import QAction, QKeySequence
+    window = QMainWindow()
+    action = QAction("run", window)
+    action.setShortcut(QKeySequence("Ctrl+1"))
+    window.menuBar().addAction(action)
+    lines = []
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n'
+                            '[[binding]]\nevent = "key"\nkey = "Ctrl+2"\nscript = "a.mt"\n')
+    controller = BindingController(window, FakeScene(), lambda rule, vars: True, log=lines.append)
+    controller.configure(path, tmp_path)
+    assert [rule.key for rule in controller.rules] == ["Ctrl+2"]
+    assert controller.skipped == ("key Ctrl+1: already used or invalid",)
+    assert controller.skipped == tuple(controller._skipped)
+    joined = "".join(lines)
+    assert "已跳过绑定：key Ctrl+1" in joined
+    assert "按键 1 条、相机 0 条" in joined
+
+
+def test_shortcut_widgets_are_reserved(app, tmp_path):
+    from PySide6.QtGui import QKeySequence, QShortcut
+    window = QMainWindow()
+    QShortcut(QKeySequence("F6"), window)
+    controller = BindingController(window, FakeScene(), lambda rule, vars: True)
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "F6"\nscript = "a.mt"\n')
+    controller.configure(path, tmp_path)
+    assert controller.rules == ()
+    assert any("F6" in item for item in controller.skipped)
+
+
+def test_held_key_fires_once(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    fired = []
+    controller = BindingController(window, FakeScene(), lambda rule, vars: fired.append(vars) or True)
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n')
+    controller.configure(path, tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+    press = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_1, Qt.KeyboardModifier.ControlModifier)
+    repeat = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_1, Qt.KeyboardModifier.ControlModifier, "", True)
+    assert controller.eventFilter(window, press) is True
+    # Auto-repeat is consumed but never starts a second run.
+    assert repeat.isAutoRepeat()
+    assert controller.eventFilter(window, repeat) is True
+    assert controller.eventFilter(window, repeat) is True
+    assert fired == [{}]
+    assert controller.eventFilter(window, press) is True
+    assert len(fired) == 2
+
+
+class Runner:
+    """A fire callback handing out unique tokens, so completions are testable."""
+
+    def __init__(self):
+        self.runs = []
+        self.accept = True
+        self.token = 0
+
+    def __call__(self, rule, vars):
+        if not self.accept:
+            return False
+        self.token += 1
+        self.runs.append((self.token, rule.script, dict(vars)))
+        return self.token
+
+    def scripts(self):
+        return [script for _token, script, _vars in self.runs]
+
+    def last_token(self):
+        return self.runs[-1][0]
+
+
+def keep_config(tmp_path, extra=""):
+    """A hold-to-repeat rule on Ctrl+1 that ends with a.mt / b.mt."""
+    for name in ("a.mt", "b.mt"):
+        (tmp_path / name).write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    (tmp_path / "bindings.toml").write_text(
+        'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n'
+        'mode = "keep"\nvars = {SPEED = "30"}\n' + extra, encoding="utf-8")
+    return tmp_path / "bindings.toml"
+
+
+def key_event(kind, key=Qt.Key.Key_1, modifier=Qt.KeyboardModifier.ControlModifier, repeat=False):
+    return QKeyEvent(kind, key, modifier, "", repeat)
+
+
+def test_keep_repeats_only_after_the_run_ends(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress)) is True
+    assert runner.scripts() == ["a.mt"]
+    assert runner.runs[0][2] == {"SPEED": "30"}
+
+    # An OS auto-repeat can include a synthetic release as well as a press.
+    # Neither can end the hold or queue more work.
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease, repeat=True)) is True
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress, repeat=True)) is True
+    assert runner.scripts() == ["a.mt"]
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "a.mt"]
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    assert runner.scripts() == ["a.mt", "a.mt"]
+
+    # Releasing mid-run waits for the repetition to end, then runs the final.
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease)) is True
+    assert runner.scripts() == ["a.mt", "a.mt"]
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "a.mt", "b.mt"]
+    # The final run is not itself a repetition.
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "a.mt", "b.mt"]
+
+
+def test_keep_runs_final_once_when_nothing_is_in_flight(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    # The press was dropped by the busy gate, so the release has nothing to
+    # wait for and the final action runs straight away.
+    runner.accept = False
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    assert runner.scripts() == []
+    runner.accept = True
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease))
+    assert runner.scripts() == ["b.mt"]
+
+
+def test_keep_press_during_final_resumes_the_loop(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease))
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "b.mt"]
+    # Pressed again while the final action runs: no queue, then the loop
+    # continues as soon as that action ends.
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    assert runner.scripts() == ["a.mt", "b.mt"]
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "b.mt", "a.mt"]
+
+
+def test_keep_without_final_just_stops(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease))
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt"]
+
+
+def test_release_is_recognised_when_a_modifier_goes_up_first(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    # Ctrl released before 1: the bare Ctrl release matches nothing, and the
+    # following bare "1" still has to end the hold.
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease, Qt.Key.Key_Control,
+                                             Qt.KeyboardModifier.NoModifier))
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease, Qt.Key.Key_1,
+                                                   Qt.KeyboardModifier.NoModifier)) is True
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "b.mt"]
+
+
+def test_losing_focus_drops_the_hold_without_a_final_run(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    # Qt never delivers the release for a key held across an alt-tab, so the
+    # hold has to be dropped without running a motion script behind the
+    # operator's back.
+    assert controller.eventFilter(window, QEvent(QEvent.Type.ApplicationDeactivate)) is False
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt"]
+
+
+def test_completion_of_a_forgotten_run_is_ignored(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    token = runner.last_token()
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    controller.completed(token)  # a run that outlived its rules
+    assert runner.scripts() == ["a.mt"]
+
+
+def test_panel_shows_the_hold_and_its_final_action(app, tmp_path):
+    from pymybot.gui.bindings import BindingPanel
+    from pymybot.bindings import parse_bindings
+    rules = parse_bindings('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\n'
+                           'script = "a.mt"\nmode = "keep"\nfinal = "b.mt"\nvars = {SPEED = "30"}')
+    panel = BindingPanel()
+    panel.set_rules(rules, (), tmp_path / "bindings.toml")
+    assert panel.list.item(0).text() == "Ctrl+1 → a.mt · 按住重复 · 松开后 b.mt · SPEED=30"
+    assert panel.note.text() == "按键 1 条、其中按住 1 条"
+
+
+def test_camera_binding_merges_rule_vars_with_direction(app, tmp_path):
+    window = QMainWindow()
+    fired = []
+    scene = FakeScene((0.0, -24.0))
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\n'
+                            'throttle_ms = 20\ndeadzone_deg = 2.0\nyaw_var = "H"\npitch_var = "V"\n'
+                            'vars = {SPEED = "30"}\n')
+    controller = BindingController(window, scene, lambda rule, vars: fired.append(vars) or True)
+    controller.configure(path, tmp_path)
+    scene.direction = (1.0, -24.0)
+    controller._poll()  # inside the dead zone
+    assert fired == []
+    scene.direction = (8.0, -20.0)
+    controller._poll()
+    # Literal variables survive; the live direction fills H/V.
+    assert fired == [{"SPEED": "30", "H": "8.000", "V": "-20.000"}]
+
+
+def test_configure_without_scripts_dir_disables_everything(app, tmp_path):
+    window = QMainWindow()
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n')
+    controller = BindingController(window, FakeScene(), lambda rule, vars: True)
+    controller.configure(path, tmp_path)
+    assert controller.rules
+    controller.configure(path, None)
+    assert controller.rules == () and controller._keys == {}
+    assert controller.scripts_dir is None
+
+
+def _rows(panel):
+    return [panel.list.item(index).text() for index in range(panel.list.count())]
+
+
+def _kinds(panel):
+    return [panel.list.item(index).data(ROLE_KIND) for index in range(panel.list.count())]
+
+
+def test_panel_lists_key_and_camera_rules(app):
+    rules = (
+        BindingRule(event="key", script="spider/std.mt", key="Ctrl+1", vars={"SPEED": "30"}),
+        BindingRule(event="camera_orbit", script="PTU_2/head-mv.mt", throttle_ms=120,
+                    deadzone_deg=1.5, yaw_var="H", pitch_var="V"),
+    )
+    panel = BindingPanel()
+    panel.set_rules(rules, path="C:/cache/robot/bindings.toml")
+    assert _kinds(panel) == ["key", "camera"]
+    assert _rows(panel) == [
+        "Ctrl+1 → spider/std.mt · SPEED=30",
+        "视角转动 → PTU_2/head-mv.mt · H,V · 120ms · 1.5°",
+    ]
+    assert "按键 1 条" in panel.note.text()
+    assert "视角 1 条" in panel.note.text()
+    assert panel.bindings_path == "C:/cache/robot/bindings.toml"
+
+
+def test_panel_marks_skipped_rules(app):
+    panel = BindingPanel()
+    panel.set_rules((), skipped=("key Ctrl+1: already used or invalid",), path="bindings.toml")
+    assert _kinds(panel) == ["skipped"]
+    assert _rows(panel) == ["已跳过 · key Ctrl+1: already used or invalid"]
+    assert panel.list.item(0).foreground().color() == QColor("#b42318")
+    assert "已跳过 1 条" in panel.note.text()
+
+
+def test_panel_fits_the_settings_column(app):
+    """The side column is ~280 px: no horizontal scroll, no elided script name."""
+    panel = BindingPanel()
+    panel.resize(280, 260)
+    panel.set_rules((
+        BindingRule(event="key", script="spider/stand.mt", key="Ctrl+Shift+S"),
+        BindingRule(event="camera_orbit", script="PTU_2/head-mv.mt", yaw_var="H", pitch_var="V"),
+    ))
+    try:
+        panel.show()
+        app.processEvents()
+        view = panel.list
+        assert view.wordWrap() is True
+        assert view.textElideMode() == Qt.TextElideMode.ElideNone
+        assert not view.horizontalScrollBar().isVisible()
+        # Wrapping must actually happen, or the long camera rule is just clipped.
+        assert view.visualItemRect(view.item(1)).height() > view.fontMetrics().height()
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
+def test_panel_bounds_its_height_for_many_rules(app):
+    """32 rules must not push the permission toggles out of the side column."""
+    panel = BindingPanel()
+    panel.resize(300, 600)
+    panel.set_rules(tuple(
+        BindingRule(event="key", script=f"spider/very-long-script-name-{index}.mt",
+                    key=f"Ctrl+{index}")
+        for index in range(1, 12)))
+    try:
+        panel.show()
+        app.processEvents()
+        assert panel.list.height() <= panel.list.maximumHeight()
+        assert panel.list.height() < 600
+        assert panel.list.verticalScrollBar().isVisible()
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
+def test_panel_empty_state_names_the_gap(app):
+    panel = BindingPanel()
+    assert panel.list.count() == 0
+    assert "没有事件绑定" in panel.note.text()
+    assert not panel.copy_button.isEnabled()
+    panel.set_rules((BindingRule(event="key", script="a.mt", key="F9"),), path="b.toml")
+    assert _rows(panel) == ["F9 → a.mt"]  # no dangling separator
+    assert panel.copy_button.isEnabled()
+    panel.clear()
+    assert panel.list.count() == 0
+    assert not panel.copy_button.isEnabled()
+    assert panel.bindings_path is None
+
+
+def test_panel_copies_bindings_path(app):
+    panel = BindingPanel()
+    panel.set_rules((), path="/tmp/robot/bindings.toml")
+    panel.copy_button.click()
+    assert QApplication.clipboard().text() == "/tmp/robot/bindings.toml"
+
+
+def test_controller_announces_rule_changes(app, tmp_path):
+    window = QMainWindow()
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n')
+    controller = BindingController(window, FakeScene(), lambda rule, vars: True)
+    seen = []
+    controller.changed.connect(lambda: seen.append(tuple(rule.key for rule in controller.rules)))
+    controller.configure(path, tmp_path)
+    assert seen == [("Ctrl+1",)]
+    assert controller.path == str(path)
+    controller.configure(path, None)  # no scripts dir: the panel must go empty too
+    assert seen[-1] == () and controller.path is None
+    controller.configure(path, tmp_path)
+    controller.shutdown()
+    assert seen[-1] == () and controller.path is None

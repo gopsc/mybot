@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..bindings import BindingError, BindingRule, resolve_binding_script
 from ..paths import source_root
 from ..robot import module_roots
 from ..roles import create_role as create_role_profile, list_roles, role_path
@@ -33,6 +34,7 @@ from ..config import ConfigError as UserConfigError, default_path as user_config
 from .config import GuiConfig, default_workspace, merge_args
 from .dialogs import (AboutDialog, CommandDialog, DoctorDialog, McpConfigDialog,
                       PromptPanel, ResourcePanel, SessionsDialog)
+from .bindings import BindingController, BindingPanel
 from .editor import ParallelOptions, ScriptEditorPanel
 from .scene3d import RobotScene3D
 from ..sim import spider_joint_args
@@ -291,23 +293,43 @@ class App(QMainWindow):
         side = QWidget()
         side_scroll.setWidget(side)
         self._build_side(side)
-        body.addWidget(self._collapsible_column("设置", side_scroll, body))
+        settings_column, _ = self._collapsible_column("设置", side_scroll, body, expanded_width=360)
+        body.addWidget(settings_column)
         self.center_tabs = QTabWidget()
         self.center_tabs.setObjectName("centerTabs")
         self.center_tabs.setMinimumWidth(260)
         self.scene3d = RobotScene3D()
+        self.bindings = BindingController(self, self.scene3d, self._fire_binding, log=self._log)
+        self.bindings_panel = None
+        self._event_instance = None
+        self._legacy_bindings = (None, None)
+        self._instance_bindings = []
+        self.bindings.changed.connect(self._refresh_bindings_panel)
+        self.scene_tab = QWidget()
+        scene_layout = QVBoxLayout(self.scene_tab)
+        scene_layout.setContentsMargins(0, 0, 0, 0)
+        instance_row = QHBoxLayout()
+        instance_row.addWidget(QLabel("事件目标实例"))
+        self.binding_instances = QComboBox()
+        self.binding_instances.setEnabled(False)
+        self.binding_instances.setToolTip("按键和视角事件只发送给选中的实例")
+        self.binding_instances.currentIndexChanged.connect(self._select_binding_instance)
+        instance_row.addWidget(self.binding_instances, 1)
+        scene_layout.addLayout(instance_row)
+        scene_layout.addWidget(self.scene3d, 1)
         self.udp_preview = UdpPreview()
-        self.center_tabs.addTab(self.scene3d, "3D 场景")
+        self.center_tabs.addTab(self.scene_tab, "3D 场景")
         self.center_tabs.addTab(self.udp_preview, "图传")
         self.udp_preview.state_changed.connect(self._udp_preview_state_changed)
         body.addWidget(self.center_tabs)
         right = QWidget()
         self._build_chat(right)
-        body.addWidget(self._collapsible_column("对话", right, body))
+        chat_column, self._chat_toggle = self._collapsible_column("对话", right, body, expanded_width=520)
+        body.addWidget(chat_column)
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
-        body.setStretchFactor(2, 1)
-        body.setSizes([360, 700, 520])
+        body.setStretchFactor(2, 0)
+        body.setSizes([body.widget(0).maximumWidth(), 1500, body.widget(2).maximumWidth()])
 
         self.status_state = _label()
         self.status_agent = _label()
@@ -333,17 +355,21 @@ class App(QMainWindow):
                   "starting": " · 启动中", "stopping": " · 停止中", "error": " · 异常"}
         self.center_tabs.setTabText(index, "图传" + suffix.get(state, ""))
 
-    def _collapsible_column(self, title, content, splitter):
+    def _collapsible_column(self, title, content, splitter, *, expanded_width):
         column = QWidget()
         layout = QVBoxLayout(column)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         toggle = QToolButton(column)
-        toggle.setText(f"折叠{title}")
+        toggle.setText(f"展开{title}")
         toggle.setCheckable(True)
+        toggle.setChecked(True)
         layout.addWidget(toggle, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(content, 1)
-        expanded_width = 0
+        content.hide()
+        toggle.ensurePolished()
+        collapsed_width = toggle.sizeHint().width()
+        column.setMaximumWidth(collapsed_width)
 
         def set_collapsed(collapsed):
             nonlocal expanded_width
@@ -354,7 +380,7 @@ class App(QMainWindow):
             toggle.setText(f"{'展开' if collapsed else '折叠'}{title}")
             content.setVisible(not collapsed)
             if collapsed:
-                width = toggle.sizeHint().width()
+                width = collapsed_width
                 column.setMaximumWidth(width)
             else:
                 column.setMaximumWidth(16777215)
@@ -367,7 +393,7 @@ class App(QMainWindow):
             splitter.setSizes(sizes)
 
         toggle.toggled.connect(set_collapsed)
-        return column
+        return column, toggle
 
     def _build_menu(self):
         def action(menu, text, slot, shortcut=None):
@@ -391,6 +417,7 @@ class App(QMainWindow):
         tools = bar.addMenu("工具")
         action(tools, "命令面板…", self.open_console, "Ctrl+Shift+P")
         action(tools, "脚本编辑器", self.show_editor, "Ctrl+E")
+        action(tools, "事件绑定…", self.open_bindings)
         action(tools, "MCP 配置…", self.open_mcp)
         action(tools, "会话管理…", self.open_sessions)
         action(tools, "环境诊断…", self.open_doctor)
@@ -619,6 +646,7 @@ class App(QMainWindow):
         if roots != self._resource_roots:
             self._resource_roots = roots
             self.resources.set_roots(*roots)
+        self._chat_toggle.setChecked(False)
         self.notebook.setCurrentWidget(self.resources)
         self.resources.ensure_loaded()
 
@@ -629,6 +657,111 @@ class App(QMainWindow):
                                 robots_root=self._robots_root(), module_paths=self._module_paths(),
                                 camera_src_dir=_absolute(self.cfg.camera_src_dir, workspace),
                                 cached_only=self._is_dnfs())
+
+    def _set_binding_instances(self, value=None):
+        value = value or {}
+        self._legacy_bindings = value.get("bindings"), value.get("scriptsDir")
+        self._instance_bindings = value.get("instances") or []
+        combo = self.binding_instances
+        combo.blockSignals(True)
+        combo.clear()
+        for index, item in enumerate(self._instance_bindings):
+            label = item["id"] or "机器人"
+            if index == 0:
+                label += "（主实例）"
+            elif not item.get("runnable"):
+                label += "（无结构）"
+            combo.addItem(label)
+        combo.setEnabled(combo.count() > 1)
+        combo.blockSignals(False)
+        self._select_binding_instance(combo.currentIndex())
+
+    def _select_binding_instance(self, index):
+        self._event_instance = None
+        if index < 0 or index >= len(self._instance_bindings):
+            self.bindings.configure(*self._legacy_bindings)
+            return
+        item = self._instance_bindings[index]
+        if index == 0 and not item.get("model"):
+            self.bindings.configure(*self._legacy_bindings)
+            return
+        self._event_instance = item["id"]
+        self.bindings.configure_rules(tuple(BindingRule(**rule) for rule in item.get("rules", ())),
+                                      path=item.get("model"), skipped=item.get("skipped", ()))
+
+    def open_bindings(self):
+        if self._stopping or self.bindings_panel is not None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("事件绑定")
+        dialog.resize(560, 300)
+        layout = QVBoxLayout(dialog)
+        self.bindings_panel = BindingPanel(dialog)
+        layout.addWidget(self.bindings_panel)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        self._refresh_bindings_panel()
+        try:
+            self._exec_dialog(dialog)
+        finally:
+            self.bindings_panel = None
+
+    def _refresh_bindings_panel(self):
+        """Mirror the installed rules into the open dialog after every reload."""
+        if self.bindings_panel is not None:
+            label = self.binding_instances.currentText()
+            self.bindings_panel.setTitle(f"事件绑定 · {label}" if label else "事件绑定")
+            self.bindings_panel.set_rules(self.bindings.rules, self.bindings.skipped,
+                                          self.bindings.path)
+
+    def _fire_binding(self, rule, vars):
+        """Dispatch a keyboard/camera binding on the active simulator robot.
+
+        Returns the request id — the token a ``keep`` rule needs to know when
+        its run ended — or False when the trigger was dropped because the
+        operator is busy, the structure is not active, or hardware access is
+        enabled.
+        """
+        client = self.serve
+        if (self._stopping or client is None or not self._gui_load
+                or self.busy or self._editor_run is not None or self.bindings_panel is not None
+                or self._loading_robot is not None or not self._robot_active
+                or self.hardware_toggle.isChecked()):
+            return False
+        params = {"generation": self._preview_id, "timeout": self.cfg.timeout, "vars": vars}
+        if self._event_instance is not None:
+            params.update(input=rule.script, instance=self._event_instance)
+        else:
+            if not self.bindings.scripts_dir:
+                return False
+            try:
+                script = resolve_binding_script(self.bindings.scripts_dir, rule.script)
+            except BindingError as exc:
+                self._log(f"[binding] {exc}\n")
+                return False
+            params["input"] = str(script)
+        try:
+            request_id, future = client.start_request("gui.run", params)
+        except RpcError as exc:
+            self._log(f"[binding] {rule.script}: {exc}\n")
+            return False
+
+        def done(value, error):
+            # Advance a held rule before reporting: a keep rule's next run is
+            # driven by this completion, not by the key repeating.
+            self.bindings.completed(request_id)
+            # ``rule.script`` is the normalized relative path text, not a Path.
+            name = Path(rule.script).name
+            if error is not None:
+                self._log(f"[binding] {rule.script}: {error}\n")
+                if client is self.serve:
+                    self.scene3d.show_activity(f"绑定动作失败：{name}", duration_ms=2500)
+            elif client is self.serve:
+                self.scene3d.show_activity(f"绑定动作完成：{name}", duration_ms=2000)
+
+        self._background(lambda: future.result(), done)
+        return request_id
 
     def _editor_script_opened(self, path):
         if self._loading_robot is None and self._editor_run is None:
@@ -652,7 +785,7 @@ class App(QMainWindow):
             params["structure"] = structure
         ident, future = client.start_request("gui.run", params)
         self._editor_run = future
-        self.center_tabs.setCurrentWidget(self.scene3d)
+        self.center_tabs.setCurrentWidget(self.scene_tab)
         name = Path(script).name
         self.scene3d.show_activity(f"正在加载并运行脚本：{name}")
 
@@ -686,6 +819,7 @@ class App(QMainWindow):
     def show_editor(self):
         if self._stopping:
             return
+        self._chat_toggle.setChecked(False)
         self.sync_editor()
         self.notebook.setCurrentWidget(self.editor)
 
@@ -1039,6 +1173,7 @@ class App(QMainWindow):
         if self._loading_robot is not None:
             client.cancel(self._loading_robot)
         self._robot_active = False
+        self._set_binding_instances()
         self.udp_preview.release_local_stream()
         self._hardware_generation += 1
         self._hardware_timer.stop()
@@ -1047,6 +1182,7 @@ class App(QMainWindow):
         workspace = self.cfg.workspace or default_workspace()
         robot = self._robot_path()
         name = Path(robot).name
+        self.scene3d.stop_weather_audio()
         self.scene3d.show_activity(f"正在激活结构：{name}" if robot else "当前未选择结构")
         hardware = bool(robot and self.hardware_toggle.isChecked())
         denied = hardware and not self._confirm_hardware()
@@ -1077,7 +1213,9 @@ class App(QMainWindow):
                 self.scene3d.show_activity(f"结构未激活：{_last_line(reason, 160)}")
                 self._log(f"[gui] 未激活：{reason}\n")
                 self.pending_task = ""
+                self._set_binding_instances()
                 return
+            self._set_binding_instances(value)
             items = value.get("hardware", [])
             for item in items:
                 QTreeWidgetItem(self.hardware_tree, [item["name"], item["type"], _brief(item["metadata"], 80)])
@@ -1387,6 +1525,7 @@ class App(QMainWindow):
         self.mcp_available = False
         self.generation += 1
         self._dismiss_approvals()
+        self.scene3d.stop_weather_audio()
         self.serve_state = "重新启动…"
         self.scene3d.show_activity("正在重新启动模拟器后端…")
         if self.busy:
@@ -1410,6 +1549,7 @@ class App(QMainWindow):
         self.agent_available = False
         self.mcp_available = False
         self._dismiss_approvals()
+        self.scene3d.stop_weather_audio()
         self.serve_state = f"已退出（{code}）"
         self.scene3d.show_activity(f"模拟器后端已退出（{code}）")
         if self.busy:
@@ -1427,6 +1567,7 @@ class App(QMainWindow):
         if method == "session":
             if self._gui_load and self._loading_robot is None and params.get("state") == "Inactive":
                 self._robot_active = False
+                self._set_binding_instances()
                 self.udp_preview.release_local_stream()
                 self.hardware_note.setText("未激活 · 按 F5 重新加载")
                 self.scene3d.show_activity("结构未激活 · 按 F5 重新加载")
@@ -1627,6 +1768,7 @@ class App(QMainWindow):
             "world": self._local_world(self._robot_path()),
             "source": self.cfg.source, "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
             "dnfsRobot": self.cfg.dnfs_robot, "enableDnfs": self.cfg.enable_dnfs,
+            "debugToolErrors": self.cfg.debug_tool_errors,
             "cameraSrcDir": _absolute(self.cfg.camera_src_dir, workspace),
             "skillsDir": "" if self.cfg.role else self._skills_root(),
             "mcpConfig": "" if self.cfg.role else self._mcp_root(),
@@ -2154,6 +2296,7 @@ class App(QMainWindow):
             if self._stopping:
                 return
             self._stopping = True
+            self.scene3d.stop_weather_audio()
             self.editor.stop()
             clients = [client for client, event in self._clients.items() if event is None]
             if self.serve is not None and self.serve not in self._clients:
@@ -2166,6 +2309,7 @@ class App(QMainWindow):
         self._start_timer.stop()
         self._notice_timer.stop()
         self._pump_timer.stop()
+        self.bindings.shutdown()
         self.udp_preview.shutdown()
         for dialog in tuple(self._dialogs):
             dialog.reject()
@@ -2378,6 +2522,9 @@ class SettingsDialog(QDialog):
                     browse_file=True, caption="选择操作者指导文件",
                     file_filter="Markdown/文本 (*.md *.txt);;所有文件 (*)")
         self._field(advanced_form, cfg, "search_endpoint", "SearXNG 搜索端点（留空仅抓取）")
+        self.debug_tool_errors = QCheckBox("工具错误回执附带驱动原因（可能暴露驱动文本）")
+        self.debug_tool_errors.setChecked(bool(cfg.debug_tool_errors))
+        advanced_form.addRow(self.debug_tool_errors)
         self._field(advanced_form, cfg, "vars", "变量覆盖（NAME=VALUE，每行一个，仅本次运行）", kind="lines")
         advanced_form.addRow(_label(f"配置文件：{config_path or '（默认位置）'}", secondary=True))
         add_page(advanced, "高级 / MCP")
@@ -2535,6 +2682,7 @@ class SettingsDialog(QDialog):
                       auto_stats=self.prompts.auto_stats.isChecked(),
                       enable_file_tools=self.file_tools.isChecked(),
                       enable_shell=self.shell_tools.isChecked(),
+                      debug_tool_errors=self.debug_tool_errors.isChecked(),
                       enable_web=self.web_tools.isChecked(),
                       allow_file_writes=self.file_writes.isChecked(),
                       allow_shell=self.shell_grant.isChecked(),

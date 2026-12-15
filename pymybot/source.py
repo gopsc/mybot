@@ -42,7 +42,7 @@ from .qsont_notes import (
     QsontNotesClient,
     QsontNotesError,
 )
-from .world_spec import WorldSpecError, load_world_spec, parse_world_spec
+from .world_spec import WorldSpecError, load_world_spec, parse_world_spec, validate_texture
 
 
 class SourceError(Exception):
@@ -151,6 +151,35 @@ def _require_to_title(target):
     return name.replace(".", "/") + ".lua"
 
 
+# Lua modules the runtime resolves itself. ``mpath`` is preloaded by the driver
+# bootstrap, and the rest ship with the host Lua build, so they are never files
+# in the modules group: a ``require`` for one of them is not a missing driver.
+_RUNTIME_LUA_MODULES = frozenset({
+    "mpath", "ffi", "bit", "bit32", "jit",
+    "string", "table", "math", "os", "io", "coroutine", "utf8", "package",
+    "debug", "python",
+})
+
+
+def _required_titles(text):
+    """Modules-group titles a Lua driver requires, minus runtime-provided ones.
+
+    This is a static scan. A ``require`` guarded by ``pcall`` in a form the
+    pattern recognises (for example ``pcall(function() return require("x") end)``)
+    is still treated as a hard dependency; ``pcall(require, "x")`` is not,
+    because the comma keeps the call out of the pattern.
+    """
+    titles = []
+    for target in _lua_requires(text):
+        name = (target or "").strip()
+        if not name or name in _RUNTIME_LUA_MODULES:
+            continue
+        title = _require_to_title(name)
+        if title:
+            titles.append(title)
+    return titles
+
+
 @dataclass(frozen=True)
 class Layout:
     """Resolved local paths the controller loads from."""
@@ -159,6 +188,9 @@ class Layout:
     module_paths: tuple[Path, ...]
     scripts_dir: Path
     world: Path | None = None
+    # Event bindings downloaded for the primary robot, already validated against
+    # ``scripts_dir`` by the loader. None means this robot has no bindings node.
+    bindings: Path | None = None
     # Where relative model paths in ``world`` resolve; the world file names its
     # entries relative to its own dnfs node, cached beside it.
     model_root: Path | None = None
@@ -207,6 +239,8 @@ class RobotSpec:
     # One dnfs node path, or several to compose in the order listed.
     prompts: str | tuple[str, ...] | None = None
     world: str | None = None
+    # One dnfs node path for event bindings (keyboard/camera → local .mt files).
+    bindings: str | None = None
 
 
 @dataclass(frozen=True)
@@ -302,19 +336,23 @@ def _parse_robot(name, entry) -> RobotSpec:
     world = entry.get("world")
     if world is not None and (not isinstance(world, str) or not world.strip()):
         raise SourceError(f"robot {name!r} 'world' must be a non-empty dnfs node path")
+    bindings = entry.get("bindings")
+    if bindings is not None and (not isinstance(bindings, str) or not bindings.strip()):
+        raise SourceError(f"robot {name!r} 'bindings' must be a non-empty dnfs node path")
     return RobotSpec(name=name, root=root, structure=structure,
                      modules=tuple(raw_modules), scripts=scripts, prompts=prompts,
-                     world=world)
+                     world=world, bindings=bindings)
 
 
 class FilesystemSource:
     """The historical behaviour: consume paths exactly as given (no download)."""
 
-    def __init__(self, structure, module_paths=None, scripts_dir=None, world=None):
+    def __init__(self, structure, module_paths=None, scripts_dir=None, world=None, bindings=None):
         self._structure = Path(structure)
         self._module_paths = tuple(Path(p) for p in (module_paths or []))
         self._scripts_dir = Path(scripts_dir) if scripts_dir else self._structure.parent
         self._world = Path(world) if world else None
+        self._bindings = Path(bindings) if bindings else None
 
     def prepare(self, robot: str | None = None) -> Layout:
         if not self._structure.is_file():
@@ -324,10 +362,15 @@ class FilesystemSource:
             if not self._world.is_file():
                 raise SourceError(f"world spec not found: {self._world}")
             world = self._world.resolve()
+        bindings = None
+        if self._bindings is not None:
+            if not self._bindings.is_file():
+                raise SourceError(f"bindings file not found: {self._bindings}")
+            bindings = self._bindings.resolve()
         return Layout(structure=self._structure.resolve(),
                       module_paths=tuple(p.resolve() for p in self._module_paths),
                       scripts_dir=self._scripts_dir.resolve(),
-                      world=world)
+                      world=world, bindings=bindings)
 
 
 class DnfsSource:
@@ -376,6 +419,8 @@ class DnfsSource:
             fingerprint = self._fingerprint(root_id)
             if spec.world:
                 fingerprint = hashlib.sha256(f"{fingerprint}\nworld:{spec.world}".encode()).hexdigest()
+            if spec.bindings:
+                fingerprint = hashlib.sha256(f"{fingerprint}\nbindings:{spec.bindings}".encode()).hexdigest()
             if (not self.refresh and marker.is_file()
                     and marker.read_text(encoding="utf-8") == fingerprint):
                 try:
@@ -503,7 +548,7 @@ class DnfsSource:
         if not world.is_file():
             raise SourceError(f"cached world spec missing: {world}")
         try:
-            return load_world_spec(world, model_root=cache)
+            return load_world_spec(world, model_root=cache, instance_structures=True)
         except (OSError, UnicodeDecodeError) as exc:
             raise SourceError(f"cached world spec for robot {spec.name!r} cannot be read: {exc}") from None
 
@@ -547,9 +592,19 @@ class DnfsSource:
                 for path in sorted(folder.rglob("*")):
                     if path.is_file() and not path.name.startswith("."):
                         files[path.relative_to(folder).as_posix()] = path
+        bindings = None
+        if spec.bindings:
+            from .bindings import BindingError, load_bindings
+            bindings = cache / "bindings.toml"
+            if not bindings.is_file():
+                raise SourceError(f"cached bindings missing: {bindings}")
+            try:
+                load_bindings(bindings, scripts_dir=cache / "scripts")
+            except BindingError as exc:
+                raise SourceError(f"cached bindings for robot {spec.name!r} are invalid: {exc}") from None
         return Layout(structure=structure,
                       module_paths=(modules,) if modules.is_dir() else (),
-                      scripts_dir=cache / "scripts", world=world,
+                      scripts_dir=cache / "scripts", world=world, bindings=bindings,
                       model_root=world.parent if world else None,
                       instance_modules=instance_modules)
 
@@ -584,14 +639,39 @@ class DnfsSource:
                 models[relative] = raw
                 return raw
 
+            textures = {}
+            total_texture_bytes = 0
+
+            def fetch_texture(relative):
+                nonlocal total_texture_bytes
+                if relative not in textures:
+                    if len(textures) >= 64:
+                        raise WorldSpecError("world references more than 64 textures")
+                    node = self._resolve_path(root_id, (parent / relative).as_posix())
+                    raw = QsontNotesClient._content_to_bytes(
+                        self.client.get_note_content(int(node["id"])), PurePosixPath(relative).name)
+                    validate_texture(raw, relative)
+                    total_texture_bytes += len(raw)
+                    if total_texture_bytes > 16 * 1024 * 1024:
+                        raise WorldSpecError("world textures exceed 16 MiB")
+                    textures[relative] = raw
+                return relative
+
             # Instance structures are resolved by their own dnfs node paths, so
             # this pass only tells us which instances exist before downloading.
             try:
                 loaded = parse_world_spec(world_data, model_resolver=fetch_model,
-                                          structure_resolver=Path)
+                                          structure_resolver=Path, texture_resolver=fetch_texture)
             except WorldSpecError as exc:
                 raise SourceError(f"world spec for robot {spec.name!r} is invalid: {exc}") from None
-            for relative, raw in models.items():
+            assets = models | textures
+            folded = {relative.lower() for relative in assets}
+            if len(folded) != len(assets) or any(
+                prefix in folded for relative in folded for prefix in
+                (parent.as_posix() for parent in PurePosixPath(relative).parents)
+            ):
+                raise WorldSpecError("world has conflicting model and texture paths")
+            for relative, raw in assets.items():
                 target = build / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(raw)
@@ -604,6 +684,18 @@ class DnfsSource:
             group_node = self._resolve_path(root_id, script.group)
             target = scripts_dir / script.subdir if script.subdir else scripts_dir
             self._write_group(group_node, target, relative=False)
+        # bindings: validated against the downloaded scripts before they can
+        # enter the cache, so a remote node cannot point at an arbitrary file.
+        if spec.bindings:
+            from .bindings import BindingError, parse_bindings
+            node = self._resolve_path(root_id, spec.bindings)
+            raw = QsontNotesClient._content_to_bytes(
+                self.client.get_note_content(int(node["id"])), "bindings.toml")
+            try:
+                parse_bindings(raw, scripts_dir=scripts_dir)
+            except BindingError as exc:
+                raise SourceError(f"bindings for robot {spec.name!r} are invalid: {exc}") from exc
+            (build / "bindings.toml").write_bytes(raw)
 
     def _download_instances(self, root_id: int, spec: RobotSpec, world, build: Path) -> None:
         """Fetch each scene instance's structure and every driver it instantiates.
@@ -674,8 +766,8 @@ class DnfsSource:
             target.write_bytes(QsontNotesClient._content_to_bytes(
                 self.client.get_note_content(int(node["id"])), name))
 
-    def _download_instance_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
-                                   structure_text: str, ident: str) -> None:
+    def _module_index(self, root_id: int, spec: RobotSpec) -> dict[str, dict]:
+        """Map every modules-group child title to its node, without fetching content."""
         index: dict[str, dict] = {}
         for group in spec.modules:
             group_node = self._resolve_path(root_id, group)
@@ -683,14 +775,16 @@ class DnfsSource:
                 title = child.get("title") or ""
                 if title:
                     index[title] = child
-        needed = self._needed_module_titles(index, structure_text)
-        if needed is None:
-            # A Daemon table or an unknown driver: the drivers are only known at
-            # run time, so the instance gets the same whole-group copy the main
-            # robot gets in that case.
-            for title, child in index.items():
-                self._write_indexed_module(modules_dir, title, child)
-            return
+        return index
+
+    def _fetch_closure(self, modules_dir: Path, index: dict[str, dict],
+                       needed: set[str]) -> None:
+        """Download ``needed`` plus its Lua ``require`` closure; a missing driver fails.
+
+        The main robot and every scene instance share this, so an incomplete
+        module set is reported here instead of surfacing later as an opaque Lua
+        ``require`` failure with no hint about which driver pulled it in.
+        """
         missing = sorted(title for title in needed if title not in index)
         if missing:
             raise SourceError(f"drivers not available in the configured modules: {', '.join(missing)}")
@@ -702,12 +796,25 @@ class DnfsSource:
             text = self._write_indexed_module(modules_dir, title, index[title])
             fetched.add(title)
             if title.endswith(".lua") and text is not None:
-                for target in _lua_requires(text):
-                    dep = _require_to_title(target)
-                    if dep and dep not in fetched and dep not in index:
+                for dep in _required_titles(text):
+                    if dep in fetched:
+                        continue
+                    if dep not in index:
                         raise SourceError(f"driver {dep!r} required by {title!r} is not available")
-                    if dep:
-                        queue.append(dep)
+                    queue.append(dep)
+
+    def _download_instance_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
+                                   structure_text: str, ident: str) -> None:
+        index = self._module_index(root_id, spec)
+        needed = self._needed_module_titles(index, structure_text)
+        if needed is None:
+            # A Daemon table or an unknown driver: the drivers are only known at
+            # run time, so the instance gets the same whole-group copy the main
+            # robot gets in that case.
+            for title, child in index.items():
+                self._write_indexed_module(modules_dir, title, child)
+            return
+        self._fetch_closure(modules_dir, index, needed)
 
     def _download_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
                           structure_text: str) -> None:
@@ -715,31 +822,13 @@ class DnfsSource:
         Lua ``require`` closure, instead of the whole modules group."""
         if not spec.modules:
             return
-        index: dict[str, dict] = {}
-        for group in spec.modules:
-            group_node = self._resolve_path(root_id, group)
-            for child in self.client.iter_children(int(group_node["id"])):
-                title = child.get("title") or ""
-                if title:
-                    index[title] = child  # metadata only (no content yet)
+        index = self._module_index(root_id, spec)
         needed = self._needed_module_titles(index, structure_text)
         if needed is None:  # static analysis unsure -> fetch everything (safe)
             for title, child in index.items():
                 self._write_indexed_module(modules_dir, title, child)
             return
-        fetched: set[str] = set()
-        queue = list(needed)
-        while queue:
-            title = queue.pop()
-            if title in fetched or title not in index:
-                continue
-            text = self._write_indexed_module(modules_dir, title, index[title])
-            fetched.add(title)
-            if title.endswith(".lua") and text is not None:
-                for target in _lua_requires(text):
-                    dep = _require_to_title(target)
-                    if dep and dep not in fetched and dep in index:
-                        queue.append(dep)
+        self._fetch_closure(modules_dir, index, needed)
 
     def _needed_module_titles(self, index: dict[str, dict], structure_text: str):
         """Set of module titles the structure needs, or None to fall back to all."""

@@ -6,21 +6,28 @@ declares the legs and the props, so these tests pin that both renderers follow
 the data and that the frame changes when the data does.
 """
 import hashlib
+from pathlib import Path
 
 import pytest
 
 from pymybot.gui.jointmap import scene_legs
-from pymybot.sim import PALETTE, build_rig, palette_rgb, render_camera
-from pymybot.world_spec import PropSpec
+from pymybot.sim import PALETTE, build_rig, build_rig_from_spec, palette_rgb, render_camera
+from pymybot.world_spec import PropSpec, load_world_spec
+
+
+CALIBRATION = Path(__file__).resolve().parents[1] / "demos" / "camera_calibration_world.toml"
 
 
 def _digest(world, **kwargs):
     return hashlib.sha256(render_camera(world, 200, 160, **kwargs)).hexdigest()
 
 
-def test_the_camera_draws_the_props_the_world_declares():
-    """Removing the props removes them from the frame."""
-    rig = build_rig("spider")
+def test_the_camera_draws_the_calibration_scene_props():
+    """The calibration targets reach both the scene snapshot and the camera."""
+    rig = build_rig_from_spec(load_world_spec(CALIBRATION))
+    props = rig.snapshot()["scene"]["props"]
+    assert len(props) == 4
+    assert all(prop["kind"] == "camera_pillar" and prop["position"][1] == 0 for prop in props)
     with_props = _digest(rig.world)
     rig.world.props = ()
     without_props = _digest(rig.world)

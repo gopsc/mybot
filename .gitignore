@@ -19,6 +19,18 @@ Thumbs.db
 /.tmp/
 /ppt_work/
 
+# Screenshots GUI and simulator runs drop in the repo root. Subdirectory images
+# (docs, demos) stay tracked.
+/*.png
+
+# Local tool and agent state, never part of the source tree.
+/.opencode/
+/.workbuddy/
+/.security/
+
+# Generated architecture review bundle.
+/docs/architecture-review/
+
 # In-place build of the optional runtime extension.
 /pymybot/_native_fastpaths*.so
 /pymybot/_native_fastpaths*.pyd

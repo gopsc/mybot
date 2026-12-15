@@ -40,6 +40,25 @@ DRIVER_PY = (
 I2C_LUA = "-- fake i2c hal\nfunction build(d) return {result='OK'} end\n"
 JUMP_MT = "@Action\nprobe.x;\n1;\n@\n"
 HEAD_MT = "@Action\nprobe.x;\n2;\n@\n"
+BINDINGS_TOML = (
+    'spec_version = 1\n'
+    '[[binding]]\n'
+    'event = "key"\n'
+    'key = "Ctrl+1"\n'
+    'script = "spider/jump.mt"\n'
+    '[[binding]]\n'
+    'event = "camera_orbit"\n'
+    'script = "spider/head-mv.mt"\n'
+    'yaw_var = "H"\n'
+    'pitch_var = "V"\n'
+)
+BINDINGS_BAD_TOML = (
+    'spec_version = 1\n'
+    '[[binding]]\n'
+    'event = "key"\n'
+    'key = "Ctrl+1"\n'
+    'script = "../evil.mt"\n'
+)
 WORLD_SPEC_TOML = (
     'spec_version = 1\n'
     'name = "unit"\n'
@@ -80,6 +99,8 @@ class FakeDnfs:
         self._add(spider, "jump.mt", JUMP_MT)
         ptu = self._add(mybot, "PTU_2", "# ptu scripts\n")
         self._add(ptu, "head-mv.mt", HEAD_MT)
+        self._add(mybot, "controls.toml", BINDINGS_TOML)
+        self._add(mybot, "bad-controls.toml", BINDINGS_BAD_TOML)
 
     def _children(self, pid):
         return sorted((n for n in self.nodes.values() if n["pid"] == pid), key=lambda n: n["id"])
@@ -155,8 +176,9 @@ def dnfs_server():
         thread.join(timeout=5)
 
 
-def write_config(path, base, cache_dir, *, world=None):
+def write_config(path, base, cache_dir, *, world=None, bindings=None):
     world_line = f'world = "{world}"\n' if world else ""
+    bindings_line = f'bindings = "{bindings}"\n' if bindings else ""
     path.write_text(
         f"""
 [server]
@@ -169,15 +191,15 @@ structure = "A2/spider1.sql"
 modules = ["basic"]
 scripts = ["spider", {{ group = "PTU_2", subdir = "spider" }}]
 prompts = "mybot/spider_prompts"
-{world_line}""",
+{world_line}{bindings_line}""",
         encoding="utf-8",
     )
 
 
-def make_source(dnfs_server, tmp_path, *, refresh=False, world=None):
+def make_source(dnfs_server, tmp_path, *, refresh=False, world=None, bindings=None):
     base, api = dnfs_server
     config_path = tmp_path / "dnfs.toml"
-    write_config(config_path, base, tmp_path / "cache", world=world)
+    write_config(config_path, base, tmp_path / "cache", world=world, bindings=bindings)
     config = load_dnfs_config(config_path)
     return DnfsSource(config, refresh=refresh), api
 
@@ -194,6 +216,34 @@ def test_prepare_materialises_layout(dnfs_server, tmp_path):
     assert (layout.scripts_dir / "spider" / "jump.mt").read_text(encoding="utf-8") == JUMP_MT
     assert (layout.scripts_dir / "spider" / "head-mv.mt").read_text(encoding="utf-8") == HEAD_MT
     assert layout.resolve_input("spider/jump.mt").is_file()
+
+
+def test_bindings_downloaded_and_validated(dnfs_server, tmp_path):
+    from pymybot.bindings import load_bindings
+    source, _ = make_source(dnfs_server, tmp_path, bindings="controls.toml")
+    layout = source.prepare("demo")
+    assert layout.bindings == layout.scripts_dir.parent / "bindings.toml"
+    rules = load_bindings(layout.bindings, scripts_dir=layout.scripts_dir)
+    assert [rule.event for rule in rules] == ["key", "camera_orbit"]
+    assert rules[1].yaw_var == "H" and rules[1].pitch_var == "V"
+
+
+def test_bad_bindings_reject_the_download(dnfs_server, tmp_path):
+    source, _ = make_source(dnfs_server, tmp_path, bindings="bad-controls.toml")
+    with pytest.raises(SourceError, match="bindings.*invalid"):
+        source.prepare("demo")
+
+
+def test_fingerprint_and_cached_only_include_bindings(dnfs_server, tmp_path):
+    source, api = make_source(dnfs_server, tmp_path, bindings="controls.toml")
+    source.prepare("demo")
+    config_path = tmp_path / "dnfs.toml"
+    write_config(config_path, dnfs_server[0], tmp_path / "cache", bindings="controls.toml")
+    cached = DnfsSource(load_dnfs_config(config_path), cached_only=True)
+    notes = api.notes_calls
+    layout = cached.prepare("demo")
+    assert layout.bindings.is_file()
+    assert api.notes_calls == notes
 
 
 def test_cache_hit_skips_redownload(dnfs_server, tmp_path):
@@ -333,6 +383,32 @@ def test_cli_apply_dnfs_source_rewrites_args(dnfs_server, tmp_path):
     assert args.dnfs_prompts == "mybot/spider_prompts"  # from dnfs.toml [robots.demo].prompts
 
 
+def test_cli_configured_dnfs_uses_group_script_from_cache(dnfs_server, tmp_path):
+    from pymybot.cli import execute, parse_args
+
+    source, api = make_source(dnfs_server, tmp_path)
+    layout = source.prepare("demo")
+    # A local file with the same preset-relative name must not shadow the cache.
+    local_script = tmp_path / "spider" / "jump.mt"
+    local_script.parent.mkdir()
+    local_script.write_text(HEAD_MT, encoding="utf-8")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[defaults]\nsource = "dnfs"\nrobot = "demo"\ndnfs_config = "dnfs.toml"\n'
+                           '[robots.demo]\ninput = "spider/jump.mt"\n', encoding="utf-8")
+    requests = (api.notes_calls, api.content_calls)
+    api.down = True
+    args = parse_args(["--config", str(config_path), "check", "--cached-only"])
+    result = execute(args, threading.Event())
+    assert result["valid"] is True and result["activated"] is False
+    assert Path(args.input) == layout.scripts_dir / "spider" / "jump.mt"
+
+    # An explicit absolute local script still works with a cached robot.
+    local = parse_args(["check", "--config", str(config_path), "--cached-only", "--input", str(local_script)])
+    assert execute(local, threading.Event())["valid"] is True
+    assert Path(local.input) == local_script
+    assert (api.notes_calls, api.content_calls) == requests
+
+
 def test_cli_apply_dnfs_prompts_explicit_wins(dnfs_server, tmp_path):
     from pymybot.cli import _apply_dnfs_source
     base, _ = dnfs_server
@@ -364,7 +440,7 @@ def test_serve_resolve_dnfs_helper(dnfs_server, tmp_path):
     config_path = tmp_path / "dnfs.toml"
     write_config(config_path, base, tmp_path / "cache")
     params = _FakeParams({"dnfsConfig": str(config_path), "dnfsRobot": "demo", "refresh": True})
-    structure, mods, scripts, prompts, world, root = _resolve_dnfs(params, "demo", None)
+    structure, mods, scripts, prompts, world, root, _bindings = _resolve_dnfs(params, "demo", None)
     assert structure.endswith("spider1.sql")
     assert Path(mods[0]).name == "modules"
     assert Path(scripts).name == "scripts"
@@ -396,7 +472,18 @@ def test_dnfs_downloads_relative_models_once_and_repairs_incomplete_cache(dnfs_s
     demos = Path(__file__).resolve().parents[1] / "demos"
     planter = demos / "sim_planter" / "planter.toml"
     spider = demos / "sim_spider" / "spider_world.toml"
-    api._add(models, "planter.toml", planter.read_text(encoding="utf-8"))
+    from base64 import b64encode
+    from io import BytesIO
+    import json
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (16, 16), "green").save(buffer, format="JPEG")
+    images = api._add(models, "textures", "")
+    api._add(images, "pot.jpg", json.dumps({"_sp": "file", "data": b64encode(buffer.getvalue()).decode()}))
+    api._add(models, "planter.toml", planter.read_text(encoding="utf-8").replace(
+        "[view.pot]", '[view.pot]\ntexture = "textures/pot.jpg"'))
     api._add(models, "spider.toml", spider.read_text(encoding="utf-8"))
     entry = ('spec_version = 1\nname = "test-scene"\nprimary = "spider"\n'
              '[[instances]]\nid = "spider"\nmodel = "models/spider.toml"\n'
@@ -404,7 +491,8 @@ def test_dnfs_downloads_relative_models_once_and_repairs_incomplete_cache(dnfs_s
         f'\n[[instances]]\nid = "plant-{x}"\nmodel = "models/planter.toml"\nposition = [{x}, 0, 0]\n'
         for x in (1, 2)
     )
-    api._add(parent, "multi.toml", entry)
+    api._add(parent, "ground.jpg", json.dumps({"_sp": "file", "data": b64encode(buffer.getvalue()).decode()}))
+    api._add(parent, "multi.toml", entry + '\n[view.floor]\ntexture = "ground.jpg"\n')
     fetched = []
     original = source.client.get_note_content
 
@@ -420,6 +508,12 @@ def test_dnfs_downloads_relative_models_once_and_repairs_incomplete_cache(dnfs_s
     assert fetched.count("spider.toml") == 1
     instances = spec.instances
     assert len(instances) == 2
+    image_path = layout.world.parent / "models" / "textures" / "pot.jpg"
+    assert image_path.read_bytes() == buffer.getvalue()
+    assert all(item.parts["pot"]["texture"] == str(image_path) for item in instances)
+    assert fetched.count("pot.jpg") == 1
+    assert fetched.count("ground.jpg") == 1
+    assert spec.view.parts["floor"]["texture"] == str(layout.world.parent / "ground.jpg")
     assert {device.type for device in instances[0].source_spec.devices} == {"bme280", "bh1750"}
     assert fetched.count("planter.toml") == 1
     source.prepare("demo")
@@ -510,6 +604,49 @@ def test_dnfs_instance_structure_drives_its_own_robot(dnfs_server, tmp_path):
     rig.world.instance_worlds["actor"].set_joint(0, 120)
     rig.world.step(0.5)
     assert rig.snapshot()["instance_joints"]["actor"][0] > 100
+
+
+def test_dnfs_gui_loads_model_events_for_two_copies_of_one_sql(dnfs_server, tmp_path):
+    import asyncio
+    import io
+
+    from pymybot import serve
+
+    _source, api = make_source(dnfs_server, tmp_path, world="A2/scene.toml")
+    add_actor_scene(api)
+    nodes = {row["title"]: row for row in api.nodes.values()}
+    nodes["scene.toml"]["content"] += ACTOR_INSTANCE.replace('id = "actor"', 'id = "actor2"')
+    nodes["scene.toml"]["content"] = nodes["scene.toml"]["content"].replace(
+        'model = "spider.world.toml"', 'model = "actor.toml"')
+    nodes["spider1.sql"]["content"] = INSTANCE_SQL
+    nodes["actor.toml"]["content"] += (
+        '\n[[events]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "spider/jump.mt"\n'
+        '[[events]]\nevent = "camera_orbit"\nscript = "missing.mt"\n')
+    for name in ("I2C.lua", "PCA9685.lua", "Servo.lua"):
+        nodes[name]["content"] += "function call(d) return {result='OK'} end\n"
+    nodes["jump.mt"]["content"] = "@Action\narm.angle;\n120;\n@\n"
+
+    async def scenario():
+        cancel = threading.Event()
+        server = serve.Server(io.StringIO(), cancel, enable_agent=False)
+        server.requests[1] = {"hooks": []}
+        try:
+            info = await server.m_gui_load(1, serve.Params({"generation": 1, "source": "dnfs",
+                "robot": "demo", "dnfsConfig": str(tmp_path / "dnfs.toml")}), cancel)
+            _, actor, actor2 = info["instances"]
+            assert [actor["id"], actor2["id"]] == ["actor", "actor2"]
+            assert actor["rules"] == actor2["rules"] and actor2["rules"][0]["script"] == "spider/jump.mt"
+            assert len(actor2["skipped"]) == 1 and "missing.mt" in actor2["skipped"][0]
+            assert server.active_rig.instances["actor"][0].parent.name == "actor"
+            assert server.active_rig.instances["actor2"][0].parent.name == "actor2"
+            result = await server.m_gui_run(2, serve.Params({"generation": 1, "instance": "actor2",
+                "input": "spider/jump.mt", "timeout": 5}), cancel)
+            assert result["outputs"] == [{"result": "OK"}]
+        finally:
+            server.requests.clear()
+            await server.shutdown()
+
+    asyncio.run(scenario())
 
 
 def test_dnfs_instance_includes_are_materialised_and_repaired(dnfs_server, tmp_path):
@@ -699,4 +836,79 @@ def test_default_config_path_stays_at_home_for_init(monkeypatch, tmp_path):
     monkeypatch.setattr("pymybot.paths.source_root", lambda: checkout)
 
     assert default_config_path() == home / "dnfs.toml"
+
+
+def _add_module(api, title, content):
+    """Add one node to the fake ``basic`` modules group."""
+    basic = next(node["id"] for node in api.nodes.values() if node["title"] == "basic")
+    return api._add(basic, title, content)
+
+
+def test_runtime_provided_lua_modules_are_not_missing_drivers(dnfs_server, tmp_path):
+    """``require("ffi")`` resolves in the host Lua build, not in the modules group.
+
+    The instance path used to treat it as a missing driver and refuse the
+    download outright; the main robot silently dropped it. Both now skip
+    runtime-provided modules and still follow real modules-group dependencies.
+    """
+    source, api = make_source(dnfs_server, tmp_path)
+    _add_module(api, "lib/HAL.lua",
+                'local ffi = require("ffi")\n'
+                'local bit = require("bit")\n'
+                'local mpath = require("mpath")\n'
+                'local bus = require("lib.bus_contract")\n')
+    _add_module(api, "lib/bus_contract.lua", "-- contract\n")
+
+    modules = source.prepare("demo").module_paths[0]
+    assert (modules / "lib" / "HAL.lua").is_file()
+    assert (modules / "lib" / "bus_contract.lua").is_file()
+
+
+def test_instance_download_skips_runtime_provided_lua_modules(dnfs_server, tmp_path):
+    """The instance path must not mistake ``require("ffi")`` for a missing driver.
+
+    It used to raise SourceError and refuse the whole download, which made any
+    instance whose modules group ships ``lib/HAL.lua`` unusable.
+    """
+    source, api = make_source(dnfs_server, tmp_path, refresh=True, world="A2/scene.toml")
+    add_actor_scene(api)
+    _add_module(api, "lib/HAL.lua",
+                'local ffi = require("ffi")\n'
+                'local bus = require("lib.bus_contract")\n')
+    _add_module(api, "lib/bus_contract.lua", "-- contract\n")
+
+    files = source.prepare("demo").instance_modules["actor"]
+    assert files["modules/lib/HAL.lua"].is_file()
+    assert files["modules/lib/bus_contract.lua"].is_file()
+
+
+def test_missing_lua_dependency_fails_the_download(dnfs_server, tmp_path):
+    """A ``require`` the modules group cannot satisfy is reported at download time.
+
+    The main robot used to skip it and fail later with an opaque Lua error; it
+    now fails here, naming the driver that pulled the dependency in.
+    """
+    source, api = make_source(dnfs_server, tmp_path)
+    _add_module(api, "lib/needs_missing.lua", 'local absent = require("lib.absent")\n')
+
+    with pytest.raises(SourceError) as excinfo:
+        source.prepare("demo")
+    message = str(excinfo.value)
+    assert "lib/absent.lua" in message
+    assert "lib/needs_missing.lua" in message
+
+
+def test_unknown_driver_falls_back_to_the_whole_group(dnfs_server, tmp_path):
+    """An unresolvable driver name keeps the safe whole-group fallback.
+
+    ``_needed_module_titles`` returns None when a table's driver is absent from
+    the index, so the download widens to the whole group instead of failing.
+    """
+    source, api = make_source(dnfs_server, tmp_path)
+    # Drop the only driver the structure declares, so its name resolves to nothing.
+    api.nodes = {nid: node for nid, node in api.nodes.items()
+                 if node["title"] != "LoopbackProbe.py"}
+
+    modules = source.prepare("demo").module_paths[0]
+    assert (modules / "lib" / "hal" / "i2c.lua").is_file()
 

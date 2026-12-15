@@ -8,8 +8,20 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `--cached-only` (CLI, GUI argv, MCP) reuses a complete dnfs cache without
-  contacting the server, and is mutually exclusive with `--refresh`.
+- `--cached-only` on dnfs-aware CLI commands (including `pymybot mcp`) reuses a
+  complete dnfs cache without contacting the server and is mutually exclusive
+  with `--refresh`. An incomplete cache still requires a download.
+- Event bindings delivered by dnfs per robot: keyboard shortcuts and a
+  throttled 3D camera-orbit trigger run local `.mt` scripts through `gui.run`,
+  with the live camera yaw/pitch injected as one-shot script variables.
+- The GUI lists a robot's event bindings in the settings column: trigger,
+  script, injected variables and the camera throttle/dead zone, plus every rule
+  dropped at load time with its reason. The rule list was previously invisible —
+  the log only counted how many had loaded.
+- `mode = "keep"` for key bindings: holding the key repeats the script, but
+  only after the previous run ended, so a slow action never queues runs. The
+  optional `final` script runs once when the key is released, after whatever
+  is in flight ends.
 
 ### Changed
 
@@ -17,6 +29,25 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   turns, the editor's 检查 and the command panel no longer walk the remote tree.
   A **同步 dnfs** menu in the hardware panel re-checks the fingerprint or forces
   a full re-download.
+
+### Fixed
+
+- Camera-orbit bindings inject the view angles in the orbit frame the 3D
+  gimbal already uses, so a head PTU turns the way the view turns; previously
+  only the yaw was mirrored and it came out reversed.
+- Holding a bound `press` key runs its script once: auto-repeat presses are
+  consumed instead of starting runs the busy gate would drop one by one.
+- Rules dropped at load time (invalid key, key owned by a menu action or a
+  widget shortcut, duplicate camera binding) are logged, and clearing a
+  robot's bindings releases the old rules instead of keeping them installed.
+- The source distribution includes the operator config, dnfs mapping and
+  simulation world templates linked from the documentation index.
+- `config.toml` keys that previously reached only one entry point now behave
+  the same everywhere: `agent.enable_file_tools`/`agent.enable_shell` turn
+  `paths.workspace` into the file-tools directory for the CLI (a config that
+  names no directory is a usage error instead of a silently ignored switch),
+  `agent.dnfs_prompts` seeds `--dnfs-prompts`, and `agent.debug_tool_errors`
+  is settable and persisted by the GUI.
 
 ## [0.11.2] – 2026-12-13
 

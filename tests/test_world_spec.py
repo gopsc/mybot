@@ -52,6 +52,21 @@ def _props(spec):
     return [(p.id, p.kind, p.position, p.height, p.color) for p in spec.props]
 
 
+@pytest.mark.parametrize("body", [
+    '[[events]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "../escape.mt"\n',
+    '[[events]]\nevent = "click"\nscript = "action.mt"\n',
+    '[[events]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "action.mt"\nexec = "no"\n',
+])
+def test_model_rejects_invalid_event_rules(body):
+    with pytest.raises(WorldSpecError, match=r"model\.events"):
+        parse_world_spec(_with(body))
+
+
+def test_scene_cannot_declare_model_events():
+    with pytest.raises(WorldSpecError, match=r"scene with primary.*events"):
+        parse_world_spec('spec_version = 1\nname = "scene"\nprimary = "a"\n[[events]]\nevent = "key"\n')
+
+
 def test_rig_uses_declared_state_physics_and_joint_indexes():
     spec = parse_world_spec('''
         spec_version = 1
@@ -181,6 +196,35 @@ def test_scene_primary_owns_joints_physics_and_spawn():
         parse_world_spec(scene, model_resolver=lambda _: MODEL)
 
 
+def test_scene_props_are_explicit_and_do_not_inherit_old_camera_targets():
+    scene = 'spec_version = 1\nname = "scene"\nprimary = "pot-a"\n'
+    old_target = ('\n[[props]]\nid = "old-pillar"\nkind = "camera_pillar"\n'
+                  'position = [0, 0, 2]\nheight = 1.4\n')
+    old_marker = ('\n[[props]]\nid = "marker"\nkind = "floor_marker"\n'
+                  'position = [0.6, 0.001, 0.6]\n')
+    source = MINIMAL + old_target + old_marker
+
+    def parse(props=""):
+        return parse_world_spec(scene + props + PLACEMENT, model_resolver=lambda _: source)
+
+    assert [prop.id for prop in parse_world_spec(source).props] == ["old-pillar", "marker"]
+    assert [prop.id for prop in parse().props] == ["marker"]
+    assert parse("props = []\n").props == ()
+    explicit = parse(old_target.replace("old-pillar", "scene-pillar"))
+    assert [(prop.id, prop.position) for prop in explicit.props] == [("scene-pillar", (0, 0, 2))]
+    with pytest.raises(WorldSpecError, match=r"scene\.props.*duplicates"):
+        parse(old_target * 2)
+
+
+@pytest.mark.parametrize("entry", ["multi_model_world.toml", "autonomous_fuxi_world.toml",
+                                  "claw_world.toml", "sim_spider/spider_world.toml"])
+def test_ordinary_spider_scenes_keep_floor_markers_but_no_camera_pillars(entry):
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    spec = load_world_spec(demo / entry)
+    assert [prop.kind for prop in spec.props] == ["floor_marker"] * 4
+    assert [prop.kind for prop in _spider_spec().props] == ["floor_marker"] * 4
+
+
 def test_instance_structures_require_explicit_local_resolution():
     demo = Path(__file__).resolve().parents[1] / "demos"
     entry = demo / "autonomous_fuxi_world.toml"
@@ -194,6 +238,28 @@ def test_instance_structures_require_explicit_local_resolution():
     world = load_world_spec(entry)
     assert world.instances[0].structure == world.instances[1].structure == demo / "sim_fuxi/autonomous.sql"
     assert world.instances[2].structure is None
+
+
+def test_collision_demo_has_an_instance_local_static_collider():
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    entry = demo / "mujoco_collision_world.toml"
+    text = entry.read_text(encoding="utf-8")
+    spec = load_world_spec(entry)
+    pot, fuxi = spec.instances
+    assert pot.rigid_body["motion"] == "dynamic"
+    assert fuxi.rigid_body["motion"] == "static"
+    assert fuxi.source_spec.shape.physics.rigid_body is None
+    assert load_world_spec(demo / "autonomous_fuxi_world.toml").instances[0].rigid_body is None
+
+    def parse(content):
+        return parse_world_spec(content, model_resolver=lambda name: (demo / name).read_bytes(),
+                                structure_resolver=lambda name: demo / name)
+
+    with pytest.raises(WorldSpecError, match="instance overrides must be static"):
+        parse(text.replace('motion = "static"', 'motion = "dynamic"\nmass = 1'))
+    primary_collider = ('[instances.rigid_body]\nshape = "box"\nsize = [1, 1, 1]\n\n')
+    with pytest.raises(WorldSpecError, match="declare the primary collider in its model"):
+        parse(text.replace('[[instances]]\nid = "push-pot"', primary_collider + '[[instances]]\nid = "push-pot"'))
 
 
 def test_world_can_use_different_model_files():

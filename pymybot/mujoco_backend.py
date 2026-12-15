@@ -22,9 +22,12 @@ def _collider(body, spec, *, scale=1.0):
     elif shape == "cylinder":
         size = [size[0], size[1] / 2]
         attrs["zaxis"] = "0 1 0"
+    rolling = spec.get("rolling_friction", 0) * scale
+    if rolling > 0:
+        attrs["condim"] = "6"  # activate rolling and torsional contact constraints
     ET.SubElement(body, "geom", type=shape, pos=_vec(*(v * scale for v in spec["center"])), size=_vec(*size),
                   mass=str(spec["mass"]), contype="4", conaffinity="7", group="3",
-                  friction=_vec(spec["friction"], 0.005, 0.0001), **attrs)
+                  friction=_vec(spec["friction"], 0.005, max(rolling, 0.0001)), **attrs)
 
 
 def _add_claw(thigh, number, tip, beta, joint, cfg, actuators, tendons, equality):
@@ -57,16 +60,66 @@ def _add_claw(thigh, number, tip, beta, joint, cfg, actuators, tendons, equality
                   forcerange=_vec(-cfg["max_torque"], cfg["max_torque"]))
 
 
+def texture_material(path):
+    from hashlib import sha256
+
+    return "part_" + sha256(path.encode()).hexdigest()
+
+
+def _texture_paths(world):
+    def paths(view):
+        if view is not None:
+            yield from view.textures.values()
+            for part in (*view.parts.values(), *view.articulated_parts.values()):
+                if part.get("texture"):
+                    yield part["texture"]
+
+    all_paths = set(paths(world.view))
+    for item in world.instances:
+        all_paths.update(paths(item.source_spec.view if item.source_spec else None))
+        all_paths.update(part["texture"] for part in item.parts.values() if part.get("texture"))
+    return sorted(all_paths)
+
+
 def _model(world):
     p = world.shape.physics
     root = ET.Element("mujoco")
     ET.SubElement(root, "compiler", angle="radian", eulerseq="ZXY")
     ET.SubElement(root, "option", gravity=_vec(0, -world.gravity, 0), integrator="implicitfast")
     assets = ET.SubElement(root, "asset")
+    sky = "0.93 0.94 0.95"
+    if world.view and world.view.background_color:
+        from .sim import palette_rgb
+        sky = _vec(*(c / 255 for c in palette_rgb(world.view.background_color)))
     ET.SubElement(assets, "texture", type="skybox", builtin="flat", width="64", height="64",
-                  rgb1="0.93 0.94 0.95", rgb2="0.93 0.94 0.95")
-    ET.SubElement(assets, "material", name="tile", rgba="1 1 1 1", emission="0.35", specular="0")
+                  rgb1=sky, rgb2=sky)
+    floor = world.view.parts.get("floor", {}) if world.view else {}
+    tile = ET.SubElement(assets, "material", name="tile", rgba="1 1 1 1", specular="0")
+    if floor.get("texture"):
+        repeat = 1 / floor.get("tile_size", 1.0)
+        tile.attrib.update(texture=texture_material(floor["texture"]), texuniform="true",
+                           texrepeat=_vec(repeat, repeat))
+    elif not world.weather.thunder_mean_s and (not world.view or world.view.light_intensity == 1):
+        tile.set("emission", "0.35")
+    files = {}
+    for path in _texture_paths(world):
+        name = texture_material(path)
+        # Normalise validated PNG/JPEG input to RGB PNG for MuJoCo.
+        from io import BytesIO
+        from PIL import Image
+
+        with Image.open(path, formats=["PNG", "JPEG"]) as image:
+            buffer = BytesIO()
+            image.convert("RGB").save(buffer, format="PNG")
+        filename = name + ".png"
+        files[filename] = buffer.getvalue()
+        ET.SubElement(assets, "texture", name=name, type="2d", file=filename)
+        ET.SubElement(assets, "material", name=name, texture=name, rgba="1 1 1 1")
     bodies = ET.SubElement(root, "worldbody")
+    if world.weather.thunder_mean_s:
+        ET.SubElement(bodies, "light", name="lightning", directional="true", pos="-3 9 4",
+                      dir="0.287 -0.866 -0.410", castshadow="false",
+                      diffuse="0 0 0", ambient="0 0 0", specular="0 0 0")
     # Collision bits: floor 1, articulated robot 2, passive rigid bodies 4.
     ET.SubElement(bodies, "geom", type="plane", material="tile", size="0 0 0.1", zaxis="0 1 0",
                   contype="1", conaffinity="0", solref="0.008 1",
@@ -135,8 +188,8 @@ def _model(world):
     # Append after the primary tree so its joint addresses remain unchanged.
     instances = {}
     for i, item in enumerate(world.instances):
-        spec = item.source_spec.shape.physics.rigid_body if item.source_spec else None
-        if not spec:
+        spec = item.rigid_body
+        if spec is None:
             continue  # visual-only models have no inferred collision geometry
         name = f"instance{i}"
         node = ET.SubElement(bodies, "body", name=name, pos=_vec(*item.position),
@@ -145,7 +198,7 @@ def _model(world):
             ET.SubElement(node, "freejoint")
         _collider(node, spec, scale=item.scale)
         instances[item.id] = name
-    return ET.tostring(root, encoding="unicode"), list(axes.values()), instances
+    return ET.tostring(root, encoding="unicode"), list(axes.values()), instances, files
 
 
 class MujocoBackend:
@@ -155,11 +208,11 @@ class MujocoBackend:
         except (ImportError, OSError) as exc:
             raise WorldSpecError("MuJoCo unavailable; install pymybot[mujoco]") from exc
         self.mj = mj
-        xml, self.axes, instances = _model(world)
         try:
-            self.model = mj.MjModel.from_xml_string(xml)
+            xml, self.axes, instances, files = _model(world)
+            self.model = mj.MjModel.from_xml_string(xml, files)
             self.data = mj.MjData(self.model)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             raise WorldSpecError(f"mujoco model: {exc}") from exc
         self.instances = {key: self.model.body(name).id for key, name in instances.items()}
         self.instance_names = {body: name for name, body in self.instances.items()}

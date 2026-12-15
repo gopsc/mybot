@@ -60,3 +60,23 @@ def test_compact_settings_scrolls_without_moving_footer(monkeypatch, tmp_path):
         assert loaded == [True]
     finally:
         dialog.close()
+
+
+def test_settings_dialog_keeps_the_tool_error_switch(monkeypatch, tmp_path):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PySide6.QtWidgets")
+    from pymybot.gui.app import SettingsDialog
+
+    widgets.QApplication.instance() or widgets.QApplication([])
+    dialog = SettingsDialog(None, GuiConfig(debug_tool_errors=True), str(tmp_path))
+    try:
+        dialog._save()
+        assert dialog.values["debug_tool_errors"] is True
+        empty = SettingsDialog(None, GuiConfig(), str(tmp_path))
+        try:
+            empty._save()
+            assert empty.values["debug_tool_errors"] is False
+        finally:
+            empty.close()
+    finally:
+        dialog.close()

@@ -503,24 +503,9 @@ flowchart LR
 
 ---
 
-## 14. 渲染文件
+## 14. 查看架构图
 
-本目录已生成可直接查看的架构图（PNG 位图 + SVG 矢量，均由 Mermaid 真实渲染校验通过）：
-
-| 图 | 视图 | PNG | SVG |
-| --- | --- | --- | --- |
-| 图 1 | 系统上下文（C4-L1） | [d01.png](diagrams/d01.png) | [d01.svg](diagrams/d01.svg) |
-| 图 2 | 容器/进程视图（C4-L2） | [d02.png](diagrams/d02.png) | [d02.svg](diagrams/d02.svg) |
-| 图 3 | 分层视图 | [d03.png](diagrams/d03.png) | [d03.svg](diagrams/d03.svg) |
-| 图 4 | 组件依赖（`pymybot/`） | [d04.png](diagrams/d04.png) | [d04.svg](diagrams/d04.svg) |
-| 图 5 | 运行时序（激活/执行/销毁） | [d05.png](diagrams/d05.png) | [d05.svg](diagrams/d05.svg) |
-| 图 6 | 运行时序（Agent 审批） | [d06.png](diagrams/d06.png) | [d06.svg](diagrams/d06.svg) |
-| 图 7 | 运行时序（GUI↔serve） | [d07.png](diagrams/d07.png) | [d07.svg](diagrams/d07.svg) |
-| 图 8 | Robot 状态机 | [d08.png](diagrams/d08.png) | [d08.svg](diagrams/d08.svg) |
-| 图 9 | 并发/线程模型 | [d09.png](diagrams/d09.png) | [d09.svg](diagrams/d09.svg) |
-| 图 10 | 安全信任边界 | [d10.png](diagrams/d10.png) | [d10.svg](diagrams/d10.svg) |
-
-> 交互查看页：`architecture.html`（在浏览器中打开即渲染全部图表，依赖同目录 `mermaid.min.js`，完全离线）。
+第 2–10 节内嵌了上述十张图的 Mermaid 源码，可用支持 Mermaid 的 Markdown 阅读器查看，或将对应代码块导出为图片。渲染后的 PNG、SVG 和 HTML 不随仓库分发。本文是历史快照；当前实现以[架构文档](../architecture.md)为准。
 
 ---
 

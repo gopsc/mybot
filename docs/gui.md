@@ -28,6 +28,9 @@ About dialog mark.
 
 ## What the window contains
 
+The left settings pane and right conversation pane start collapsed so the 3D
+scene has most of the window. Use **展开设置** or **展开对话** to open either pane.
+
 - **Menu bar** — 文件 (workspace, structure, refresh, settings, quit),
   工具 (MCP editor, sessions, diagnostics, resources, session folder, clear/copy
   chat) and 帮助 (docs, about). Most entries have a shortcut; MCP 配置, 会话管理,
@@ -57,9 +60,10 @@ About dialog mark.
   closes the previous robot first. Physical hardware still requires explicit approval.
   Discovery alone does not select a file. Only load trusted drivers: activation runs code.
   With the `dnfs` content source the window syncs the cache once at launch and then
-  reads it, so activation, chat turns, the editor's **检查** and the command panel cost
-  no remote walk; the **同步 dnfs** menu in this panel re-checks the fingerprint
-  (下载只在远端变化时发生) or forces a full re-download.
+  reuses a complete cache for activation, chat turns, the editor's **检查** and
+  the command panel. An incomplete cache can still trigger a download. The
+  **同步 dnfs** menu re-checks the fingerprint or forces a full re-download.
+  The GUI manages this internally; `pymybot gui` does not accept `--cached-only`.
 - **Permissions and budgets** — allow hardware, auto-approve actions, read
   variables, camera variables, timeout/model-request/tool-call/history budgets.
   设置 → 模型与预算 caps the model context window (64000 tokens by default)
@@ -106,8 +110,73 @@ releases the port. No CLI receiver or intermediate image file is needed.
 For a device on a trusted LAN, use **接收设置** while stopped: select the
 computer's local listening IP and port, enter the device's IP (and optionally
 its source port), and explicitly enable LAN reception. UDP video is not
-encrypted or authenticated. The listener never starts on its own, and these
+encrypted or authenticated. LAN reception must be started manually, and these
 settings apply only to the current app session.
+
+## Event bindings
+
+Add `[[events]]` to a complete simulation model TOML, not the scene that
+places it. **事件目标实例** above the 3D scene selects which instance receives
+keys and camera-orbit events. The primary starts selected. Other instances
+need a `structure` to run actions; passive models never fall back to the primary.
+
+```toml
+[[events]]
+event = "key"
+key = "Ctrl+1"
+script = "spider/std.mt"
+vars = { SPEED = "30" }
+
+[[events]]
+event = "key"
+key = "Ctrl+2"
+script = "spider/walk.mt"
+mode = "keep"
+final = "spider/stand.mt"
+vars = { SPEED = "30" }
+
+[[events]]
+event = "camera_orbit"
+script = "PTU_2/head-mv.mt"
+throttle_ms = 100
+deadzone_deg = 1.0
+yaw_var = "H"
+pitch_var = "V"
+```
+
+- `script` and `final` are relative to the local model directory, or to the
+  robot's downloaded `scripts` root for dnfs models. Absolute paths, `..`, URLs,
+  and executable fields are rejected. Missing scripts are shown as skipped.
+- At most one `camera_orbit` binding is allowed. It fires when the angle changes
+  by at least `deadzone_deg` from the initial angle or last dispatched angle,
+  no more often than `throttle_ms`. Throttled or busy polls do not queue runs;
+  the next dispatch uses only the current yaw/pitch. These one-shot variables
+  are in degrees, in the orbit frame the 3D view's gimbal uses.
+- A key press is ignored while an input/editor control has focus, and any key
+  already used by a menu action, a widget shortcut or the composer is skipped.
+- `mode = "press"` (the default) runs the script once per press: auto-repeat
+  presses are consumed without starting another run, and a press that arrives
+  while the script is still running is not queued.
+- `mode = "keep"` repeats the script for as long as the key is held, but the
+  next run only starts once the previous one finished, so a slow action never
+  accumulates a backlog. Releasing the key runs the optional `final` script
+  once whatever is in flight ends; if nothing is running, `final` runs
+  immediately. `final` requires `mode = "keep"`.
+- A hold that outlives the window's focus is dropped without running `final`:
+  Qt never delivers the release for a key held across an alt-tab, and starting
+  a motion script behind the operator's back is worse than stopping in place.
+- Triggers are skipped unless the simulator robot is active and hardware
+  access is off. They never run concurrently with an agent turn or an editor
+  script; a skipped camera event is not queued, and the first skipped run of a
+  script is reported in the log.
+- Switching targets drops held keys and pending final actions and resets the
+  orbit baseline. An already dispatched run stays on its original instance.
+- Open **工具 → 事件绑定…** to see the selected instance's rules and skipped
+  entries. **复制路径** copies the model/configuration path. Reload (F5) after
+  editing a local model; for dnfs, edit the source and use **同步 dnfs** first.
+- Legacy dnfs `bindings.toml` (`[[binding]]`) is a fallback only when the
+  primary model declares no rules and the primary is selected. To migrate,
+  copy each rule into the model as `[[events]]`, keeping its fields unchanged.
 
 ## Management console
 
@@ -116,7 +185,7 @@ The GUI exposes the backend surface described in [cli.md](cli.md) and
 
 | Entry | What it does |
 | --- | --- |
-| 设置 | Five tabs — 通用, 模型与预算, 权限, 高级 / MCP, 提示词 (the MCP file field lives in the 高级 / MCP tab): interpreter, structure paths, model endpoint/key variable, timeout, request/tool/history budgets, project-context budget, intent routing, Shell sandbox backend, transcript switch, tool permissions (files, Shell, web, MCP), MCP file, SearXNG endpoint and the operator prompt file. The 意图路由 dropdown mirrors `--intent`; the status bar shows the active intent and confidence after each turn. |
+| 设置 | Five tabs — 通用, 模型与预算, 权限, 高级 / MCP, 提示词 (the MCP file field lives in the 高级 / MCP tab): interpreter, structure paths, model endpoint/key variable, timeout, request/tool/history budgets, project-context budget, intent routing, Shell sandbox backend, transcript switch, tool permissions (files, Shell, web, MCP), MCP file, SearXNG endpoint, the driver-error receipt switch (`agent.debug_tool_errors`) and the operator prompt file. The 意图路由 dropdown mirrors `--intent`; the status bar shows the active intent and confidence after each turn. |
 | 工具 → 命令面板 | Exposes `check`, `hardware`, `scripts`, `query`, `run`, `sample`, `apply-sql`, `doctor` and `sessions` with dynamic fields, an argv preview, hardware confirmation and the JSON result. It builds argv with the same helper as the GUI's hardware call. |
 | 编辑器 tab | Opens and saves `.mt` actions and structure SQL (`*.sql`) files with line numbers, MT/SQL highlighting and unsaved-change tracking. **检查** runs a static CLI check without activation. **运行** sends the saved action to the active virtual robot in `serve` and switches the center pane to **3D 场景**. It needs no model and does not start a second robot. With a structure open, select an action script; the edited SQL must be the active structure, and any saved changes require F5 to reload it. Disable physical hardware before running. **停止** cancels the current script without rolling back completed actions or unloading the simulator. |
 | 工具 → MCP 配置 | JSON editor with syntax highlighting, the same `mcpServers` validator as the agent, a server table (environment values hidden), template insertion, formatting and atomic save. |
@@ -176,10 +245,12 @@ is not interrupted by new tokens.
 ## Agent roles
 
 The toolbar's **角色** selector chooses either the global default or a role from
-`~/.mybot/roles`. **新建** copies the bundled prompt baseline and imports the
-currently configured Skills/MCP when present. Role-owned paths replace the
-Skills/MCP context fields; the MCP editor and Prompt settings operate on the
-selected role. The role name is a saved preference, never a permission grant.
+`~/.mybot/roles`. **新建** copies a trusted local prompt baseline and imports the
+currently configured Skills/MCP when present. Standard installs do not include
+that bundle: set `PYMB_PROMPTS_BUNDLE` before launching the GUI (see
+[role setup](roles.md#directory-format)). Role-owned paths replace the Skills/MCP
+context fields; the MCP editor and Prompt settings operate on the selected role.
+The role name is a saved preference, never a permission grant.
 
 Each successful turn updates the role's resumable model history. Switching roles
 preserves both roles' histories. **新对话** clears the selected role's saved

@@ -62,6 +62,55 @@ def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
     root.deleteLater()
 
 
+def test_qml_parts_bind_distinct_textures(monkeypatch, tmp_path):
+    from PIL import Image
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from pymybot.gui.scene3d import _QML, _scene_parts
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    parts = {}
+    for name in ("pot", "soil"):
+        image = tmp_path / f"{name}.png"
+        Image.new("RGB", (16, 16)).save(image)
+        parts[name] = {"primitive": "cylinder", "texture": str(image)}
+    assert root.setProperty("sceneParts", _scene_parts(parts))
+    assert root.setProperty("lightIntensity", 0.25)
+    assert root.setProperty("floorTexture", QUrl.fromLocalFile(parts["pot"]["texture"]).toString())
+    assert root.setProperty("tileSize", 0.5)
+    assert root.setProperty("backgroundColor", "#5498af")
+    app.processEvents()
+    ground = root.findChild(QObject, "groundMap")
+    assert ground.property("scaleU") == pytest.approx(8)
+    assert ground.property("source").toLocalFile() == QUrl.fromLocalFile(parts["pot"]["texture"]).toLocalFile()
+    assert not root.findChild(QObject, "floorSeams").property("visible")
+    storm = root.findChild(QObject, "lightningLight")
+    assert storm.property("brightness") == 0
+    assert not storm.property("castsShadow")
+    assert root.findChild(QObject, "worldFloor").property("receivesShadows")
+    assert root.setProperty("lightning", 0.5)
+    assert storm.property("castsShadow")
+    assert storm.property("brightness") == pytest.approx(1.6)
+    assert root.property("backgroundColor").name() == "#5498af"
+    assert root.setProperty("lightning", 0.0)
+    assert not storm.property("castsShadow")
+    assert storm.property("brightness") == 0
+    assert root.setProperty("floorTexture", "")
+    assert root.findChild(QObject, "floorSeams").property("visible")
+    assert root.findChild(QObject, "worldKeyLight").property("brightness") == pytest.approx(0.35)
+    assert root.findChild(QObject, "worldFillLight").property("brightness") == pytest.approx(0.125)
+    for name in parts:
+        node = root.findChild(QObject, name)
+        image = node.findChild(QObject, "partTexture")
+        assert image.property("source").toLocalFile() == QUrl.fromLocalFile(parts[name]["texture"]).toLocalFile()
+    root.deleteLater()
+
+
 def test_fuxi_arm_pivots_follow_simulated_servos(monkeypatch):
     from pathlib import Path
 
@@ -196,6 +245,11 @@ def test_simulator_side_columns_collapse_independently(monkeypatch, tmp_path):
         splitter = app.center_tabs.parentWidget()
         settings = splitter.widget(0).findChild(QToolButton)
         dialogue = splitter.widget(2).findChild(QToolButton)
+        assert settings.text() == "展开设置" and dialogue.text() == "展开对话"
+        assert not app.hardware_tree.isVisible() and not app.task_box.isVisible()
+        settings.click()
+        dialogue.click()
+        qapp.processEvents()
         initial_width = app.scene3d.width()
         app.task_box.setPlainText("保留草稿")
         settings.click()
@@ -231,6 +285,31 @@ def test_scene3d_can_be_disabled_by_env(monkeypatch):
     monkeypatch.setenv("MYBOT_GUI_3D", "0")
     from pymybot.gui.scene3d import _use_3d
     assert _use_3d() is False
+
+
+def test_camera_direction_uses_the_gimbal_frame(monkeypatch):
+    from pymybot.gui.scene3d import RobotScene3D
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    _app()
+    widget = RobotScene3D()
+    values = {"cameraYawDeg": 35.0, "cameraPitchDeg": -24.0}
+
+    class Root:
+        def property(self, name):
+            return values[name]
+
+    class Canvas:
+        def rootObject(self):
+            return Root()
+
+    widget.canvas = Canvas()
+    # Orbit angles reach a head PTU unchanged: same frame as set_gimbal().
+    assert widget.camera_direction() == (35.0, -24.0)
+    values["cameraYawDeg"] = -90.0
+    assert widget.camera_direction() == (-90.0, -24.0)
+    widget.canvas = None
+    assert widget.camera_direction() is None
 
 
 class _Recorder:
@@ -387,5 +466,128 @@ def test_set_scene_keeps_defaults_without_view_parts(monkeypatch):
         assert "gimbalY" not in recorder.values
         assert "bodyPartY" not in recorder.values
         assert "podY" not in recorder.values
+    finally:
+        widget.close()
+
+
+def test_camera_pivot_snaps_on_first_pose(monkeypatch):
+    """The first sample anchors the camera; it must not ease from the origin."""
+    widget, recorder = _patched_scene(monkeypatch)
+    try:
+        widget.set_pose(x=1.5, z=-0.5)
+        assert recorder.values["cameraFollowX"] == pytest.approx(1500.0)
+        assert recorder.values["cameraFollowZ"] == pytest.approx(-500.0)
+    finally:
+        widget.close()
+
+
+def test_camera_pivot_eases_while_body_stays_exact(monkeypatch):
+    """The camera glides toward a moving body; the body never lags the pose."""
+    widget, recorder = _patched_scene(monkeypatch)
+    try:
+        widget.set_pose(x=0.0, z=0.0)  # anchor
+        widget.set_pose(x=0.0, z=0.0, yaw=0.3)
+        widget.set_pose(x=1.0, z=1.0)
+        # Body jumps straight to 1 m; camera closes a quarter of the 1000 mm gap.
+        assert recorder.values["bodyX"] == pytest.approx(1000.0)
+        assert recorder.values["bodyZ"] == pytest.approx(1000.0)
+        assert recorder.values["cameraFollowX"] == pytest.approx(250.0)
+        assert recorder.values["cameraFollowZ"] == pytest.approx(250.0)
+        widget.set_pose(x=1.0, z=1.0)
+        assert recorder.values["cameraFollowX"] == pytest.approx(437.5)
+        for _ in range(40):
+            widget.set_pose(x=1.0, z=1.0)
+        assert recorder.values["cameraFollowX"] == pytest.approx(1000.0)
+        assert recorder.values["cameraFollowZ"] == pytest.approx(1000.0)
+        assert widget._follow_x == pytest.approx(1000.0)
+    finally:
+        widget.close()
+
+
+def test_camera_pivot_snap_on_world_switch(monkeypatch):
+    """A new scene_revision re-anchors the pivot at once, even for a short move."""
+    widget, recorder = _patched_scene(monkeypatch)
+    try:
+        widget.set_pose(x=0.0, z=0.0)
+        widget.set_pose(x=0.4, z=0.0)  # eased to 100 mm, still short of target
+        assert recorder.values["cameraFollowX"] == pytest.approx(100.0)
+        frame = _scene_snapshot()
+        frame["pose"]["x"] = 0.6  # only 600 mm away: below the teleport threshold
+        frame["scene_revision"] = 2
+        assert widget.set_scene(frame) is True
+        assert recorder.values["cameraFollowX"] == pytest.approx(600.0)
+        assert widget._follow_x == pytest.approx(600.0)
+    finally:
+        widget.close()
+
+
+def test_rain_audio_density_and_energy():
+    import io
+    import wave
+    from array import array
+    from pymybot.gui.scene3d import _rain_wav
+
+    def stats(rate):
+        with wave.open(io.BytesIO(_rain_wav(rate)), "rb") as wav:
+            assert wav.getnframes() == 5 * wav.getframerate()
+            pcm = array("h", wav.readframes(wav.getnframes()))
+        return sum(abs(x) > 1500 for x in pcm), sum(x * x for x in pcm)
+
+    light, medium, heavy = map(stats, (1, 35, 250))
+    assert all(0 < a < b < c for a, b, c in zip(light, medium, heavy))
+
+
+def test_rain_changes_and_silence(monkeypatch):
+    from unittest.mock import Mock, call
+    widget, _ = _patched_scene(monkeypatch)
+    first, second = Mock(), Mock()
+    start = Mock(side_effect=[first, second, ImportError()])
+    monkeypatch.setattr(widget, "_start_rain", start)
+    try:
+        for rate in (0, 5, 5, 90, 0, 0, 10, 10):
+            widget._set_rain(rate)
+        assert start.call_args_list == [call(5), call(90), call(10)]
+        first.stop.assert_called_once()
+        second.stop.assert_called_once()
+        assert widget._rain_sound is None
+    finally:
+        widget.close()
+
+
+def test_weather_updates_without_scene_reset_and_thunder_once(monkeypatch):
+    from pymybot.gui.scene3d import _thunder_pcm
+    widget, recorder = _patched_scene(monkeypatch)
+    from unittest.mock import Mock
+    played = []
+    rain = Mock()
+    monkeypatch.setattr(widget, "_start_rain", rain)
+    monkeypatch.setattr(widget, "_play_thunder", lambda: played.append(True))
+    frame = _scene_snapshot()
+    frame.update(t=1, scene_revision=1, weather=dict(rain_mm_h=25, strike=0, flash=0))
+    try:
+        widget.set_scene(frame)
+        frame["weather"].update(strike=1, flash=0.8)
+        frame["t"] = 2
+        widget.set_scene(frame)
+        widget.set_scene(frame)
+        assert recorder.values["lightning"] == 0.8
+        assert recorder.values["rainRate"] == 25 and recorder.values["weatherTime"] == 2
+        widget.set_scene(dict(_scene_snapshot(), scene_revision=2))
+        assert recorder.values["lightning"] == recorder.values["rainRate"] == 0
+        assert played == [True]
+        rain.assert_called_once_with(25)
+        rain.return_value.stop.assert_called_once()
+        assert any(_thunder_pcm())
+    finally:
+        widget.close()
+
+
+def test_camera_pivot_teleport_aligns_at_once(monkeypatch):
+    """A jump beyond the threshold is a teleport, not a walk to animate."""
+    widget, recorder = _patched_scene(monkeypatch)
+    try:
+        widget.set_pose(x=0.0, z=0.0)
+        widget.set_pose(x=5.0, z=0.0)
+        assert recorder.values["cameraFollowX"] == pytest.approx(5000.0)
     finally:
         widget.close()

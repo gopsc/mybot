@@ -136,7 +136,7 @@ def test_main_window_plays_simulated_stream_recovers_and_releases(qt, monkeypatc
     preview.state_changed.connect(states.append)
     try:
         window.show()
-        assert window.center_tabs.currentWidget() is window.scene3d
+        assert window.center_tabs.currentWidget() is window.scene_tab
         window.center_tabs.setCurrentWidget(preview)
         assert preview.state == "idle" and preview._worker is None
         handle = hal.call("udp_open")
@@ -159,12 +159,12 @@ def test_main_window_plays_simulated_stream_recovers_and_releases(qt, monkeypatc
         assert preview._shown is first and "最后一帧" in preview.surface.accessibleDescription()
         assert "断流" in window.center_tabs.tabText(window.center_tabs.indexOf(preview))
 
-        window.center_tabs.setCurrentWidget(window.scene3d)
+        window.center_tabs.setCurrentWidget(window.scene_tab)
         assert not preview.isVisible()
         assert publisher.send(jpeg)
         _wait_for(lambda: preview.state == "live" and preview._shown is not first)
         assert not preview.surface.accessibleDescription()
-        assert window.center_tabs.currentWidget() is window.scene3d
+        assert window.center_tabs.currentWidget() is window.scene_tab
         assert states == ["starting", "waiting", "live", "stale", "live"]
 
         closed = window.close()

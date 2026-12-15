@@ -81,9 +81,18 @@ def pytest_collection_modifyitems(config, items):
                  if line.strip() and not line.startswith("#")}
     marker = pytest.mark.skip(reason="requires migrated top-level assets (modules/robots/scripts); "
                                      "see tests/known_missing_assets.txt")
+    # Self-contained GUI cases: they build a window with a stubbed ServeClient and
+    # never read the example robots/scripts, so a missing assets tree is irrelevant.
+    self_contained = {
+        "test_editor_run_targets_live_scene_and_stop_cancels_request",
+        "test_bindings_menu_tracks_configure",
+        "test_sidebars_start_collapsed_and_expand_independently",
+        "test_binding_selection_routes_only_current_instance",
+        "test_keep_binding_refires_only_after_its_run_completes",
+    }
     for item in items:
         if item.nodeid.startswith("tests/test_gui.py"):
-            if item.name != "test_editor_run_targets_live_scene_and_stop_cancels_request":
+            if item.name not in self_contained:
                 item.add_marker(gui_marker)
         elif item.nodeid.split("[", 1)[0] in known:
             item.add_marker(marker)

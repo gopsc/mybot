@@ -17,10 +17,17 @@ operator/session settings; a role never grants them.
 └── history.json       # complete PydanticAI messages, grouped by turn
 ```
 
-`pymybot roles create` copies the trusted bundled `prompts/` baseline, including
-its manifest and safety hashes. Editing a role does not change the global
-`~/.mybot/prompts` library or another role. Safety layers 0/100 remain immutable;
-SOUL/USER/STATS retain the existing ownership and approval rules.
+`pymybot roles create` and **新建** in the GUI copy a trusted local prompt
+baseline, including its manifest and safety hashes. Standard installs and the
+source checkout do not include this bundle. Set `PYMB_PROMPTS_BUNDLE` to a
+trusted local bundle directory before running the CLI or launching the GUI.
+A dnfs prompt mapping for the robot does not supply this role-creation baseline.
+Creation fails if the local bundle is missing or fails validation. See
+[Runtime prompts](cli.md#runtime-prompts) for bundle setup.
+
+Editing a role does not change the global `~/.mybot/prompts` library or another
+role. Safety layers 0/100 remain immutable; SOUL/USER/STATS retain the existing
+ownership and approval rules.
 
 Role names contain 1–64 letters, numbers (including Unicode letters), `_`, `-`
 or `.`, and cannot start with `.`. Role directories and their prompt, skill,
@@ -30,8 +37,8 @@ uses private directory/file permissions.
 ## CLI
 
 ```sh
-# Empty skills and no MCP, using the bundled prompt baseline
-pymybot roles create technician --description " cautious field technician"
+# Requires PYMB_PROMPTS_BUNDLE as described above; starts with no skills or MCP
+pymybot roles create technician --description "Cautious field technician"
 
 # Import existing skills and an mcpServers JSON at creation time
 pymybot roles create researcher \
@@ -40,7 +47,9 @@ pymybot roles create researcher \
 
 pymybot roles list
 pymybot roles show technician
-pymybot agent --role technician --robot robots/relay-test.sql --task "列出硬件"
+# Create the local robot used by this example (once)
+pymybot new mybot-arm
+pymybot agent --role technician --robot robots/mybot-arm.sql --task "列出硬件"
 pymybot gui --role technician
 
 # Explicitly erase only this role's resumable model history
@@ -55,9 +64,9 @@ time; keys are never copied into role metadata or command output.
 ## GUI
 
 The toolbar role selector lists the global default and every valid role.
-**新建** creates a role from the bundled prompt baseline and imports the
-currently selected Skills/MCP when present. The selected role is saved as a GUI
-preference, not as an approval grant.
+**新建** creates a role from the trusted local prompt baseline described above and
+imports the currently selected Skills/MCP when present. The selected role is
+saved as a GUI preference, not as an approval grant.
 
 While a role is selected:
 
@@ -65,8 +74,9 @@ While a role is selected:
 - **工具 → MCP 配置** edits the role's `mcp.json`;
 - **设置 → 提示词**, send-time safety validation and prompt-update diffs use the
   role's PromptLibrary;
-- **新对话** closes the Agent, releases hardware and clears that role's saved
-  model history;
+- **新对话** closes the Agent conversation and clears that role's saved model
+  history. The active GUI robot and its Daemons keep running; video is not
+  interrupted by a conversation reset;
 - **清空对话** only clears the visible window, as before.
 
 Switching roles does not erase either role's history. The next request opens

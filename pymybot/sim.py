@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import io
 import math
+import random
 import threading
 import time
 from dataclasses import dataclass, field, replace
 
 from .security import SecurityError, read_file
 from .world_spec import (BindingSpec, BodyShape, CameraSpec, DeviceSpec,
-                         JointSpec, LegSpec, PhysicsSpec, PropSpec, ViewSpec,
+                         JointSpec, LegSpec, PhysicsSpec, PropSpec, ViewSpec, WeatherSpec,
                          WorldSpec, WorldSpecError, apply_structure, validate_topology)
 
 MAX_JOINTS = 16
@@ -113,15 +114,7 @@ _LEG_ORDER = ("rb", "lb", "lf", "rf")
 _LEG_ROLES = ("hip", "thigh", "claw")
 _GIMBAL_JOINTS = (("gimbal.yaw", "gimbal_yaw"), ("gimbal.pitch", "gimbal_pitch"))
 
-# Scene props, in metres: the four pillars the camera draws and the four floor
-# markers the 3D scene draws. They were separate hard-coded lists; the camera
-# uses metres and the scene used millimetres, so both are metres here.
-_CAMERA_PILLARS = (
-    ("pillar_ne_near", (2.2, 0.0, 4.5), 1.4, "amber"),
-    ("pillar_nw_near", (-2.2, 0.0, 4.5), 1.4, "sky"),
-    ("pillar_ne_far", (2.2, 0.0, 8.0), 1.4, "green"),
-    ("pillar_nw_far", (-2.2, 0.0, 8.0), 1.4, "red"),
-)
+# Legacy demo floor markers, in metres. Camera targets belong to a calibration scene.
 _FLOOR_MARKERS = (
     ("marker_ne", (0.6, 0.001, 0.6), None, "amber"),
     ("marker_nw", (-0.6, 0.001, 0.6), None, "sky"),
@@ -185,12 +178,9 @@ def _spider_spec():
     )
     bindings = tuple(BindingSpec(device="pca9685-0", channel=channel, joint=servo)
                       for servo, channel in SPIDER_SERVO_CHANNELS)
-    props = tuple(PropSpec(id=name, kind="camera_pillar", position=position,
-                            height=height, color=color)
-                  for name, position, height, color in _CAMERA_PILLARS)
-    props += tuple(PropSpec(id=name, kind="floor_marker", position=position,
-                             height=height, color=color)
-                   for name, position, height, color in _FLOOR_MARKERS)
+    props = tuple(PropSpec(id=name, kind="floor_marker", position=position,
+                           height=height, color=color)
+                  for name, position, height, color in _FLOOR_MARKERS)
     index_to_servo = {joint.index: joint.id for joint in shape.joints}
     camera = CameraSpec(id="spider_cam", yaw_joint=index_to_servo[12],
                         pitch_joint=index_to_servo[13], width=640, height=480)
@@ -282,11 +272,13 @@ class SimWorld:
     t: float = 0.0
     max_rate: float = 180.0  # degrees per second
     instances: tuple = ()
+    weather: WeatherSpec = field(default_factory=WeatherSpec)
     instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     # Driver threads write targets while the scene clock steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def __post_init__(self):
+        self._init_weather()
         if self.shape is None:
             self.shape = SPIDER_SHAPE
         if self.joints is None:
@@ -297,11 +289,33 @@ class SimWorld:
         if self.targets is None:
             self.targets = list(self.joints)
         self._engine = None
+        self._floor_atlas = None
+        floor = self.view.parts.get("floor", {}) if self.view else {}
+        if floor.get("texture") and self.shape.physics.backend == "kinematic":
+            self._floor_atlas = _floor_atlas(floor["texture"])
         if self.shape.physics.backend == "mujoco":
             from .mujoco_backend import MujocoBackend
             self._engine = MujocoBackend(self)
         elif self.shape.physics.backend != "kinematic":
             raise WorldSpecError("unknown physics backend")
+
+    def _init_weather(self):
+        self._strikes = 0
+        self._last_strike = -math.inf
+        self._next_strike = math.inf
+        if self.weather.thunder_mean_s:
+            self._storm = random.Random(self.weather.seed)
+            self._next_strike = self.t + self._strike_interval()
+
+    def _strike_interval(self):
+        return self.weather.thunder_mean_s * self._storm.uniform(0.5, 1.5)
+
+    def _weather_locked(self):
+        if not (self.weather.rain_mm_h or self.weather.thunder_mean_s):
+            return None
+        age = self.t - self._last_strike
+        return {"rain_mm_h": self.weather.rain_mm_h, "strike": self._strikes,
+                "flash": round(max(0.0, 1.0 - age / 0.8), 4)}
 
     def _tilt(self):
         """Roll and pitch a body would take from its legs' support heights.
@@ -447,11 +461,16 @@ class SimWorld:
                     self._advance(span)
                     remaining -= span
             self.t += dt
+            while self.t >= self._next_strike:
+                self._strikes += 1
+                self._last_strike = self._next_strike
+                self._next_strike += self._strike_interval()
             for world in self.instance_worlds.values():
                 with world._lock:
                     # Fixed-base actors share the tick, not the contact solver.
                     world._advance_joints(dt)
                     world.t = self.t
+                    world._last_strike, world._strikes = self._last_strike, self._strikes
         return dt
 
     def _advance(self, span):
@@ -630,6 +649,9 @@ class SimWorld:
                 "thighMirror": bool(thigh.mirror),
                 "thighOffset": thigh.offset,
             })
+            # Preserve legacy snapshots for models with the default link radii.
+            if (physics.hip_radius, physics.thigh_radius) != (PhysicsSpec.hip_radius, PhysicsSpec.thigh_radius):
+                legs[-1].update(hipDiameter=physics.hip_radius * 2000, thighDiameter=physics.thigh_radius * 2000)
         props = [{"id": prop.id, "kind": prop.kind,
                   "position": [round(prop.position[0] * 1000.0, 1),
                                round(prop.position[1] * 1000.0, 1),
@@ -642,6 +664,12 @@ class SimWorld:
                  "cameraDistance": view.camera_distance,
                  "cameraHeight": view.camera_height,
                  "cameraPitch": view.camera_pitch}
+        if view.background_color:
+            scene["backgroundColor"] = "#%02x%02x%02x" % palette_rgb(view.background_color)
+        if view.light_intensity != 1.0:
+            scene["lightIntensity"] = view.light_intensity
+        if view.textures:
+            scene["textures"] = view.textures
         if view.articulated_parts:
             scene["articulatedParts"] = self.articulated_parts()
         if self.instances:
@@ -708,6 +736,7 @@ class SimWorld:
                 gimbal[joint.role] = self._joint_value(joint)
         return {
             "schema_version": 2,
+            **({"weather": weather} if (weather := self._weather_locked()) else {}),
             "t": round(self.t, 4),
             "pose": {"x": round(self.x, 4), "y": round(self.y, 4),
                      "z": round(self.z, 4), "yaw": round(self.yaw, 4),
@@ -753,6 +782,20 @@ class PoseSensor:
 
     def i2c_write(self, address, data):
         return True  # read-only sensor ignores writes
+
+
+class RainSensorSim:
+    """Read-only big-endian hundredths of a millimetre per hour."""
+
+    def __init__(self, world):
+        self.world = world
+
+    def i2c_read(self, address, count):
+        raw = round(self.world.weather.rain_mm_h * 100).to_bytes(2, "big")
+        return list(raw[:count].ljust(count, b"\0"))
+
+    def i2c_write(self, address, data):
+        return True
 
 
 class Bme280Sim:
@@ -918,6 +961,9 @@ class SimRig:
         self.camera = camera
         # Instance ID -> (structure path, SQL text, isolated device rig, module resolver).
         self.instances = {}
+        self.primary = None
+        self.event_model = None
+        self.event_rules = ()
         self.module_resolver = module_resolver
         self._devices = {}
         self._clock_lock = threading.Lock()
@@ -1012,6 +1058,7 @@ RIG_PROFILES = ("default", "spider")
 # registry is trusted code in the repository; a spec only picks a name and
 # fills in parameters, so a remote world cannot introduce new behaviour.
 COMPONENT_REGISTRY = {
+    "rain_sensor": lambda world, device, spec: RainSensorSim(world),
     "pose_sensor": lambda world, device, spec: PoseSensor(
         world, base=device.params.get("base", 0x40)),
     "servo_bank": lambda world, device, spec: ServoBank(world),
@@ -1054,7 +1101,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     if world is None:
         physics = spec.shape.physics
         world = SimWorld(dt=spec.dt, shape=spec.shape, props=spec.props, view=spec.view,
-                         instances=spec.instances,
+                         instances=spec.instances, weather=spec.weather,
                          max_objects=spec.limits.get("max_objects", 64),
                          max_rate=physics.max_rate, gravity=physics.gravity,
                          friction=physics.friction, **spec.state)
@@ -1069,6 +1116,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
             if not compatible:
                 raise WorldSpecError(f"injected world has incompatible joint {joint_id!r}")
     rig = SimRig(world, camera=spec.camera, module_resolver=module_resolver)
+    rig.primary, rig.event_model, rig.event_rules = spec.primary, spec.model_path, spec.events
     for device in spec.devices:
         factory = COMPONENT_REGISTRY.get(device.type)
         if factory is None:
@@ -1088,7 +1136,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
             if item.structure not in structures:
                 structures[item.structure] = read_file(item.structure, cap=64 * 1024)
             text = structures[item.structure]
-            local_spec = replace(item.source_spec, dt=world.dt, state={
+            local_spec = replace(item.source_spec, dt=world.dt, weather=world.weather, state={
                 **item.source_spec.state, **dict(zip("xyz", item.position)),
                 "yaw": -math.radians(item.yaw_deg),
             })
@@ -1226,6 +1274,71 @@ def palette_rgb(name, fallback=(148, 163, 184)):
     return PALETTE.get(name, fallback)
 
 
+def _floor_atlas(path):
+    """Bound the software camera texture footprint independently of world size."""
+    from PIL import Image
+    with Image.open(path, formats=["PNG", "JPEG"]) as source:
+        tile = source.convert("RGB").resize((128, 128), Image.Resampling.LANCZOS)
+    atlas = Image.new("RGB", (2048, 2048))
+    for z in range(0, atlas.height, tile.height):
+        for x in range(0, atlas.width, tile.width):
+            atlas.paste(tile, (x, z))
+    return atlas, tile.resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+
+
+def _project_floor(image, world, top, camera, focal, yaw, pitch, flash):
+    """Inverse-project rays onto Y=0; unresolved distant tiles use their mean colour."""
+    from PIL import Image
+    w, h = image.size
+    if top >= h:
+        return
+    atlas, mean = world._floor_atlas
+    size = world.view.parts["floor"].get("tile_size", 1.0)
+    x, y, z = camera
+    c, s = math.cos(yaw), math.sin(yaw)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    # Use a local origin just above the horizon, so the homography denominator
+    # can be normalised even for a level camera. Anchor the pattern in world space.
+    y0 = top - h / 2
+    d = y0 * cp - focal * sp
+    if abs(d) < 1e-8:
+        d = 1e-8
+    f = focal * cp + y0 * sp
+    k = 128 * y / size
+    u = atlas.width / 2 + 128 * ((x / size) % 1)
+    v = atlas.height / 2 + 128 * ((z / size) % 1)
+    coeff = (k * c / d, (u * cp + k * s * sp) / d, u + k * (s * f - c * w / 2) / d,
+             -k * s / d, (v * cp + k * c * sp) / d, v + k * (c * f + s * w / 2) / d,
+             0, cp / d)
+    patch = atlas.transform((w, h - top), Image.Transform.PERSPECTIVE, coeff,
+                            resample=Image.Resampling.BILINEAR, fillcolor=mean)
+    light = world.view.light_intensity
+    if light != 1 or flash:
+        patch = patch.point([min(255, round(value * (light + gain * flash)))
+                             for gain in (1.3, 1.5, 1.8) for value in range(256)])
+    image.paste(patch, (0, top))
+
+
+def _camera_weather(image, weather, t):
+    """Screen-space precipitation for either camera; no simulation side effects."""
+    if not weather:
+        return image
+    from PIL import ImageDraw
+    w, h = image.size
+    if weather["rain_mm_h"]:
+        draw = ImageDraw.Draw(image, "RGBA")
+        density = math.sqrt(weather["rain_mm_h"] / 50)
+        count = min(3500, max(1, round(240 * density * w * h / (640 * 480))))
+        for i in range(1, count + 1):
+            speed = 0.7 + (i * 0.754877666 % 1)
+            x = (i * 0.618033989 - t * speed * 0.09) % 1 * w
+            y = (i * 0.414213562 + t * speed) % 1 * h
+            length = max(2, h * speed * 0.025)
+            draw.line((x, y, x - length * 0.12, y + length), (61, 111, 156, 110),
+                      width=max(1, round(h / 720)))
+    return image
+
+
 def render_camera(world, width=640, height=480, *, device="sim://camera", camera=None):
     """Render one deterministic first-person PNG from the gimbal camera.
 
@@ -1253,6 +1366,7 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
     # time the simulation clock would have to wait for.
     with world._lock:
         state = world._calm_state_locked()
+        weather, t = world._weather_locked(), world.t
         engine = world._engine
         if engine is not None:
             from copy import copy
@@ -1274,11 +1388,13 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
         settings.pitch_limit,
         math.radians(gimbal_angle(settings.pitch_joint, "gimbal_pitch", settings.pitch_neutral)
                      - settings.pitch_neutral) * settings.pitch_scale + settings.pitch_offset))
+    flash = weather["flash"] if weather else 0.0
     if engine is not None:
         from .mujoco_camera import capture
-        image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb, instance_joints)
+        image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb,
+                        instance_joints, state["joints"], flash=flash)
         buffer = io.BytesIO()
-        Image.fromarray(image).save(buffer, format="PNG")
+        _camera_weather(Image.fromarray(image), weather, t).save(buffer, format="PNG")
         return buffer.getvalue()
     cam_x = float(pose.get("x", 0.0))
     cam_y = float(pose.get("y", 0.12)) + settings.eye_height
@@ -1317,24 +1433,33 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
             draw.line([a, b], fill=color, width=width)
 
     horizon = cy + focal * math.tan(pitch)
-    image = Image.new("RGB", (w, h), (237, 240, 243))
+    view = world.view or ViewSpec()
+    image = Image.new("RGB", (w, h), palette_rgb(view.background_color, (237, 240, 243)))
     draw = ImageDraw.Draw(image)
     top = max(0, min(h, int(horizon)))
-    draw.rectangle([0, top, w, h], fill=(255, 255, 255))
-
-    grid = (10, 10, 10)
-    extent = settings.grid_extent
-    for offset in range(-extent, extent + 1):
-        segment((offset, 0, -extent), (offset, 0, extent), grid, 1)
-        segment((-extent, 0, offset), (extent, 0, offset), grid, 1)
-    if 0 <= horizon <= h:
-        draw.line([(0, horizon), (w, horizon)], fill=(205, 210, 214), width=1)
+    if world._floor_atlas is not None:
+        _project_floor(image, world, max(0, math.ceil(horizon)), (cam_x, cam_y, cam_z), focal, yaw, pitch, flash)
+    else:
+        # Preserve headroom for the flash on otherwise pure white tiles.
+        white = (220 if world.weather.thunder_mean_s else 255) * view.light_intensity
+        surface = tuple(min(255, round(white + gain * flash)) for gain in (195, 220, 255))
+        draw.rectangle([0, top, w, h], fill=surface)
+        grid = (10, 10, 10)
+        extent = settings.grid_extent
+        for offset in range(-extent, extent + 1):
+            segment((offset, 0, -extent), (offset, 0, extent), grid, 1)
+            segment((-extent, 0, offset), (extent, 0, offset), grid, 1)
+        if 0 <= horizon <= h:
+            draw.line([(0, horizon), (w, horizon)], fill=(205, 210, 214), width=1)
 
     # Props come from the world, so the operator decides what the camera sees.
     for prop in world.props:
         if prop.height is None:
             continue
         color = palette_rgb(prop.color)
+        if flash:
+            color = tuple(min(255, round(v * (1 + gain * flash)))
+                          for v, gain in zip(color, (0.6, 0.75, 1)))
         prop_x, _, prop_z = prop.position
         base = project(to_camera(prop_x, 0.0, prop_z))
         tip = project(to_camera(prop_x, prop.height, prop_z))
@@ -1345,5 +1470,5 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
                          fill=color)
 
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
+    _camera_weather(image, weather, t).save(buffer, format="PNG")
     return buffer.getvalue()

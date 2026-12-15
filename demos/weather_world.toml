@@ -1,0 +1,17 @@
+# Adjustable rain and thunder. Start with sim_spider/spider_sim.sql.
+spec_version = 1
+name = "summer-storm"
+primary = "spider"
+
+[weather]
+rain_mm_h = 35.0
+thunder_mean_s = 8.0
+seed = 7
+
+[physics]
+backend = "kinematic"
+
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [0.0, 0.12, 0.0]

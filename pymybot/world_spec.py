@@ -20,16 +20,18 @@ import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from .bindings import BindingError, BindingRule, parse_binding_rules
+
 SPEC_VERSION = 1
 
 # Component types the simulator implements. The behaviour lives in
 # ``pymybot.sim``; this list is the vocabulary a spec may use.
-COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750")
+COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750", "rain_sensor")
 
 # Structure tables that name a sensor a world can simulate, and the component
 # each one maps to. Reading them is what keeps a simulation faithful to the
 # hardware: change a bus or an address in the structure and the world follows.
-_STRUCTURE_SENSORS = (("BME280", "bme280"), ("BH1750", "bh1750"))
+_STRUCTURE_SENSORS = (("BME280", "bme280"), ("BH1750", "bh1750"), ("RainSensor", "rain_sensor"))
 
 # Scene prop kinds a spec may declare.
 PROP_KINDS = ("camera_pillar", "floor_marker")
@@ -289,8 +291,11 @@ class ViewSpec:
     camera_distance: float = 1.1
     camera_height: float = 0.15
     camera_pitch: float = -24.0
+    light_intensity: float = 1.0
     parts: dict = field(default_factory=dict)
     articulated_parts: dict = field(default_factory=dict)
+    textures: dict = field(default_factory=dict)
+    background_color: str | None = None
 
 
 @dataclass(frozen=True)
@@ -302,6 +307,31 @@ class ModelInstance:
     source_spec: WorldSpec | None = None
     scale: float = 1.0
     structure: Path | None = None  # Explicit local opt-in to a separate Robot.
+    rigid_body_override: dict | None = None
+
+    @property
+    def rigid_body(self):
+        if self.rigid_body_override is not None:
+            return self.rigid_body_override
+        return self.source_spec.shape.physics.rigid_body if self.source_spec else None
+
+
+@dataclass(frozen=True)
+class WeatherSpec:
+    rain_mm_h: float = 0.0
+    thunder_mean_s: float = 0.0
+    seed: int = 0
+
+
+def _parse_weather(raw):
+    table = _require_table(raw, "world.weather")
+    _reject_unknown(table, ("rain_mm_h", "thunder_mean_s", "seed"), "world.weather")
+    rain = _number(table.get("rain_mm_h", 0), "weather.rain_mm_h", minimum=0, maximum=500)
+    mean = _number(table.get("thunder_mean_s", 0), "weather.thunder_mean_s", minimum=0, maximum=86400)
+    if 0 < mean < 2:
+        raise WorldSpecError("weather.thunder_mean_s must be zero or at least 2 seconds")
+    seed = _integer(table.get("seed", 0), "weather.seed", minimum=0, maximum=2**31 - 1)
+    return WeatherSpec(rain, mean, seed)
 
 
 @dataclass(frozen=True)
@@ -321,14 +351,19 @@ class WorldSpec:
     camera: CameraSpec | None = None
     view: ViewSpec = field(default_factory=ViewSpec)
     instances: tuple[ModelInstance, ...] = ()
+    primary: str | None = None
+    events: tuple[BindingRule, ...] = ()
+    model_path: str | None = None
+    weather: WeatherSpec = field(default_factory=WeatherSpec)
 
 
 # ---------------------------------------------------------------- parsing
 
 _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
                    "limits", "state", "physics", "joints", "legs", "devices",
-                   "bindings", "props", "camera", "view", "instances", "primary")
-_SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt", "physics", "view")
+                   "bindings", "props", "camera", "view", "instances", "primary", "events", "weather")
+_SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt",
+               "physics", "view", "props", "weather")
 _ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
 _BODY_SCALARS = ("chassis_mass", "hip_mass", "thigh_mass", "hip_radius", "thigh_radius",
                  "servo_kp", "servo_kv", "max_torque")
@@ -336,6 +371,13 @@ _MAX_INSTANCES = 32
 _MAX_MODEL_PARTS = 64
 _MODEL_PRIMITIVES = ("cube", "cylinder", "sphere")
 _MODEL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}")
+# A model reference may not point into the controller's own asset trees:
+# ``world.toml`` would make a world reference itself, and ``robots``,
+# ``modules`` and ``scripts`` hold structures, drivers and action scripts
+# rather than models. Scene models live beside the world or in a directory of
+# their own, so a reference into those trees is a mistake worth rejecting
+# before anything is read.
+_RESERVED_MODEL_HEADS = frozenset({"world.toml", "robots", "modules", "scripts"})
 _WINDOWS_DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)),
                          *(f"lpt{i}" for i in range(10))}
 _LIMIT_KEYS = ("max_objects", "max_joints", "max_props")
@@ -359,13 +401,14 @@ _CAMERA_KEYS = ("id", "yaw_joint", "pitch_joint", "width", "height",
 # name only orders them.
 # Names that describe the camera rather than a piece to draw.
 _VIEW_SCALARS = ("order", "clear_color", "camera_distance", "camera_height",
-                 "camera_pitch")
+                 "camera_pitch", "light_intensity")
 _VIEW_PART_NAMES = ("body", "sensor_pod", "gimbal", "floor", "pot", "pot_rim",
                     "soil", "leaf_a", "leaf_b", "leaf_c", "sensor_bme",
                     "sensor_bh1750")
-_VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES + ("articulated_parts",)
-_VIEW_PART_KEYS = ("primitive", "position", "scale", "color")
-_VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step")
+_VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES + ("articulated_parts", "textures", "background_color")
+_VIEW_PART_KEYS = ("primitive", "position", "scale", "color", "texture")
+_FLOOR_SURFACE = ("texture", "tile_size")
+_VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step") + _FLOOR_SURFACE
 
 
 def _dimensions(raw, where, length):
@@ -377,16 +420,20 @@ def _dimensions(raw, where, length):
 
 def _rigid_body(raw, where):
     table = _require_table(raw, where)
-    _reject_unknown(table, ("motion", "shape", "size", "center", "mass", "friction"), where)
+    _reject_unknown(table, ("motion", "shape", "size", "center", "mass", "friction", "rolling_friction"), where)
     lengths = {"box": 3, "cylinder": 2, "sphere": 1}
     shape = _enum(table.get("shape"), tuple(lengths), f"{where}.shape")
     motion = _enum(table.get("motion", "static"), ("static", "dynamic"), f"{where}.motion")
     mass = table.get("mass", 1 if motion == "static" else None)
-    return {"shape": shape, "motion": motion,
+    spec = {"shape": shape, "motion": motion,
             "size": _dimensions(table.get("size"), f"{where}.size", lengths[shape]),
             "center": _vector(table.get("center", [0, 0, 0]), f"{where}.center", length=3),
             "mass": _number(mass, f"{where}.mass", minimum=1e-6, maximum=10000),
             "friction": _number(table.get("friction", 1), f"{where}.friction", minimum=0, maximum=100)}
+    if "rolling_friction" in table:
+        spec["rolling_friction"] = _number(table["rolling_friction"], f"{where}.rolling_friction",
+                                          minimum=0, maximum=1)
+    return spec
 
 
 def _parse_physics(raw, where):
@@ -698,8 +745,8 @@ def _parse_articulated_parts(raw, joints, where):
         primitive = part.get("primitive")
         if primitive is not None:
             primitive = _enum(primitive, _MODEL_PRIMITIVES, f"{label}.primitive")
-        elif "scale" in part or "color" in part:
-            raise WorldSpecError(f"{label}.scale/color require a primitive")
+        elif "scale" in part or "color" in part or "texture" in part:
+            raise WorldSpecError(f"{label}.scale/color/texture require a primitive")
         color = part.get("color", "slate")
         if not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
             color = _enum(color, COLOR_NAMES, f"{label}.color")
@@ -710,6 +757,7 @@ def _parse_articulated_parts(raw, joints, where):
             "rotation": _vector(part.get("rotation", [0, 0, 0]), f"{label}.rotation", length=3),
             "scale": _dimensions(part.get("scale", [1, 1, 1]), f"{label}.scale", 3),
             "color": color,
+            **_texture(part, label),
         }
     return parts
 
@@ -727,6 +775,9 @@ def _parse_view(raw, legs, joints, where):
         if leg_id not in known:
             raise WorldSpecError(f"{where}.order[{position}] references unknown leg {leg_id!r}")
     clear_color = _enum(table.get("clear_color", "slate_950"), COLOR_NAMES, f"{where}.clear_color")
+    background = table.get("background_color")
+    if background is not None and not (isinstance(background, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", background)):
+        _enum(background, COLOR_NAMES, f"{where}.background_color")
     camera_distance = _number(table.get("camera_distance", 1.1),
                               f"{where}.camera_distance", minimum=0.05, maximum=100.0)
     camera_height = _number(table.get("camera_height", 0.15),
@@ -749,16 +800,27 @@ def _parse_view(raw, legs, joints, where):
             entry["scale"] = _vector(part["scale"], f"{where}.{key}.scale", length=3)
         if "color" in part:
             entry["color"] = _enum(part["color"], COLOR_NAMES, f"{where}.{key}.color")
+        if "tile_size" in part:
+            if "texture" not in part:
+                raise WorldSpecError(f"{where}.floor.tile_size requires texture")
+            entry["tile_size"] = _number(part["tile_size"], f"{where}.floor.tile_size", minimum=0.01, maximum=100)
         for numeric in ("extent", "grid_step"):
             if numeric in part:
                 entry[numeric] = _number(part[numeric], f"{where}.{key}.{numeric}")
         for integral in ("grid_lines",):
             if integral in part:
                 entry[integral] = _integer(part[integral], f"{where}.{key}.{integral}", minimum=0)
-        parts[key] = entry
-    return ViewSpec(order=tuple(items), clear_color=clear_color,
+        parts[key] = {**entry, **_texture(part, f"{where}.{key}")}
+    textures = _require_table(table.get("textures", {}), f"{where}.textures")
+    links = tuple(f"{leg.id}.{role}" for leg in legs for role in ("hip", "thigh", "palm", "left", "right"))
+    _reject_unknown(textures, (*links, "body", "sensor_pod", "gimbal") if legs else (), f"{where}.textures")
+    return ViewSpec(order=tuple(items), clear_color=clear_color, background_color=background,
+                    textures={name: _texture_path(path, f"{where}.textures.{name}")
+                              for name, path in textures.items()},
                     camera_distance=camera_distance, camera_height=camera_height,
                     camera_pitch=camera_pitch, parts=parts,
+                    light_intensity=_number(table.get("light_intensity", 1.0), f"{where}.light_intensity",
+                                            minimum=0, maximum=4),
                     articulated_parts=_parse_articulated_parts(
                         table.get("articulated_parts", {}), joints, f"{where}.articulated_parts"))
 
@@ -780,7 +842,7 @@ def _toml_document(text, where):
 def _model_path(value, where, suffix=".toml"):
     if isinstance(value, str) and len(value) <= 240 and value.endswith(suffix):
         segments = value.split("/")
-        if (segments[0].lower() not in {"world.toml", "robots", "modules", "scripts"} and
+        if (segments[0].lower() not in _RESERVED_MODEL_HEADS and
                 all(_MODEL_PATH_SEGMENT.fullmatch(part) and not part.endswith(".")
                     and part.split(".", 1)[0].lower() not in _WINDOWS_DEVICE_NAMES
                     for part in segments)):
@@ -788,14 +850,41 @@ def _model_path(value, where, suffix=".toml"):
     raise WorldSpecError(f"{where} must be a safe relative {suffix[1:].upper()} path")
 
 
+_TEXTURE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
+
+
+def _texture_path(path, where):
+    suffix = Path(path).suffix if isinstance(path, str) else ""
+    if suffix.lower() not in _TEXTURE_FORMATS:
+        raise WorldSpecError(f"{where} must be a safe relative PNG or JPEG path")
+    return _model_path(path, where, suffix)
+
+
+def _texture(part, where):
+    return ({"texture": _texture_path(part["texture"], f"{where}.texture")}
+            if "texture" in part else {})
+
+
+def _map_view_textures(view, resolve):
+    def parts(entries):
+        return {name: ({**part, "texture": resolve(part["texture"])}
+                       if "texture" in part else part) for name, part in entries.items()}
+    return replace(view, parts=parts(view.parts), articulated_parts=parts(view.articulated_parts),
+                   textures={name: resolve(path) for name, path in view.textures.items()})
+
+
 def _parse_model(text, where, *, active=False):
     document = _toml_document(text, where)
     source_spec = None
+    if "weather" in document:
+        raise WorldSpecError(f"{where}: weather belongs to the world, not an instance model")
     if "spec_version" in document:
         if document.get("instances") or "primary" in document:
             raise WorldSpecError(f"{where} cannot contain nested instances or a primary reference")
         try:
             source_spec = _build_spec(document, None)
+            if source_spec.view.background_color or "texture" in source_spec.view.parts.get("floor", {}):
+                raise WorldSpecError("floor texture and background_color belong to the world, not a model")
             validate_topology(source_spec)
         except WorldSpecError as exc:
             raise WorldSpecError(f"{where}: {exc}") from None
@@ -837,11 +926,12 @@ def _parse_model(text, where, *, active=False):
             "position": position,
             "scale": scale,
             "color": _enum(part.get("color", "slate"), COLOR_NAMES, f"{label}.color"),
+            **_texture(part, label),
         }
     return result, source_spec
 
 
-def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
+def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, texture_resolver=None):
     where = "world spec.instances"
     items = _require_list(raw, where)
     if len(items) > _MAX_INSTANCES:
@@ -851,7 +941,8 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
     for index, raw_instance in enumerate(items):
         label = f"{where}[{index}]"
         instance = _require_table(raw_instance, label)
-        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure"), label)
+        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure",
+                                   "rigid_body"), label)
         ident = _name(instance.get("id"), f"{label}.id")
         if ident in ids:
             raise WorldSpecError(f"{where} has duplicate id {ident!r}")
@@ -869,7 +960,14 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
             structure = _model_path(instance["structure"], f"{label}.structure", ".sql")
             if structure_resolver is None:
                 raise WorldSpecError(f"{label}.structure requires a local filesystem world")
-        placements.append((ident, model, position, yaw, scale, structure))
+        rigid_body = None
+        if "rigid_body" in instance:
+            if ident == primary:
+                raise WorldSpecError(f"{label}.rigid_body: declare the primary collider in its model")
+            rigid_body = _rigid_body(instance["rigid_body"], f"{label}.rigid_body")
+            if rigid_body["motion"] != "static":
+                raise WorldSpecError(f"{label}.rigid_body: instance overrides must be static")
+        placements.append((ident, model, position, yaw, scale, structure, rigid_body))
     if primary is not None and primary not in ids:
         raise WorldSpecError(f"world spec.primary references unknown instance {primary!r}")
     if placements and resolver is None:
@@ -885,31 +983,46 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None):
             raise WorldSpecError(f"{where} has conflicting model paths")
     result = []
     raw_models = {}
-    for ident, model, position, yaw, scale, structure in placements:
+    for ident, model, position, yaw, scale, structure, rigid_body in placements:
         active = ident == primary
         key = (model, active)
         if key not in models:
             if model not in raw_models:
                 raw_models[model] = resolver(model)
-            models[key] = _parse_model(raw_models[model], f"model {model!r}", active=active)
+            parts, source_spec = _parse_model(raw_models[model], f"model {model!r}", active=active)
+            if texture_resolver is not None:
+                def resolve_texture(path):
+                    return texture_resolver((Path(model).parent / path).as_posix())
+
+                parts = _map_view_textures(ViewSpec(parts=parts), resolve_texture).parts
+                if source_spec is not None:
+                    source_spec = replace(source_spec, view=_map_view_textures(source_spec.view, resolve_texture))
+            models[key] = (parts, replace(source_spec, model_path=model) if source_spec else None)
         parts, source_spec = models[key]
+        item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure,
+                             rigid_body_override=rigid_body)
         if structure is not None:
             if source_spec is None:
                 raise WorldSpecError(f"instance {ident!r}: structure requires a complete robot spec")
             physics = source_spec.shape.physics
-            if (physics.backend != "kinematic" or physics.model != "static_support"
-                    or physics.rigid_body or source_spec.shape.legs):
-                raise WorldSpecError(f"instance {ident!r}: structure requires a fixed-base kinematic model without colliders")
+            if (physics.backend != "kinematic" or physics.model != "static_support" or source_spec.shape.legs
+                    or (item.rigid_body is not None and item.rigid_body["motion"] != "static")):
+                raise WorldSpecError(f"instance {ident!r}: structure requires a fixed-base kinematic model "
+                                     "with at most a static collider")
             # A resolver may materialise the structure elsewhere: keep the path it
             # names, which is what _layout and the runtime then read.
-            structure = structure_resolver(structure)
-        result.append(ModelInstance(ident, position, yaw, parts, source_spec, scale, structure))
+            item = replace(item, structure=structure_resolver(structure))
+        result.append(item)
     return tuple(result)
 
 
-def parse_world_spec(text, *, model_resolver=None, structure_resolver=None):
-    """Parse a world; only a trusted local loader may resolve runtime structures."""
-    return _build_spec(_toml_document(text, "world spec"), model_resolver, structure_resolver)
+def parse_world_spec(text, *, model_resolver=None, structure_resolver=None, texture_resolver=None):
+    """Parse a world; only trusted loaders may resolve resource references."""
+    document = _toml_document(text, "world spec")
+    spec = _build_spec(document, model_resolver, structure_resolver, texture_resolver)
+    if texture_resolver is not None and "primary" not in document:
+        spec = replace(spec, view=_map_view_textures(spec.view, texture_resolver))
+    return spec
 
 
 def _read_spec_bytes(target, kind):
@@ -923,7 +1036,7 @@ def _read_spec_bytes(target, kind):
     return raw
 
 
-def load_world_spec(path, *, allow_structures=True, model_root=None):
+def load_world_spec(path, *, allow_structures=True, model_root=None, instance_structures=None):
     """Load a local world and confine all references to its directory.
 
     ``model_root`` is for a world that was materialised away from the tree its
@@ -944,23 +1057,74 @@ def load_world_spec(path, *, allow_structures=True, model_root=None):
     def read_model(relative):
         return _read_spec_bytes(resolve(relative, "model"), "model spec")
 
-    def resolve_structure(relative):
-        # An instance structure is cached under instances/<id>/, named after the
-        # remote path it came from, so its declared path does not exist locally.
-        if model_root is not None:
-            try:
-                found = sorted((Path(model_root) / "instances").glob(f"*/{Path(relative).name}"))
-            except (OSError, RuntimeError):
-                found = []
+    def resolve_local_structure(relative):
+        if instance_structures is None and model_root is not None:
+            found = sorted((Path(model_root) / "instances").glob(f"*/{Path(relative).name}"))
             if len(found) == 1:
                 return found[0]
         return resolve(relative, "structure")
 
-    return parse_world_spec(_read_spec_bytes(target, "world spec"), model_resolver=read_model,
-                            structure_resolver=resolve_structure if allow_structures else None)
+    resolver = Path if instance_structures else resolve_local_structure
+    textures = {}
+
+    def read_texture(relative):
+        if relative not in textures:
+            if len(textures) >= 64:
+                raise WorldSpecError("world references more than 64 textures")
+            image = resolve(relative, "texture")
+            try:
+                with image.open("rb") as stream:
+                    validate_texture(stream.read(MAX_TEXTURE_BYTES + 1), relative)
+            except OSError as exc:
+                raise WorldSpecError(f"cannot read texture {relative!r}: {exc}") from None
+            textures[relative] = str(image)
+        return textures[relative]
+
+    spec = parse_world_spec(_read_spec_bytes(target, "world spec"), model_resolver=read_model,
+                            structure_resolver=resolver if allow_structures else None,
+                            texture_resolver=read_texture)
+    if instance_structures:
+        # Cache each copy by its instance ID: two actors can share a SQL basename.
+        spec = replace(spec, instances=tuple(
+            replace(item, structure=resolve(f"instances/{item.id}/{item.structure.name}", "structure"))
+            if item.structure is not None else item for item in spec.instances))
+    root = Path(model_root or target.parent).resolve()
+    models = {}
+    instances = []
+    for item in spec.instances:
+        if item.source_spec is not None:
+            relative = item.source_spec.model_path
+            if relative not in models:
+                models[relative] = replace(item.source_spec, model_path=str(root / relative))
+            item = replace(item, source_spec=models[relative])
+        instances.append(item)
+    return replace(spec, model_path=str(root / spec.model_path if spec.model_path else target.resolve()),
+                   instances=tuple(instances))
 
 
-def _build_spec(document, model_resolver, structure_resolver=None):
+MAX_TEXTURE_BYTES = 2 * 1024 * 1024
+
+
+def validate_texture(raw, relative):
+    from io import BytesIO
+
+    from PIL import Image
+
+    if len(raw) > MAX_TEXTURE_BYTES:
+        raise WorldSpecError(f"texture {relative!r} exceeds 2 MiB")
+    try:
+        fmt = _TEXTURE_FORMATS.get(Path(relative).suffix.lower())
+        if fmt is None:
+            raise ValueError("unsupported file extension")
+        with Image.open(BytesIO(raw), formats=[fmt]) as image:
+            if max(image.size) > 1024:
+                raise ValueError("dimensions exceed 1024×1024")
+            image.load()
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise WorldSpecError(f"invalid texture {relative!r}: {exc}") from None
+
+
+def _build_spec(document, model_resolver, structure_resolver=None, texture_resolver=None):
     _reject_unknown(document, _TOP_LEVEL_KEYS, "world spec")
     if "spec_version" not in document:
         raise WorldSpecError("world spec requires 'spec_version'")
@@ -969,6 +1133,7 @@ def _build_spec(document, model_resolver, structure_resolver=None):
         raise WorldSpecError(f"world spec.spec_version {version} is not supported (expected {SPEC_VERSION})")
     if "name" not in document:
         raise WorldSpecError("world spec requires 'name'")
+    weather = _parse_weather(document.get("weather", {}))
     name = _name(document["name"], "world spec.name")
     seed = _integer(document.get("seed", 0), "world spec.seed", minimum=0, maximum=2**31 - 1)
     description = document.get("description", "")
@@ -978,7 +1143,7 @@ def _build_spec(document, model_resolver, structure_resolver=None):
         _reject_unknown(document, _SCENE_KEYS, "scene with primary")
         primary = _name(document["primary"], "world spec.primary")
         instances = _parse_instances(document.get("instances", []), model_resolver, primary=primary,
-                                     structure_resolver=structure_resolver)
+                                     structure_resolver=structure_resolver, texture_resolver=texture_resolver)
         active = next(instance for instance in instances if instance.id == primary)
         robot = active.source_spec
         x, y, z = active.position
@@ -994,12 +1159,25 @@ def _build_spec(document, model_resolver, structure_resolver=None):
             raise WorldSpecError("scene.physics: incompatible kinematic support settings")
         dt = _number(document.get("dt", robot.dt), "scene.dt", minimum=1e-6, maximum=0.1)
         view = _require_table(document.get("view", {}), "scene.view")
-        framing = ("camera_distance", "camera_height", "camera_pitch")
-        _reject_unknown(view, framing, "scene.view")
+        visual_overrides = ("camera_distance", "camera_height", "camera_pitch", "light_intensity", "background_color")
+        _reject_unknown(view, (*visual_overrides, "floor"), "scene.view")
+        floor = _require_table(view.get("floor", {}), "scene.view.floor")
+        _reject_unknown(floor, _FLOOR_SURFACE, "scene.view.floor")
         validated_view = _parse_view(view, (), (), "scene.view")
-        return replace(robot, name=name, description=description, state=state, dt=dt,
-                       view=replace(robot.view, **{key: getattr(validated_view, key) for key in view}),
+        # Resolve only the scene's own assets: robot parts are already model-relative.
+        parts = robot.view.parts
+        if floor:
+            if texture_resolver is not None:
+                validated_view = _map_view_textures(validated_view, texture_resolver)
+            parts = {**parts, "floor": {**parts.get("floor", {}), **validated_view.parts["floor"]}}
+        overrides = {key: getattr(validated_view, key) for key in visual_overrides if key in view}
+        # Keep legacy floor markers, but never inherit camera targets from a model.
+        props = (_parse_props(document["props"], robot.limits, "scene.props")
+                 if "props" in document else tuple(p for p in robot.props if p.kind != "camera_pillar"))
+        return replace(robot, name=name, description=description, state=state, dt=dt, props=props,
+                       view=replace(robot.view, parts=parts, **overrides),
                        shape=replace(robot.shape, physics=physics),
+                       primary=primary, weather=weather,
                        instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
 
@@ -1044,12 +1222,16 @@ def _build_spec(document, model_resolver, structure_resolver=None):
     camera = _parse_camera(document.get("camera"), joints, "world spec.camera")
     view = _parse_view(document.get("view"), legs, joints, "world spec.view")
     instances = _parse_instances(document.get("instances", []), model_resolver,
-                                 structure_resolver=structure_resolver)
+                                 structure_resolver=structure_resolver, texture_resolver=texture_resolver)
 
+    try:
+        events = parse_binding_rules(document["events"], label="model.events") if "events" in document else ()
+    except BindingError as exc:
+        raise WorldSpecError(str(exc)) from None
     shape = BodyShape(joints=joints, legs=legs, physics=physics)
     return WorldSpec(name=name, seed=seed, description=description, dt=dt, limits=limits,
                       state=state, shape=shape, devices=devices, bindings=bindings,
-                      props=props, camera=camera, view=view, instances=instances)
+                      props=props, camera=camera, view=view, instances=instances, events=events, weather=weather)
 
 
 # ------------------------------------------------------- structure topology

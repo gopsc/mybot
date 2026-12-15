@@ -1,0 +1,38 @@
+# 蜘蛛相机标定场景。柱子使用世界坐标（米），不属于蜘蛛模型。
+spec_version = 1
+name = "spider-camera-calibration"
+primary = "spider"
+
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [0.0, 0.12, 0.0]
+
+# 保留原标定目标的距离、高度和颜色；默认云台朝向可看到前方柱子。
+[[props]]
+id = "pillar_ne_near"
+kind = "camera_pillar"
+position = [2.2, 0.0, 4.5]
+height = 1.4
+color = "amber"
+
+[[props]]
+id = "pillar_nw_near"
+kind = "camera_pillar"
+position = [-2.2, 0.0, 4.5]
+height = 1.4
+color = "sky"
+
+[[props]]
+id = "pillar_ne_far"
+kind = "camera_pillar"
+position = [2.2, 0.0, 8.0]
+height = 1.4
+color = "green"
+
+[[props]]
+id = "pillar_nw_far"
+kind = "camera_pillar"
+position = [-2.2, 0.0, 8.0]
+height = 1.4
+color = "red"

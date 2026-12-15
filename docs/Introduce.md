@@ -224,6 +224,53 @@ GUI 是一个前端，不重复实现机器人逻辑：窗口只启动一个 `se
 - `允许硬件`、`自动批准动作`、文件写入、Shell 和 MCP 自动批准都在每次启动时重新确认，不落盘；文件/Shell 工具默认关闭。
 - 重启、取消和崩溃恢复都有测试覆盖。
 
+### 事件绑定（按键与相机）
+
+把 `[[events]]` 加到物品或机器人的完整模型 TOML（`spec_version = 1`）中，不要写在声明 `primary` 的场景入口。GUI「3D 场景」上方的「事件目标实例」决定按键和视角事件发给谁；同一模型放多份时也只执行选中的一份。非主实例必须在场景中挂载 `structure` 才能运行。下面是可加到模型中的规则片段（脚本路径仅作示例）：
+
+```toml
+[[events]]
+event = "key"
+key = "Ctrl+1"
+script = "spider/std.mt"
+vars = { SPEED = "30" }
+
+[[events]]
+event = "key"
+key = "Ctrl+2"
+script = "spider/walk.mt"
+mode = "keep"
+final = "spider/stand.mt"
+vars = { SPEED = "30" }
+
+[[events]]
+event = "camera_orbit"
+script = "PTU_2/head-mv.mt"
+throttle_ms = 100
+deadzone_deg = 1.0
+yaw_var = "H"
+pitch_var = "V"
+```
+
+- 配置是纯数据，每个模型最多 32 条。`script` 和 `final` 都是相对 `.mt` 路径：本地相对于模型文件目录，dnfs 相对于该机器人下载的 `scripts` 根目录。拒绝绝对路径、`..`、反斜杠、URL 和可执行字段。找不到脚本时跳过该规则并显示原因。
+- 按键写法是 `Ctrl+1`、`F6`、`Ctrl+Shift+S`，最多 5 段。焦点在输入框或编辑器里时按键不会被抢；已被菜单项、控件快捷键（例如编辑器的 `F6`）或对话框占用的组合会被跳过。
+- 相机绑定只允许一条：视角相对初始角度或上次成功派发的角度，变化达到 `deadzone_deg` 才触发，且不快于 `throttle_ms`（20–2000 毫秒）。节流或忙时不会排队；条件允许后只派发当前角度。注入的 yaw/pitch 与 3D 视图的云台同一坐标系（度，`.3f` 文本），可以直接喂给头部 PTU 脚本，不需要再取反。
+- 按住一个按键只触发一次：系统的自动重复按键会被吞掉，不会每次重复都起一次运行。这是默认的 `mode = "press"`。
+- 需要连续动作时写 `mode = "keep"`：按住不放会反复执行 `script`，但**只有上一次动作结束后**才会起下一次，慢动作不会堆积；松开时执行一次 `final`（等手头这次结束后再执行，若当时空闲则立即执行）。`final` 必须和 `mode = "keep"` 一起用。
+- 按住期间窗口失去焦点（例如 Alt+Tab 切走）会直接清除按住状态，不执行 `final`——Qt 不会补发跨焦点的松开事件，与其替你启动一个动作，不如就地停住。
+- 触发前提是模拟机器人已激活且未开启实体硬件；它不会与 Agent 回合或编辑器脚本并发。忙时不排队，按键触发直接丢弃，同一个脚本只记一行日志。
+- 切换实例会清除旧实例的长按状态和待执行的 `final`，已派发的动作仍在原实例完成；视角事件从切换时的角度重新计算。选中没有结构的物品不会回退到主实例。
+- 打开「工具 → 事件绑定…」可查看选中实例的规则和跳过原因，**复制路径**可定位配置。修改本地模型后按 F5 重载；dnfs 模型请修改源文件、同步后重载。模型规则格式错误时，模型加载会明确报错。
+- 旧 dnfs `bindings.toml`（`[[binding]]`）仍可用，但仅在主模型未声明规则且选中主实例时生效。已有规则迁移时可把 `[[binding]]` 改为 `[[events]]` 复制到模型，保留原有规则字段；不要再复制旧文件的 `name` 或 `spec_version`。
+
+一次触发走的是 `gui.run`：`vars` 以一次性覆盖层注入脚本变量（能解析成数字就是数字，否则按文本处理），脚本结束即回滚，不影响下一次运行。
+
+可以直接试[双伏羲演示](../demos/instance_events_world.toml)：在仓库根目录执行下面的命令，选择左或右实例，点击 3D 画面后按 `Ctrl+1` 抬手、`Ctrl+2` 复位。
+
+```sh
+python -m pymybot gui --source filesystem --robot demos/sim_fuxi/fuxi.sql --world demos/instance_events_world.toml --module-path tests/fixtures/basic
+```
+
 详见 [docs/gui.md](gui.md)，里面有设置、资源预览、MCP 编辑器、会话管理和诊断截图。
 
 ## 写一个驱动

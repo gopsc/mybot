@@ -34,6 +34,11 @@ max_tool_calls  = 40
 history_turns   = 6
 intent      = "auto"                 # auto | off | chat | inspect | control | author | diagnose
 sandbox     = "auto"                 # auto | off | bwrap
+# enable_file_tools = false          # file tools inside [paths].workspace (GUI toggle: 文件工具)
+# enable_shell      = false          # shell tool; needs the same workspace
+# workspace_dir     = ""             # explicit file-tools directory instead of [paths].workspace
+# dnfs_prompts      = ""             # prompt node for the CLI; the GUI follows dnfs.toml instead
+# debug_tool_errors = false          # bounded driver reason in tool receipts (may expose driver text)
 # web       = false                  # needs pymybot[web]
 # search_endpoint = "https://searx.example"   # requires web = true
 # session_log = true                 # transcripts under $MYBOT_HOME/sessions

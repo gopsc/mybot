@@ -20,7 +20,7 @@
 
 - 默认保留轻量运动学。另有可选 MuJoCo 腿式后端（见 4.2），不支持导入任意 MJCF 文件。
 - 不把 Python / Lua / QML 代码放进 dnfs。spec 里没有任何可执行内容。
-- 不做任意 mesh / 贴图加载。v1 只允许内置 primitive 与命名色。
+- 不加载任意 mesh。v1 使用内置 primitive、命名色与经校验的 PNG/JPEG 贴图；场景背景也可使用 `#RRGGBB`。
 - 不改 `sim://` 的授权语义：仍属非物理后端，不需要 `--allow-hardware`。
 - 不改 MT、结构 SQL、驱动契约。
 
@@ -52,7 +52,7 @@
 | 下载 | 复用 `DnfsSource._resolve_path()` 解析单节点，写入 `cache/world.toml`，纳入现有 `_fingerprint()`；离线回退沿用现逻辑 |
 | 读取 | `security.read_file(path, cap=64 * 1024)`；UTF-8，容忍 BOM，与 `load_dnfs_config` 一致 |
 | 校验 | 严格白名单：未知键、类型不符、越界、悬空引用、重复 id 一律 `SourceError`，不静默忽略（风格对齐 `_parse_robot`） |
-| 禁止 | 任意文件路径、URL、外部 mesh、颜色字面量、表达式、代码块。颜色只允许**命名色枚举**，由仓库映射到 RGB |
+| 禁止 | 任意文件路径、URL、外部 mesh、表达式、代码块。仅允许受校验的相对资源路径；颜色采用命名色，场景背景另支持 `#RRGGBB` |
 
 `Layout` 增加 `world: Path | None`（`pymybot/source.py:106`）；`RobotSpec` 增加同名字段（`source.py:145`）；`_parse_robot()` 增加 `world` 的严格解析（`source.py:194`）。
 
@@ -118,6 +118,36 @@
 
 用 `python -m pytest -q tests/test_sim_mujoco.py -k transports` 复现 `demos/claw_world.toml` 和 `demos/sim_spider/spider_sim.sql` 的抓取循环。6 g 物块初始在右后爪内；按 10 ms 步进，依次设定 s11 25°（0.3 s）、s11 0°（0.2 s）、s2 35°（0.8 s，含保持）、s1 75°（0.4 s）、s11 60°（0.6 s）。动作只写舵机目标，不绑定物体。保持与移位期间逐帧检查旋转后方块最低点、两指接触和无其他支撑，释放后检查仅地面接触。此例不包含自主寻物或对准；修改物块几何、质量或接触参数后须重新验证。
 
+#### 场景天气 `[weather]`（可选）
+
+在 World 入口添加下表；可用于带 `primary` 的场景或独立运行的单文件世界，不写入被引用的模型。旧场景默认晴天。示例见 [`weather_world.toml`](../demos/weather_world.toml)。
+
+```toml
+[weather]
+rain_mm_h = 35.0      # 0–500 毫米/小时，0 停雨
+thunder_mean_s = 8.0  # 平均雷电间隔（仿真秒），2–86400；0 关闭
+seed = 7              # 0–2147483647；默认 0，可复现雷电时序
+```
+
+两种事件互相独立，省略的字段均为 0。第一次和后续雷电均在平均间隔的 0.5–1.5 倍之间均匀随机取样，例中为 4–12 秒。只在世界步进时推进，暂停、截图或读取传感器不会触发新事件。天气启用时快照顶层 `weather` 给出 `rain_mm_h`、累计雷击序号 `strike` 和闪光强度 `flash`（约 0.8 秒衰减至 0）。
+
+雨丝使用屏幕空间绘制。闪电由 Qt 第三人称与 MuJoCo 第一人称的斜上方冷白定向光照亮地面和物体，迎光面更亮，物体按当前几何和姿态向地面及其他受光表面投影，闪光衰减结束后关闭阴影。Pillow 仅近似调整地面和可见道具的亮度，不计算三维投影。降雨不模拟遮雨、积水、摩擦或湿度变化。GUI 在降雨时循环播放合成雨声，`rain_mm_h` 越大，雨点越密、背景雨声越响；雷声独立叠加。停雨、切换场景或关闭模拟器时停止原雨声。无音频输出时仍显示天气，PNG 图传不带音轨。低帧率相机可能错过短暂闪光。
+
+从仓库根目录运行：
+
+```sh
+python -m pymybot gui --source filesystem --robot demos/sim_spider/spider_sim.sql --world demos/weather_world.toml --module-path demos/sim_spider/modules --module-path tests/fixtures/basic
+```
+
+仅看天气不用修改结构。需要脚本读雨强时，在仿真结构 SQL 的 `i2c-sim` 总线定义后加入以下两句，驱动目录包含 [`RainSensor.py`](../demos/sim_spider/modules/RainSensor.py)。选择总线未占用的地址。
+
+```sql
+CREATE TABLE RainSensor (name String, I2C String, address String);
+INSERT INTO RainSensor (name, I2C, address) VALUES ('rain', '$i2c-sim', '0x31');
+```
+
+读取 `rain` 返回 `rain_mm_h`（毫米/小时），晴天为 0。模拟器件 `rain_sensor` 纯读 2 字节，大端无符号数除以 100，分辨率 0.01 mm/h。挂载结构的附属实例读取同一个场景雨强。
+
 ### 4.3 `[[joints]]`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -165,9 +195,33 @@ v1 注册表：
 
 `[view]`：只描述**部件类型 + 位姿 + 尺寸 + 命名色**，QML delegate 仍内置。v1 不做逐颗螺丝建模——gimbal 的层次结构由内置 delegate 固定，参数来自 spec。`view.order` 显式列出腿的渲染顺序，**取代 `spider_joint_args()` 的隐式重排**。
 
-> **现状事实核查**：`render_camera` 的四根柱子在**米**制坐标 `(±2.2, 4.5/8.0)`；`robot_scene.qml:378-407` 的地面标记在**毫米**制坐标 `(±600, ±600)`（即 ±0.6 m），色值也不同。二者是**两组独立物品**，不能假设等价。v1 如实保留两组 `props`，P3 再决定是否统一。
+指定 `primary` 的场景可在入口显式声明 `[[props]]`；坐标是世界坐标，列表替换主模型的道具（`props = []` 可明确清空）。省略时保留主模型原有的地面标记，但不继承 `camera_pillar`。相机标定请使用 [`camera_calibration_world.toml`](../demos/camera_calibration_world.toml)，该入口独立声明四根柱子。单文件世界仍可声明自己的道具。
 
 ---
+
+`[view].light_intensity` 是 `0.0`–`4.0` 的光照倍率，默认 `1.0`；World 可覆盖主模型的值。该设置同时作用于 Qt 第三人称的场景灯和 MuJoCo 图传的相机补光，不改变光照传感器读数，也不改变背景和不受灯光影响的材质。两种渲染器的曝光、光源和饱和上限不同，不保证同值时像素亮度一致。
+
+可视部件可选 `texture = "textures/example.png"`：完整模型用 `[view.<部件名>]` 或 `[view.articulated_parts.<部件名>]`；轻量模型用 `[parts.<部件名>]`。相对路径从该模型 TOML 所在目录解析，不从场景入口解析。默认使用原来的纯色；不改变碰撞、驱动、质量或关节。支持 PNG 和 JPEG（`.jpg`、`.jpeg`），扩展名须与实际格式一致。在 DNFS 中将图片作为文件节点和模型一起存放，同步时自动下载，离线使用缓存。每张最多 2 MiB、1024×1024 像素，每场景最多 64 张，DNFS 同步总大小最多 16 MiB；缺失或无效的引用会报错。
+
+主蜘蛛的程序化表面使用 `[view.textures]`，例如 `body = "textures/shell.png"`、`"lf.hip" = "textures/leg.png"`。腿 ID 来自 `[[legs]]`，角色为 `hip`、`thigh`、`palm`、`left`、`right`；MuJoCo 相机只会在实际存在的几何上显示，物理爪未启用时没有对应的爪碰撞几何。Qt 和 MuJoCo 共用图片，但原生图元的 UV、光照不保证逐像素一致。轻量运动学的 Pillow 相机不绘制 3D 贴图。
+
+#### World 地面与背景
+
+在场景入口或单独运行的世界中设置，不写进 `[[instances]]` 引用的模型。已有 `[view]` 时合并字段，不要重复声明同名表。
+
+```toml
+[view]
+background_color = "#BFD8ED"  # 也可用 sky、slate_700 等命名色
+light_intensity = 0.85
+
+[view.floor]
+texture = "textures/stone.jpg"
+tile_size = 0.5                # 一张图平铺的边长，单位米
+```
+
+- `texture` 相对 **World 入口目录**，不是主模型目录。需提供实际图片，校验、数量、大小限制和 DNFS 缓存规则同部件贴图。`tile_size` 默认 1 米，范围 0.01–100 米，必须搭配贴图；非正方形图片会映射到正方形。贴图替换白砖及黑缝，不覆盖场景标记，也不改变碰撞或摩擦。未设置贴图时保留默认砖面。
+- Qt 第三人称和 MuJoCo 第一人称的贴图地面参与场景光照。轻量相机对地面单独做透视投影和亮度缩放，远处用平均色简化，不模拟阴影。不同渲染器不保证纹理方向、曝光和像素完全相同。
+- `background_color` 可独立配置，影响空白区域，不受 `light_intensity` 控制。省略时沿用原浅灰背景；历史模型中的 `clear_color` 不会覆盖场景背景。闪电不会改变背景色，也不叠加全屏白色遮罩。
 
 ### 4.7 `[[instances]]`：可复用的模型与碰撞体
 
@@ -190,7 +244,8 @@ yaw_deg = 90
 - `model` 相对入口世界所在目录，路径须与实际节点大小写一致（同一入口不能引用仅大小写不同的两个文件）；不允许 URL、绝对路径、`..` 或引用目录外的文件。DNFS 在入口节点所在目录下解析并下载依赖，保留相对路径；配置仍只需映射入口 world。
 - 可以直接引用完整的 `spec_version = 1` world：读取并校验整份配置，实例化 `[view]` 中除 `floor` 外的几何以及可选的 `[physics.rigid_body]`。不允许嵌套实例。未挂载 `structure` 时只使用模型数据，不注册其设备。
 - 纯几何文件仍支持 `model_version = 1` 和 `[parts.<id>]`，最多 64 个零件。`primitive` 支持 `cube`、`cylinder` 和 `sphere`；`position` 是模型局部坐标（米）；`scale` 以 0.1 米基本几何体为基准；`color` 沿用命名色板。
-- `structure` 是相对的 `.sql` 路径：本地场景从场景目录解析，DNFS 场景按机器人 `root` 下的 dnfs 节点路径解析（下载后落在 `instances/<id>/`）。两种来源都不允许跳出各自根目录；`INCLUDE` 相对 SQL 所在目录。首版支持固定底座的 `kinematic` / `static_support` 模型，不允许腿式结构或刚体碰撞描述；主实例仍由入口提供结构 SQL。
+- `structure` 是相对的 `.sql` 路径：本地场景从场景目录解析，DNFS 场景按机器人 `root` 下的 dnfs 节点路径解析（下载后落在 `instances/<id>/`）。两种来源都不允许跳出各自根目录；`INCLUDE` 相对 SQL 所在目录。支持无腿的固定底座 `kinematic` / `static_support` 模型；在 MuJoCo 场景中可有静态碰撞外壳，外壳不跟随挥手等关节动作。主实例仍由入口提供结构 SQL。
+- 非主实例可用 `[instances.rigid_body]` 为当前摆放声明静态碰撞体，字段与 `[physics.rigid_body]` 相同，只支持 `motion = "static"`。它替换该实例的模型碰撞体，不修改模型本身，也不改变视觉几何；尺寸和中心同样随实例缩放。主实例仍在模型中声明碰撞体。
 - 挂载结构的实例用入口配置的驱动目录，但各有独立的变量、设备、Reflex 和 Daemon。设备全部构建后才开始执行 Daemon；预览和静态检查不启动。实例 HAL 不允许真机、宿主网络或命令执行；只使用可信驱动，Python 驱动不因此变成沙箱。
 - DNFS 下实例结构可自行解析：按 `root` 解析节点路径并下载到该机器人自己的缓存，驱动仍只能取自 `dnfs.toml` 里该机器人的 `modules` 组；结构需要的驱动在组内找不到时 `prepare` 直接失败，不会启动半套实例。结构里的 `INCLUDE` 从该结构的 dnfs 同名目录下载到 `instances/<id>/` 下，保持相对路径；若缓存缺少这些脚本，`prepare` 会重新下载。CLI 的 `--world` 也以世界文件所在目录为根解析缓存实例，避免 `check` 与服务端加载路径不一致。
 - 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角。Qt 更新位姿但不重建场景。MuJoCo 的 `instance_poses` 仍只给出求解器里的刚体位姿；相机可绘制自主实例的实时关节，但这些关节不进入碰撞求解。轻量后端的第一人称抓图仍不渲染附属实例。
@@ -203,6 +258,16 @@ yaw_deg = 90
   `gui --world` 仅覆盖此次启动时选中的本地机器人，不写入配置；切到其他机器人按其各自的世界加载。
 
 **纯场景入口**：在顶层设置 `primary = "spider"`，指向一个 `[[instances]].id`。除 `spec_version`、`name`、`description`、`primary` 和 `instances` 外，还支持顶层 `dt` 与场景 `[physics]`（仅 `backend`、`gravity`、`friction`、`substep_hz`）。显式字段覆盖主模型同名值，未指定字段兼容旧入口继承规则，不允许在场景重定义物体质量、关节或布线。主实例必须引用完整机器人 spec：该 spec 供应关节、腿、设备、物理、道具和视图配置；实例的位置与朝向覆盖其初始位置和朝向（主实例的位置是机身初始位置）。结构 SQL 仍负责接线和校准。主实例走原有机器人渲染路径，不再重复画成静态模型。旧入口不写 `primary`，仍按原规则加载。
+
+**实例事件**：完整模型 TOML 可声明 `[[events]]`，支持按键 `key` 和视角转动 `camera_orbit`，不改变设备到关节的 `[[bindings]]`。纯场景入口不声明规则。加载场景时默认选主实例；在 GUI「事件目标实例」切换后，只装载该实例模型的规则，仍在已有的实例 Robot 上运行。静态实例没有 Robot，不回退到主实例。见[事件绑定用法](Introduce.md#事件绑定按键与相机)。
+
+独立碰撞演示：安装 `pymybot[mujoco]` 后，在仓库根目录启动：
+
+```sh
+python -m pymybot gui --source filesystem --robot demos/sim_spider/spider_sim.sql --world demos/mujoco_collision_world.toml --module-path demos/sim_spider/modules --module-path tests/fixtures/basic
+```
+
+伏羲会自动挥手。用动作编辑器打开并运行 [`collision_push.mt`](../demos/collision_push.mt)，蜘蛛右前腿会推开花盆。伏羲的盘身使用固定碰撞外壳，手臂只驱动外观。普通场景不受影响。
 
 可运行示例：[`multi_model_world.toml`](../demos/multi_model_world.toml) 直接引用 [`sim_spider/spider_world.toml`](../demos/sim_spider/spider_world.toml) 与 [`sim_planter/planter.toml`](../demos/sim_planter/planter.toml)。DNFS 联调时，把入口放在两份现存 spec 的共同上级目录（也可以同目录），并按实际目录调整 `model`；无需重新上传现存模型。
 
@@ -239,12 +304,13 @@ yaw_deg = 90
 
 ## 6. 完整示例
 
-[`sim-world-spec.example.toml`](sim-world-spec.example.toml) 把当前 `default_spider_rig()` 的世界**逐字段等价表达**为 v1 spec：14 joints、4 legs、14 bindings、2 组 props、相机与呈现参数。该文件可被 `tomllib.load()` 直接解析，未来可直接作为 P1 的 fixture。
+[`sim-world-spec.example.toml`](sim-world-spec.example.toml) 是内置蜘蛛世界的 v1 TOML 示例：14 个关节、4 条腿、14 条绑定及相机和呈现参数。道具只有四个地面标记；标定柱只在独立的 [`camera_calibration_world.toml`](../demos/camera_calibration_world.toml) 场景中声明。
 
-校验命令（草案阶段可手工验证）：
+回归测试用正式的 spec 加载器解析示例，并与内置蜘蛛世界比对：
 
 ```sh
-python -c "import tomllib; d=tomllib.load(open('docs/sim-world-spec.example.toml','rb')); print(d['name'], len(d['joints']), len(d['bindings']))"
+python -m pytest tests/test_world_spec.py -q -k shipped_example
+python -m pytest tests/test_world_spec.py::test_the_example_matches_the_built_in_spider_world -q
 ```
 
 ---

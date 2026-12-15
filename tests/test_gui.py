@@ -1670,7 +1670,7 @@ def test_editor_run_targets_live_scene_and_stop_cancels_request(app_factory, qap
     app.center_tabs.setCurrentWidget(app.udp_preview)
     app.editor.parallel.depth.setChecked(True)
     app.editor.run()
-    assert app.center_tabs.currentWidget() is app.scene3d
+    assert app.center_tabs.currentWidget() is app.scene_tab
     assert app.scene3d.activity.text() == "正在加载并运行脚本：turn.mt"
     assert client.requests == [("gui.run", {"input": str(script), "generation": 7,
                                 "timeout": app.editor.timeout.value(), "parallelDepth": "path",
@@ -1875,3 +1875,156 @@ def test_splash_can_be_disabled(monkeypatch):
     assert gui_app._splash_enabled(SimpleNamespace(no_splash=True)) is False
     monkeypatch.setenv("MYBOT_GUI_SPLASH", "0")
     assert gui_app._splash_enabled(SimpleNamespace()) is False
+
+
+def test_sidebars_start_collapsed_and_expand_independently(ui, qapp):
+    from PySide6.QtWidgets import QToolButton
+
+    _gui, app = ui
+    splitter = app.center_tabs.parentWidget()
+    left, right = splitter.widget(0), splitter.widget(2)
+    settings, chat = (column.findChild(QToolButton) for column in (left, right))
+    assert (settings.text(), chat.text()) == ("展开设置", "展开对话")
+    assert settings.isChecked() and chat.isChecked()
+    assert not app.hardware_tree.isVisible() and not app.task_box.isVisible()
+    initial = splitter.sizes()
+    assert initial[1] > sum(initial[::2])
+
+    for index, toggle, content, other in ((0, settings, app.hardware_tree, app.task_box),
+                                         (2, chat, app.task_box, app.hardware_tree)):
+        toggle.click()
+        qapp.processEvents()
+        assert content.isVisible() and not other.isVisible()
+        assert splitter.sizes()[index] > initial[index]
+        assert splitter.sizes()[1] < initial[1]
+        toggle.click()
+        qapp.processEvents()
+        assert not content.isVisible()
+        assert splitter.sizes() == initial
+
+    app.show_editor()
+    assert app.editor.isVisible() and not app.hardware_tree.isVisible()
+
+
+def test_bindings_menu_tracks_configure(ui, tmp_path, interact):
+    """The Tools action opens a live report of the current robot's bindings."""
+    _gui, app = ui
+    (tmp_path / "a.mt").write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    path = tmp_path / "bindings.toml"
+    path.write_text('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+Alt+Shift+9"\n'
+                    'script = "a.mt"\nvars = {SPEED = "30"}\n'
+                    '[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\n'
+                    'throttle_ms = 120\nyaw_var = "H"\npitch_var = "V"\n', encoding="utf-8")
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    tools = next(action.menu() for action in app.menuBar().actions() if action.text() == "工具")
+    open_bindings = next(action for action in tools.actions() if action.text() == "事件绑定…")
+    assert app.bindings_panel is None
+    app.bindings.configure(path, tmp_path)
+
+    def check_rules(dialog, _qtest):
+        assert dialog.windowTitle() == "事件绑定"
+        panel = app.bindings_panel
+        assert panel.isVisible()
+        assert panel.list.count() == 2
+        assert panel.list.item(0).text() == "Ctrl+Alt+Shift+9 → a.mt · SPEED=30"
+        assert panel.list.item(1).text() == "视角转动 → a.mt · H,V · 120ms · 1°"
+        assert panel.note.text() == "按键 1 条、视角 1 条"
+        assert panel.bindings_path == str(path)
+        assert panel.copy_button.isEnabled()
+        key = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_9,
+                        Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+                        | Qt.KeyboardModifier.ShiftModifier)
+        assert not app.bindings.eventFilter(dialog, key)
+        app.bindings.shutdown()
+        assert panel.list.count() == 0
+        assert not panel.copy_button.isEnabled()
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Close).click()
+
+    interact(check_rules)
+    open_bindings.trigger()
+    assert app.bindings_panel is None
+
+    def check_empty(dialog, _qtest):
+        assert "没有事件绑定" in app.bindings_panel.note.text()
+        dialog.reject()
+
+    interact(check_empty)
+    open_bindings.trigger()
+    assert app.bindings_panel is None
+
+
+def test_binding_selection_routes_only_current_instance(ui, monkeypatch):
+    from pymybot.bindings import BindingRule
+
+    _gui, app = ui
+    client = FakeClient()
+    monkeypatch.setattr(app, "serve", client)
+    monkeypatch.setattr(app, "_gui_load", True)
+    monkeypatch.setattr(app, "_robot_active", True)
+    completions = []
+    monkeypatch.setattr(app, "_background", lambda fn, done=None, **kw: completions.append(done))
+    rule = BindingRule(event="key", key="Ctrl+1", script="pose.mt", mode="keep", final="rest.mt")
+    orbit = BindingRule(event="camera_orbit", script="look.mt")
+    direction = [0.0, 0.0]
+    monkeypatch.setattr(app.scene3d, "camera_direction", lambda: tuple(direction))
+    app._set_binding_instances({"instances": [
+        {"id": "left", "model": "fuxi.toml", "runnable": True, "rules": [rule.as_dict(), orbit.as_dict()]},
+        {"id": "right", "model": "fuxi.toml", "runnable": True, "rules": [rule.as_dict(), orbit.as_dict()]},
+        {"id": "planter", "runnable": False, "skipped": ["无结构"]},
+    ]})
+    app.bindings._press(rule.key, app.bindings.rules[0])
+    app.bindings._release(rule.key)
+    direction[:] = [15.0, 2.0]
+    app.binding_instances.setCurrentIndex(1)
+    completions.pop()(None, None)
+    app.bindings._poll()  # taking over a view angle is not an orbit event
+    assert [(params["instance"], params["input"]) for _, params in client.requests] == [("left", "pose.mt")]
+    app.bindings._press(rule.key, app.bindings.rules[0])
+    direction[:] = [18.0, 2.0]
+    app.bindings._poll()
+    assert [(params["instance"], params["input"]) for _, params in client.requests[1:]] == [
+        ("right", "pose.mt"), ("right", "look.mt")]
+    app.binding_instances.setCurrentIndex(2)
+    assert not app.bindings.rules and app.bindings.skipped == ("无结构",)
+    for done in completions:
+        done(None, None)
+    assert len(client.requests) == 3
+
+
+def test_keep_binding_refires_only_after_its_run_completes(ui, tmp_path, monkeypatch):
+    """A keep rule is driven by run completion, so the app must return its token."""
+    _gui, app = ui
+    for name in ("a.mt", "b.mt"):
+        (tmp_path / name).write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    path = tmp_path / "bindings.toml"
+    path.write_text('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+Alt+Shift+9"\n'
+                    'script = "a.mt"\nmode = "keep"\nfinal = "b.mt"\nvars = {SPEED = "30"}\n',
+                    encoding="utf-8")
+    client = FakeClient()
+    monkeypatch.setattr(app, "serve", client)
+    monkeypatch.setattr(app, "_gui_load", True)
+    monkeypatch.setattr(app, "_robot_active", True)
+    monkeypatch.setattr(app, "busy", False)
+    completions = []
+    # Keep the run's completion under test control instead of a background thread.
+    monkeypatch.setattr(app, "_background", lambda fn, done=None, **kw: completions.append(done))
+    app.bindings.configure(path, tmp_path)
+    rule = app.bindings.rules[0]
+
+    def started():
+        return [Path(params["input"]).name for _method, params in client.requests]
+
+    app.bindings._press("Ctrl+Alt+Shift+9", rule)
+    assert started() == ["a.mt"]
+    assert client.requests[0][1]["vars"] == {"SPEED": "30"}
+    completions.pop()(None, None)  # the run ended, the key is still held
+    assert started() == ["a.mt", "a.mt"]
+    app.bindings._release("Ctrl+Alt+Shift+9")
+    assert started() == ["a.mt", "a.mt"]
+    completions.pop()(None, None)  # the last repetition ended, so the final runs
+    assert started() == ["a.mt", "a.mt", "b.mt"]
+    completions.pop()(None, None)
+    assert started() == ["a.mt", "a.mt", "b.mt"]
