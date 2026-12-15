@@ -90,6 +90,8 @@ def pytest_collection_modifyitems(config, items):
         "test_dnfs_sync_stays_black_until_activation_succeeds",
         "test_dnfs_loading_and_restart_suppress_world_weather",
         "test_dnfs_failure_keeps_controls_locked_and_allows_retry",
+        "test_dnfs_cache_ready_checks_complete_snapshot",
+        "test_startup_skips_dnfs_sync_when_cache_ready",
         "test_binding_selection_routes_only_current_instance",
         "test_keep_binding_refires_only_after_its_run_completes",
     }

@@ -381,8 +381,10 @@ Confirming a cache is not free: it costs a login (when `[server].username` is
 set), a root lookup and one `get_notes` per directory in the subtree. That is
 why `--cached-only` exists -- it returns a complete cache without any request and
 only falls back to the normal path when the cache is missing or incomplete. The
-GUI uses it for every one-shot command after its launch sync; a `--refresh`
-re-download is an explicit operator action (see [gui.md](gui.md)).
+GUI uses it for every one-shot command and activation; startup reuses a complete
+cache without syncing, and only the **同步 dnfs** menu performs the online check
+or a `--refresh` re-download (a first launch with no cache still syncs once; see
+[gui.md](gui.md)).
 
 The same selection works from `pymybot mcp` (add `--source dnfs`), from the
 `serve` JSON-RPC methods (`session.activate`, `run`, `agent.ask` accept

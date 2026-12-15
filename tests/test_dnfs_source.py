@@ -283,6 +283,17 @@ def test_cached_only_still_downloads_an_empty_cache(dnfs_server, tmp_path):
     assert layout.structure.is_file() and api.content_calls > 0
 
 
+def test_has_complete_cache_reports_disk_snapshot_only(dnfs_server, tmp_path):
+    source, api = make_source(dnfs_server, tmp_path)
+    assert source.has_complete_cache("demo") is False
+    assert source.has_complete_cache("missing") is False
+    source.prepare("demo")
+    notes = api.notes_calls
+    api.down = True  # reporting a complete cache must not need the server
+    assert DnfsSource(source.config).has_complete_cache("demo") is True
+    assert api.notes_calls == notes
+
+
 def test_concurrent_prepare_uses_private_staging(dnfs_server, tmp_path):
     # GUI hardware refresh and the serve agent prepare the same robot from two
     # processes; each call must stage in its own directory, not a shared name.

@@ -75,10 +75,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- The GUI syncs the dnfs cache once at launch, then reads it: activation, chat
-  turns, the editor's 检查 and the command panel no longer walk the remote tree.
-  A **同步 dnfs** menu in the hardware panel re-checks the fingerprint or forces
-  a full re-download.
+- The GUI reuses a complete dnfs cache as-is at launch instead of syncing:
+  activation, chat turns, the editor's 检查 and the command panel read the cache
+  without walking the remote tree. Only the **同步 dnfs** menu in the hardware
+  panel contacts the server (fingerprint check or forced re-download); a first
+  launch with no cache still syncs once.
 
 ### Fixed
 

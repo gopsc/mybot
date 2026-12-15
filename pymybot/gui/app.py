@@ -120,6 +120,21 @@ def _dnfs_config_for_read(cfg, workspace=None):
     return str(discover_config_path())
 
 
+def _dnfs_cache_ready(cfg, workspace=None):
+    """Whether the selected dnfs robot already has a complete local cache."""
+    if str(getattr(cfg, "source", "filesystem")).strip().lower() != "dnfs":
+        return False
+    robot = (getattr(cfg, "dnfs_robot", "") or getattr(cfg, "robot", "") or "").strip()
+    if not robot:
+        return False
+    try:
+        from ..source import DnfsSource, load_dnfs_config
+        config = load_dnfs_config(_dnfs_config_for_read(cfg, workspace))
+        return DnfsSource(config, cached_only=True).has_complete_cache(robot)
+    except Exception:
+        return False
+
+
 def _parse_bindings(text):
     bindings = {}
     for line in str(text).splitlines():
@@ -225,10 +240,11 @@ class App(QMainWindow):
         self._hardware_timer.timeout.connect(self._refresh_hardware)
         self._load_role_list()
         self._load_robot_list()
-        # One real dnfs sync at startup: after this every one-shot command and
-        # every activation reuses the cache (cachedOnly), so a stale cache only
-        # moves when the operator asks for it with 同步 dnfs.
-        self._refresh_hardware(sync=True)
+        # A complete dnfs cache is reused as-is at startup (no network); only
+        # 同步 dnfs contacts the server. Without a cache the first launch still
+        # syncs once, and every one-shot command/activation reads the cache.
+        workspace = config.workspace or default_workspace()
+        self._refresh_hardware(sync=not _dnfs_cache_ready(config, workspace))
         self.sync_editor()
         self._start_timer.start(120)
         self.task_box.setPlainText(self.cfg.task.strip())
@@ -510,7 +526,7 @@ class App(QMainWindow):
         self.dnfs_sync_button.setText("同步 dnfs")
         self.dnfs_sync_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.dnfs_sync_button.setToolTip(
-            "启动时已同步一次；之后的一次性命令只读本地缓存。点这里再做一次联网核对。")
+            "启动时直接复用完整本地缓存，不自动联网；点这里联网核对更新或强制重新下载。")
         self.dnfs_sync_button.setMenu(self._dnfs_sync_menu())
         self.dnfs_sync_button.setEnabled(self._is_dnfs())
         hw_bar.addWidget(self.dnfs_sync_button)
@@ -1268,8 +1284,8 @@ class App(QMainWindow):
                           dnfsRobot=self.cfg.dnfs_robot, vars=self.cfg.vars or None,
                           world=self._local_world(robot))
             if self._is_dnfs():
-                # The startup sync and 同步 dnfs are the only paths allowed to
-                # touch the remote tree; activation reads the cache.
+                # Only 同步 dnfs (or a first launch without a cache) syncs;
+                # activation reads the local cache.
                 params["cachedOnly"] = True
 
         def done(value, error):
@@ -1339,7 +1355,7 @@ class App(QMainWindow):
             "dnfsConfig": _absolute(self.cfg.dnfs_config, workspace),
             "dnfsRobot": self.cfg.dnfs_robot,
             # Show what is already on disk. Confirming the copy against dnfs
-            # costs seconds, and the load that matters will refresh it anyway.
+            # costs seconds, and activation uses the same cache.
             "cachedOnly": True,
         }
 
@@ -1905,8 +1921,8 @@ class App(QMainWindow):
             "maxToolCalls": self.cfg.max_tool_calls, "modulePaths": self._module_paths(),
         }
         if self._is_dnfs():
-            # A turn must not walk the remote tree: the launch sync (or 同步 dnfs)
-            # already confirmed the cache that the active robot was built from.
+            # A turn must not walk the remote tree: 同步 dnfs is the only path
+            # that refreshes the cache explicitly.
             params["cachedOnly"] = True
         for key, name in (("model", "model"), ("baseUrl", "base_url"), ("apiKeyEnv", "api_key_env")):
             value = getattr(self.cfg, name)
@@ -2279,8 +2295,8 @@ class App(QMainWindow):
                 self._dnfs_sync_error = target, message
                 self._dnfs_failed(message)
         # Every one-shot command is its own process, so a dnfs prepare would walk
-        # the remote tree again (~seconds). The launch sync and 同步 dnfs cover
-        # that; everything else runs against the cache.
+        # the remote tree again (~seconds). 同步 dnfs (and a first launch without
+        # a cache) covers that; everything else runs against the cache.
         cached_only = dnfs and not (sync or refresh)
         self.hardware_tree.clear()
         self.hardware_note.setText("正在同步 dnfs…" if dnfs and not cached_only else "读取中…")

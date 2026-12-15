@@ -1293,6 +1293,53 @@ def test_dnfs_structure_selector_lists_config_robots(ui, tmp_path):
     assert app._robot_path() == "camera"
 
 
+def test_dnfs_cache_ready_checks_complete_snapshot(monkeypatch, tmp_path):
+    from pymybot.gui import app as gui_app
+
+    cfg_path = tmp_path / "dnfs.toml"
+    cfg_path.write_text('[robots.camera]\nroot = 1\nstructure = "cam.sql"\n', encoding="utf-8")
+    cfg = SimpleNamespace(source="dnfs", dnfs_config=str(cfg_path), dnfs_robot="camera", robot="")
+    seen = []
+
+    class StubSource:
+        def __init__(self, config, **kwargs):
+            self.config = config
+
+        def has_complete_cache(self, robot):
+            seen.append(robot)
+            return True
+
+    monkeypatch.setattr("pymybot.source.DnfsSource", StubSource)
+    assert gui_app._dnfs_cache_ready(cfg, str(tmp_path)) is True
+    assert seen == ["camera"]
+    cfg.source = "filesystem"
+    assert gui_app._dnfs_cache_ready(cfg, str(tmp_path)) is False
+
+
+def test_startup_skips_dnfs_sync_when_cache_ready(qapp, monkeypatch, tmp_path):
+    from pymybot.gui import app as gui_app
+
+    calls = []
+    monkeypatch.setattr(gui_app, "ServeClient", FakeClient)
+    monkeypatch.setattr(gui_app.App, "_refresh_hardware",
+                        lambda self, *args, **kwargs: calls.append(kwargs))
+    for ready in (True, False):
+        calls.clear()
+        monkeypatch.setattr(gui_app, "_dnfs_cache_ready",
+                            lambda cfg, workspace=None, value=ready: value)
+        config = GuiConfig(workspace=str(ROOT), source="dnfs", dnfs_robot="camera")
+        instance = gui_app.App(config, tmp_path / f"settings-{ready}.json")
+        try:
+            assert calls == [{"sync": not ready}]
+        finally:
+            instance._start_timer.stop()
+            instance.shutdown()
+            instance.close()
+            instance.wait_for_shutdown()
+            instance.deleteLater()
+            qapp.processEvents()
+
+
 def test_dnfs_sync_stays_black_until_activation_succeeds(ui, monkeypatch, qapp):
     _, app = ui
     app.cfg.source = "dnfs"

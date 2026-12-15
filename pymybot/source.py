@@ -407,11 +407,11 @@ class DnfsSource:
         # other's in-progress build (WinError 5 on the delete-pending name).
         build = cache.with_name(f"{cache.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         self._sweep_stale_builds(cache)
-        if self.cached_only and not self.refresh and marker.is_file():
-            try:
-                return self._layout(cache, spec)
-            except SourceError:
-                pass  # incomplete cache: fall through to the full path
+        if self.cached_only and not self.refresh:
+            cached = self._cached_layout(spec)
+            if cached is not None:
+                return cached
+            # incomplete cache: fall through to the full path
         try:
             self._ensure_login()
             root_id = self._resolve_root(spec)
@@ -422,10 +422,10 @@ class DnfsSource:
                 fingerprint = hashlib.sha256(f"{fingerprint}\nbindings:{spec.bindings}".encode()).hexdigest()
             if (not self.refresh and marker.is_file()
                     and marker.read_text(encoding="utf-8") == fingerprint):
-                try:
-                    return self._layout(cache, spec)
-                except SourceError:
-                    pass  # incomplete cache: fall through and re-download
+                cached = self._cached_layout(spec)
+                if cached is not None:
+                    return cached
+                # incomplete cache: fall through and re-download
             self._download(root_id, spec, build)
             # The marker travels with the build so the cache is complete the
             # instant it is renamed into place; a concurrent prepare can then
@@ -442,6 +442,26 @@ class DnfsSource:
             shutil.rmtree(build, ignore_errors=True)
             raise
         return self._layout(cache, spec)
+
+    def has_complete_cache(self, robot: str) -> bool:
+        """True when ``robot`` has a complete cache snapshot already on disk.
+
+        Hosts such as the GUI use this to decide whether startup can reuse the
+        cache as-is (no network) instead of syncing against the server.
+        """
+        spec = self.config.robots.get(robot)
+        if spec is None:
+            return False
+        return self._cached_layout(spec) is not None
+
+    def _cached_layout(self, spec: RobotSpec) -> Layout | None:
+        cache = self._robot_cache_dir(spec.name)
+        if not (cache / ".fingerprint").is_file():
+            return None
+        try:
+            return self._layout(cache, spec)
+        except SourceError:
+            return None
 
     # -- auth / resolution ------------------------------------------------
     def _ensure_login(self) -> None:

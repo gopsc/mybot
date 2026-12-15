@@ -187,8 +187,8 @@ class ScriptEditorPanel(QWidget):
         self.module_paths = tuple(str(path) for path in module_paths if str(path).strip())
         self.camera_src_dir = str(camera_src_dir or "")
         # With a dnfs content source a one-shot check would walk the remote tree
-        # before it reads anything; the GUI syncs once at launch and on demand,
-        # so the editor reads the cache.
+        # before it reads anything; the GUI syncs only on demand, so the editor
+        # reads the cache.
         self.cached_only = False
         self.current_path: str | None = None
         self.saved_text = ""

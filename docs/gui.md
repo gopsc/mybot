@@ -59,11 +59,13 @@ scene has most of the window. Use **展开设置** or **展开对话** to open e
   it in the GUI backend, without a model or chat. F5 reloads it. Switching structures
   closes the previous robot first. Physical hardware still requires explicit approval.
   Discovery alone does not select a file. Only load trusted drivers: activation runs code.
-  With the `dnfs` content source the window syncs the cache once at launch and then
-  reuses a complete cache for activation, chat turns, the editor's **检查** and
-  the command panel. An incomplete cache can still trigger a download. The
-  **同步 dnfs** menu re-checks the fingerprint or forces a full re-download.
-  The GUI manages this internally; `pymybot gui` does not accept `--cached-only`.
+  With the `dnfs` content source the window reuses a complete local cache at
+  launch without contacting the server; a first launch with no cache still syncs
+  once. Activation, chat turns, the editor's **检查** and the command panel read
+  that cache. Only the **同步 dnfs** menu contacts the server to re-check the
+  fingerprint or force a full re-download; an incomplete cache can still trigger
+  a download. The GUI manages this internally; `pymybot gui` does not accept
+  `--cached-only`.
 - **Permissions and budgets** — allow hardware, auto-approve actions, read
   variables, camera variables, timeout/model-request/tool-call/history budgets.
   设置 → 模型与预算 caps the model context window (64000 tokens by default)
