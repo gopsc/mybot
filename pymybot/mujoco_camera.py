@@ -171,16 +171,27 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     if settings.focal_scale <= 0 or settings.near <= 0:
         raise ValueError("MuJoCo camera requires positive focal_scale and near")
     # Modify only the camera's model copy, never the live solver or skybox.
-    if flash:
-        light = model.light("lightning")
+    intensity = world.view.light_intensity if world.view is not None else 1.0
+    # The GL shadow volume uses model extent, which excludes visual-only props.
+    # Centre it on the current robot, even after it leaves its initial pose.
+    reach = max(3.0, model.stat.extent)
+    model.vis.map.shadowclip = reach / model.stat.extent
+    model.vis.map.zfar = max(model.vis.map.zfar, 4 * reach / model.stat.extent)
+    centre = qpos[:3] if model.body_jntnum[1] else model.body_pos[1]
+
+    def shadow_light(name):
+        light = model.light(name)
         model.light_castshadow[light.id] = True
-        # The GL shadow volume uses model extent, which excludes visual-only props.
-        # Centre it on the current robot, even after it leaves its initial pose.
-        reach = max(3.0, model.stat.extent)
-        model.vis.map.shadowclip = reach / model.stat.extent
-        centre = qpos[:3] if model.body_jntnum[1] else model.body_pos[1]
         light.pos[:] = centre - light.dir * (2 * reach)
-        model.vis.map.zfar = max(model.vis.map.zfar, 4 * reach / model.stat.extent)
+        return light
+
+    # Daylight key light and shadows exist in every world, including sunny ones.
+    sun = shadow_light("sun")
+    sun.diffuse[:] = [0.42 * intensity, 0.43 * intensity, 0.45 * intensity]
+    sun.ambient[:] = [0.04 * intensity, 0.045 * intensity, 0.055 * intensity]
+    sun.specular[:] = [0.10 * intensity, 0.10 * intensity, 0.10 * intensity]
+    if flash:
+        light = shadow_light("lightning")
         light.diffuse[:] = [1.35 * flash, 1.55 * flash, 1.85 * flash]
         light.ambient[:] = [0.12 * flash, 0.15 * flash, 0.2 * flash]
         light.specular[:] = [0.25 * flash, 0.3 * flash, 0.4 * flash]
@@ -204,9 +215,8 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     if world.view and world.view.background_color:
         sky = tuple(c / 255 for c in palette(world.view.background_color))
     model.vis.rgba.fog[:] = [*sky, 1]
-    intensity = world.view.light_intensity if world.view is not None else 1.0
-    model.vis.headlight.ambient[:] = min(1.0, 0.65 * intensity)
-    model.vis.headlight.diffuse[:] = min(1.0, 0.45 * intensity)
+    model.vis.headlight.ambient[:] = min(1.0, 0.42 * intensity)
+    model.vis.headlight.diffuse[:] = min(1.0, 0.26 * intensity)
     model.vis.headlight.specular[:] = min(1.0, 0.08 * intensity)
     count = model.ngeom + len(world.props) + 32
     if world.view is not None:

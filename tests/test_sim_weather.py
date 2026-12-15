@@ -111,6 +111,56 @@ position=[0,0,-0.7]
     assert not world._engine.model.light_castshadow.any()
 
 
+def test_items_cast_shadow_without_thunder(monkeypatch):
+    import os
+    import sys
+    pytest.importorskip("mujoco")
+    if sys.platform.startswith("linux") and not os.getenv("DISPLAY") and os.getenv("MUJOCO_GL") not in ("egl", "osmesa"):
+        pytest.skip("requires an offscreen GL provider")
+    import numpy as np
+    from pymybot import mujoco_camera
+    model = '''model_version=1
+[parts.post]
+primitive="cube"
+position=[0,0.16,0]
+scale=[1,3.2,1]
+color="red"
+'''
+    spec = parse_world_spec('''spec_version=1
+name="shadow"
+joints=[]
+[physics]
+backend="mujoco"
+[view.floor]
+grid_lines=0
+[[instances]]
+id="post"
+model="post.toml"
+position=[0,0,-0.7]
+''', model_resolver=lambda _: model)
+    world = build_rig_from_spec(spec).world
+    assert "weather" not in world.snapshot()
+
+    def photo():
+        return np.asarray(Image.open(io.BytesIO(render_camera(world, 320, 240))), dtype=float)
+
+    shadow = photo()
+    original = mujoco_camera._visuals
+
+    def no_shadows(mj, model, scene, *args):
+        original(mj, model, scene, *args)
+        scene.flags[mj.mjtRndFlag.mjRND_SHADOW] = 0
+
+    monkeypatch.setattr(mujoco_camera, "_visuals", no_shadows)
+    direct = photo()
+    delta = (direct - shadow).mean(axis=2)
+    assert np.count_nonzero(delta[140:180, 179:225] > 40) > 40
+    assert not np.any(delta[:25])
+    # The live solver model stays untouched; lighting lives on the camera copy.
+    assert not world._engine.model.light_castshadow.any()
+    assert not world._engine.model.light("sun").diffuse.any()
+
+
 def test_active_instances_share_storm():
     spec = load_world_spec(DEMO / "autonomous_fuxi_world.toml")
     rig = build_rig_from_spec(replace(spec, weather=WeatherSpec(12, 2)), structure=SQL)

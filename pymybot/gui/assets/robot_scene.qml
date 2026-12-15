@@ -271,6 +271,10 @@ View3D {
     readonly property real ambientLevel: Math.min(1.0, (80 / 255) * lightIntensity)
     DirectionalLight {
         objectName: "worldKeyLight"
+        castsShadow: true
+        shadowMapQuality: Light.ShadowMapQualityHigh
+        shadowMapFar: Math.max(6000, view.cameraDistance + view.floorSpan * 100)
+        shadowFactor: 70
         eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.4 * view.lightIntensity
         ambientColor: Qt.rgba(view.ambientLevel, view.ambientLevel, view.ambientLevel, 1)
     }

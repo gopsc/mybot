@@ -118,16 +118,21 @@ def test_qml_parts_bind_distinct_textures(monkeypatch, tmp_path):
     assert storm.property("brightness") == 0
     assert not storm.property("castsShadow")
     assert root.findChild(QObject, "worldFloor").property("receivesShadows")
+    key = root.findChild(QObject, "worldKeyLight")
+    assert key.property("castsShadow")
+    assert key.property("shadowFactor") > 0
+    assert root.findChild(QObject, "pot").property("castsShadows")
     assert root.setProperty("lightning", 0.5)
     assert storm.property("castsShadow")
     assert storm.property("brightness") == pytest.approx(1.6)
     assert root.property("backgroundColor").name() == "#5498af"
     assert root.setProperty("lightning", 0.0)
     assert not storm.property("castsShadow")
+    assert key.property("castsShadow")
     assert storm.property("brightness") == 0
     assert root.setProperty("floorTexture", "")
     assert root.findChild(QObject, "floorSeams").property("visible")
-    assert root.findChild(QObject, "worldKeyLight").property("brightness") == pytest.approx(0.35)
+    assert key.property("brightness") == pytest.approx(0.35)
     assert root.findChild(QObject, "worldFillLight").property("brightness") == pytest.approx(0.125)
     for name in parts:
         node = root.findChild(QObject, name)

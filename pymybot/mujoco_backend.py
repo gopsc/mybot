@@ -177,8 +177,6 @@ def _model(world):
         repeat = 1 / floor.get("tile_size", 1.0)
         tile.attrib.update(texture=texture_material(floor["texture"]), texuniform="true",
                            texrepeat=_vec(repeat, repeat))
-    elif not world.weather.thunder_mean_s and (not world.view or world.view.light_intensity == 1):
-        tile.set("emission", "0.35")
     files, pixels = {}, {}
     for path in _texture_paths(world):
         name = texture_material(path)
@@ -195,6 +193,11 @@ def _model(world):
         ET.SubElement(assets, "texture", name=name, type="2d", file=filename)
         ET.SubElement(assets, "material", name=name, texture=name, rgba="1 1 1 1")
     bodies = ET.SubElement(root, "worldbody")
+    # Always declare the key light; the offscreen camera activates it on its
+    # own model copy so every world gets contact shadows even without thunder.
+    ET.SubElement(bodies, "light", name="sun", directional="true", pos="-3 9 4",
+                  dir="0.287 -0.866 -0.410", castshadow="false",
+                  diffuse="0 0 0", ambient="0 0 0", specular="0 0 0")
     if world.weather.thunder_mean_s:
         ET.SubElement(bodies, "light", name="lightning", directional="true", pos="-3 9 4",
                       dir="0.287 -0.866 -0.410", castshadow="false",
