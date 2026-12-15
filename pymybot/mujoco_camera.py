@@ -47,46 +47,62 @@ def _instance_nodes(item):
 
 def _visuals(mj, model, scene, data, world, palette, angles, primary_joints):
     """Add display parts only; they never add mass or collision surfaces."""
-    from .mujoco_backend import texture_material
+    from .mujoco_backend import part_mesh_name, robot_surface, texture_material
 
     types = mj.mjtGeom
 
-    def material(geom, texture):
-        if texture:
-            geom.matid = model.material(texture_material(texture)).id
-            geom.rgba[:] = 1
+    def material(geom, texture, mesh_name, rotation):
+        # Undo the compiler's mesh centring / principal-axis transform. The
+        # even display list is the visual mesh; the odd one is its convex hull.
+        index = model.mesh(mesh_name).id
+        axes = np.empty(9)
+        mj.mju_quat2Mat(axes, model.mesh_quat[index])
+        geom.pos[:] += rotation @ model.mesh_pos[index]
+        geom.mat[:] = rotation @ axes.reshape(3, 3)
+        geom.type = types.mjGEOM_MESH
+        geom.dataid = 2 * index
+        geom.texcoord = 1
+        geom.matid = model.material(texture_material(texture)).id
+        geom.rgba[:] = 1
 
-    def add(kind, size, pos, rotation, color, texture=None):
+    def add(kind, size, pos, rotation, color):
         rgba = np.array([*palette(color), 255], dtype=np.float32) / 255
         mj.mjv_initGeom(scene.geoms[scene.ngeom], kind, np.asarray(size, dtype=float),
                         np.asarray(pos, dtype=float), rotation.flatten(), rgba)
-        material(scene.geoms[scene.ngeom], texture)
         scene.ngeom += 1
+        return scene.geoms[scene.ngeom - 1]
 
     if world.view is not None and world.shape.legs:
         textures = world.view.textures
-        geoms = {model.body_geomadr[1]: textures.get("body") or world.view.parts.get("body", {}).get("texture")}
+        geoms = {}
+        chassis = robot_surface(world.view, "body").get("texture")
+        if chassis:
+            geoms[model.body_geomadr[1]] = (chassis, "uv_chassis")
         for index, leg in enumerate(world.shape.legs):
             for role in ("hip", "thigh", "palm", "left", "right"):
                 texture = textures.get(f"{leg.id}.{role}")
                 if texture:
                     geom_id = mj.mj_name2id(model, mj.mjtObj.mjOBJ_GEOM, f"{role}{index}")
                     if geom_id >= 0:
-                        geoms[geom_id] = texture
+                        geoms[geom_id] = (texture, f"uv_{role}{index}")
         for geom in scene.geoms[:scene.ngeom]:
-            if geom.objtype == mj.mjtObj.mjOBJ_GEOM:
-                material(geom, geoms.get(geom.objid))
+            if geom.objtype == mj.mjtObj.mjOBJ_GEOM and geom.objid in geoms:
+                texture, name = geoms[geom.objid]
+                rotation = geom.mat.copy() if name == "uv_chassis" else geom.mat @ _Y_UP.T
+                material(geom, texture, name, rotation)
 
     def draw_part(part, position, orientation, origin, rot, scale=1):
         pos = origin + rot @ (np.asarray(position) * scale)
         rotation = rot @ orientation
         size = np.asarray(part["scale"]) * (0.05 * scale)
-        if part["primitive"] == "cylinder" and math.isclose(size[0], size[2]):
-            add(types.mjGEOM_CYLINDER, [size[0], size[1], 0], pos, rotation @ _Y_UP,
-                part["color"], part.get("texture"))
+        if part.get("texture"):
+            geom = add(types.mjGEOM_BOX, size, pos, rotation, part["color"])
+            material(geom, part["texture"], part_mesh_name(part, scale), rotation)
+        elif part["primitive"] == "cylinder" and math.isclose(size[0], size[2]):
+            add(types.mjGEOM_CYLINDER, [size[0], size[1], 0], pos, rotation @ _Y_UP, part["color"])
         else:
             kind = types.mjGEOM_BOX if part["primitive"] == "cube" else types.mjGEOM_ELLIPSOID
-            add(kind, size, pos, rotation, part["color"], part.get("texture"))
+            add(kind, size, pos, rotation, part["color"])
 
     for i, item in enumerate(world.instances):
         if item.rigid_body is not None:
@@ -111,11 +127,9 @@ def _visuals(mj, model, scene, data, world, palette, angles, primary_joints):
         for name, part in world.view.parts.items():
             if name == "floor" or (world.shape.legs and name == "body"):
                 continue
-            texture = world.view.textures.get(name, part.get("texture"))
-            if texture:
-                visible = {"primitive": "cube", "scale": (1, 1, 1), "color": "white", **part, "texture": texture}
-                if visible["primitive"] == "gimbal_2dof":
-                    visible.update(primitive="cube", scale=(0.32, 0.18, 0.22))
+            surface = robot_surface(world.view, name)
+            if surface.get("texture"):
+                visible = {"primitive": "cube", "scale": (1, 1, 1), "color": "white", **surface}
                 draw_part(visible, part.get("position", (0, 0, 0)), np.eye(3), origin, rot)
     floor = world.view.parts.get("floor", {}) if world.view else {}
     step = floor.get("grid_step", 0.2)

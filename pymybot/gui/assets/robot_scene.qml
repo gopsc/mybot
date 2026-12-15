@@ -65,8 +65,19 @@ View3D {
         ambientColor: Qt.rgba(0.12 * view.lightning, 0.15 * view.lightning, 0.2 * view.lightning, 1)
     }
 
+    property var surfaceFactory: null
+    component SurfaceModel: Model {
+        property var surface: materials.length ? materials[0].surface : null
+        property string shape: "cube"
+        readonly property real instanceScale: surface && surface.instanceScale ? surface.instanceScale : 1
+        geometry: view.surfaceFactory && surface && surface.texture && scale.x && scale.y && scale.z
+                  ? view.surfaceFactory.mesh(surface.texture, shape, scale.times(instanceScale), surface.tileWidth)
+                  : null
+        source: geometry ? "" : view.propSource(shape)
+    }
     component PartMaterial: PrincipledMaterial {
-        property string mapSource: ""
+        property var surface: null
+        readonly property string mapSource: surface ? surface.texture || "" : ""
         property color fallbackColor: "#ffffff"
         baseColor: mapSource ? "#ffffff" : fallbackColor
         baseColorMap: mapSource ? imageMap : null
@@ -74,6 +85,8 @@ View3D {
             id: imageMap
             objectName: mapSource ? "partTexture" : ""
             source: mapSource
+            tilingModeHorizontal: Texture.Repeat
+            tilingModeVertical: Texture.Repeat
             generateMipmaps: true
             mipFilter: Texture.Linear
         }
@@ -280,27 +293,25 @@ View3D {
         // The pod and gimbal are decorations relative to the chassis centre.
         readonly property real originY: view.solved ? view.bodyPartY : 0
 
-        Model {
+        SurfaceModel {
             objectName: "chassisBox"
-            source: "#Cube"
             y: view.bodyPartY - robot.originY
             scale: view.solved ? view.worldPoint(view.robotGeometry.size).times(0.01)
                                : Qt.vector3d(view.bodyPartScaleX, view.bodyPartScaleY, view.bodyPartScaleZ)
             materials: PartMaterial {
-                mapSource: view.robotTextures.body || ""
+                surface: view.robotTextures.body || ""
                 fallbackColor: "#2563eb"
                 metalness: 0.5
                 roughness: 0.35
             }
         }
         // front sensor pod
-        Model {
-            source: "#Cube"
+        SurfaceModel {
             y: view.podY - robot.originY
             z: view.podZ
             scale: Qt.vector3d(view.podScaleX, view.podScaleY, view.podScaleZ)
             materials: PartMaterial {
-                mapSource: view.robotTextures.sensor_pod || ""
+                surface: view.robotTextures.sensor_pod || ""
                 fallbackColor: "#22d3ee"
                 metalness: 0.6
                 roughness: 0.25
@@ -395,11 +406,10 @@ View3D {
                         roughness: 0.25
                     }
                 }
-                Model {
-                    source: "#Cube"
+                SurfaceModel {
                     scale: Qt.vector3d(0.28, 0.24, 0.30)
                     materials: PartMaterial {
-                        mapSource: view.robotTextures.gimbal || ""
+                        surface: view.robotTextures.gimbal || ""
                         fallbackColor: "#1e293b"
                         metalness: 0.5
                         roughness: 0.45
@@ -498,13 +508,12 @@ View3D {
                     Node {
                         eulerRotation.y: conf.yaw
 
-                        Model {
-                            source: "#Cube"
+                        SurfaceModel {
                             position: Qt.vector3d(armLength / 2, -6, 0)
                             readonly property real widthScale: (conf.hipDiameter || 9) / 100
                             scale: Qt.vector3d(armLength / 100, conf.hipDiameter ? widthScale : 0.08, widthScale)
                             materials: PartMaterial {
-                                mapSource: view.robotTextures[conf.id + ".hip"] || ""
+                                surface: view.robotTextures[conf.id + ".hip"] || ""
                                 fallbackColor: "#475569"
                                 metalness: 0.7
                                 roughness: 0.35
@@ -519,13 +528,13 @@ View3D {
                             // 0 deg stand the same way as reversed ones at 180.
                             eulerRotation.z: 10 + view.thighDelta(conf.id)
 
-                            Model {
-                                source: "#Cylinder"
+                            SurfaceModel {
+                                shape: "cylinder"
                                 y: -shinLength / 2
                                 readonly property real widthScale: (conf.thighDiameter || 10) / 100
                                 scale: Qt.vector3d(widthScale, shinLength / 100, widthScale)
                                 materials: PartMaterial {
-                                    mapSource: view.robotTextures[conf.id + ".thigh"] || ""
+                                    surface: view.robotTextures[conf.id + ".thigh"] || ""
                                     fallbackColor: "#9aa7b4"
                                     metalness: 0.7
                                     roughness: 0.4
@@ -533,12 +542,12 @@ View3D {
                             }
                             Node {
                                 y: -shinLength
-                                Model {
-                                    source: "#Cylinder"
+                                SurfaceModel {
+                                    shape: "cylinder"
                                     y: -4
                                     scale: Qt.vector3d(0.16, 0.10, 0.16)
                                     materials: PartMaterial {
-                                        mapSource: view.robotTextures[conf.id + ".palm"] || ""
+                                        surface: view.robotTextures[conf.id + ".palm"] || ""
                                         fallbackColor: "#334155"
                                         metalness: 0.6
                                         roughness: 0.4
@@ -546,12 +555,11 @@ View3D {
                                 }
                                 Node {
                                     eulerRotation.z: view.clawOf(conf.id) * 0.5
-                                    Model {
-                                        source: "#Cube"
+                                    SurfaceModel {
                                         position: Qt.vector3d(0, -clawLength / 2, 0)
                                         scale: Qt.vector3d(0.07, clawLength / 100, 0.10)
                                         materials: PartMaterial {
-                                            mapSource: view.robotTextures[conf.id + ".left"] || ""
+                                            surface: view.robotTextures[conf.id + ".left"] || ""
                                             fallbackColor: "#94a3b8"
                                             metalness: 0.8
                                             roughness: 0.3
@@ -560,12 +568,11 @@ View3D {
                                 }
                                 Node {
                                     eulerRotation.z: -view.clawOf(conf.id) * 0.5
-                                    Model {
-                                        source: "#Cube"
+                                    SurfaceModel {
                                         position: Qt.vector3d(0, -clawLength / 2, 0)
                                         scale: Qt.vector3d(0.07, clawLength / 100, 0.10)
                                         materials: PartMaterial {
-                                            mapSource: view.robotTextures[conf.id + ".right"] || ""
+                                            surface: view.robotTextures[conf.id + ".right"] || ""
                                             fallbackColor: "#94a3b8"
                                             metalness: 0.8
                                             roughness: 0.3
@@ -596,27 +603,27 @@ View3D {
             rotation: geom ? view.worldRotation(geom.quat) : Qt.quaternion(1, 0, 0, 0)
             PartMaterial {
                 id: alloy
-                mapSource: link.geom ? (view.robotTextures[link.geom.leg + "." + link.geom.role] || "") : ""
+                surface: link.geom ? (view.robotTextures[link.geom.leg + "." + link.geom.role] || "") : ""
                 fallbackColor: link.lower ? "#9aa7b4" : (link.geom && (link.geom.role === "left" || link.geom.role === "right") ? "#d49743" : "#475569")
                 metalness: 0.65
                 roughness: 0.4
             }
-            Model {
-                source: "#Cylinder"
+            SurfaceModel {
+                shape: "cylinder"
                 // Qt cylinders use local Y; MuJoCo capsules use local Z.
                 eulerRotation.x: 90
                 scale: Qt.vector3d(link.diameterScale, link.half / 50, link.diameterScale)
                 materials: [alloy]
             }
-            Model {
-                source: "#Sphere"
+            SurfaceModel {
+                shape: "sphere"
                 z: link.half
                 scale: Qt.vector3d(link.diameterScale, link.diameterScale, link.diameterScale)
                 materials: [alloy]
             }
-            Model {
+            SurfaceModel {
                 objectName: "distalCap"
-                source: "#Sphere"
+                shape: "sphere"
                 z: -link.half
                 scale: Qt.vector3d(link.diameterScale, link.diameterScale, link.diameterScale)
                 materials: [alloy]
@@ -633,12 +640,11 @@ View3D {
                     z: -link.half + length
                     x: sign * link.diameterScale * 45
                     eulerRotation.y: link.geom ? -sign * (view.clawOf(link.geom.leg) || 0) / 2 : 0
-                    Model {
-                        source: "#Cube"
+                    SurfaceModel {
                         z: -parent.length / 2
                         scale: Qt.vector3d(0.045, 0.07, parent.length / 100)
                         materials: PartMaterial {
-                            mapSource: link.geom ? (view.robotTextures[link.geom.leg + "." + visualFinger.fingerRole] || "") : ""
+                            surface: link.geom ? (view.robotTextures[link.geom.leg + "." + visualFinger.fingerRole] || "") : ""
                             fallbackColor: "#334155"
                             metalness: 0.6
                         }
@@ -735,7 +741,7 @@ View3D {
     // pillar, whatever a spec describes. The quadruped draws itself from the
     // leg delegates, so a world with no legs -- a planter -- appears through
     // this repeater alone.
-    component ScenePart: Model {
+    component ScenePart: SurfaceModel {
         required property var modelData
         readonly property var partPoses: modelData.instanceId
                                          && Object.prototype.hasOwnProperty.call(view.instancePartTransforms, modelData.instanceId)
@@ -743,14 +749,15 @@ View3D {
         readonly property var livePose: partPoses && Object.prototype.hasOwnProperty.call(partPoses, modelData.id)
                                         ? partPoses[modelData.id] : null
         objectName: modelData.id
-        source: view.propSource(modelData.primitive)
+        shape: modelData.primitive
+        surface: modelData
         position: livePose ? Qt.vector3d(livePose.position[0], livePose.position[1], livePose.position[2])
                            : view.propPosition(modelData.px, modelData.py, modelData.pz)
         rotation: livePose ? view.worldRotation(livePose.quat)
                            : modelData.quat ? view.worldRotation(modelData.quat) : Qt.quaternion(1, 0, 0, 0)
         scale: view.propScale(modelData.sx, modelData.sy, modelData.sz)
         materials: PartMaterial {
-            mapSource: modelData.texture || ""
+            surface: modelData
             fallbackColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
             metalness: 0.1
             roughness: 0.85
@@ -764,19 +771,20 @@ View3D {
 
     Repeater3D {
         model: view.articulatedModels
-        delegate: Model {
+        delegate: SurfaceModel {
             required property var modelData
             readonly property var partPose: Object.prototype.hasOwnProperty.call(view.articulatedTransforms, modelData.id)
                                             ? view.articulatedTransforms[modelData.id] : null
             objectName: "articulated-" + modelData.id
             visible: !!partPose
-            source: view.propSource(modelData.primitive)
+            shape: modelData.primitive
+            surface: modelData
             position: partPose ? Qt.vector3d(partPose.position[0], partPose.position[1], partPose.position[2])
                                : Qt.vector3d(0, 0, 0)
             rotation: partPose ? view.worldRotation(partPose.quat) : Qt.quaternion(1, 0, 0, 0)
             scale: Qt.vector3d(modelData.scale[0], modelData.scale[1], modelData.scale[2])
             materials: PartMaterial {
-                mapSource: modelData.texture || ""
+                surface: modelData
                 fallbackColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
                 roughness: 0.72
             }

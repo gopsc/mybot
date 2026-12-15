@@ -203,6 +203,21 @@ v1 注册表：
 
 可视部件可选 `texture = "textures/example.png"`：完整模型用 `[view.<部件名>]` 或 `[view.articulated_parts.<部件名>]`；轻量模型用 `[parts.<部件名>]`。相对路径从该模型 TOML 所在目录解析，不从场景入口解析。默认使用原来的纯色；不改变碰撞、驱动、质量或关节。支持 PNG 和 JPEG（`.jpg`、`.jpeg`），扩展名须与实际格式一致。在 DNFS 中将图片作为文件节点和模型一起存放，同步时自动下载，离线使用缓存。每张最多 2 MiB、1024×1024 像素，每场景最多 64 张，DNFS 同步总大小最多 16 MiB；缺失或无效的引用会报错。
 
+**物品贴图默认按物理尺寸重复平铺**，已有只写 `texture` 的模型也适用。以下部件的正面宽 40 cm、高 10 cm（`scale` 是 100 mm 基础图元的倍数，不是米）：
+
+```toml
+[view.body]
+primitive = "cube"
+scale = [4.0, 1.0, 2.0]
+texture = "textures/wood.png"
+texture_mode = "repeat"  # 默认值；整张标志用 "stretch"，此时移除 tile_size
+tile_size = 0.1          # 每张图片宽度，单位米，默认 0.1，范围 0.01–100
+```
+
+- 图片高度按原图比例换算：2:1 的图在上例每张占 10 × 5 cm，正面铺 4 × 2 张。边缘不满一张时裁切，实例缩放只改变重复次数。拼接是否有明显接缝取决于原图边缘是否连续。
+- 长方体各面独立计算；圆柱侧面按周长和高度展开，端盖平面映射。球面和胶囊端部按经纬展开，靠近极点会有收缩。`stretch` 使用归一化坐标铺满各面。两项配置都要求同部件声明 `texture`，不影响地面配置。
+- `[view.textures]` 也支持内联表，例如 `"lf.hip" = { texture = "textures/leg.png", tile_size = 0.02 }` 或 `body = { texture = "textures/logo.png", texture_mode = "stretch" }`。同名项优先于 `[view.body]` 等部件定义的贴图及其参数。
+
 主蜘蛛的程序化表面使用 `[view.textures]`，例如 `body = "textures/shell.png"`、`"lf.hip" = "textures/leg.png"`。腿 ID 来自 `[[legs]]`，角色为 `hip`、`thigh`、`palm`、`left`、`right`；MuJoCo 相机只会在实际存在的几何上显示，物理爪未启用时没有对应的爪碰撞几何。Qt 和 MuJoCo 共用图片，但原生图元的 UV、光照不保证逐像素一致。轻量运动学的 Pillow 相机不绘制 3D 贴图。
 
 #### World 地面与背景

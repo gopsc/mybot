@@ -670,6 +670,8 @@ class SimWorld:
             scene["lightIntensity"] = view.light_intensity
         if view.textures:
             scene["textures"] = view.textures
+            if view.texture_options:
+                scene["textureOptions"] = view.texture_options
         if view.articulated_parts:
             scene["articulatedParts"] = self.articulated_parts()
         if self.instances:

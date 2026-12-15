@@ -81,6 +81,84 @@ def _texture_paths(world):
     return sorted(all_paths)
 
 
+def part_mesh_name(part, scale):
+    from hashlib import sha256
+
+    key = (part.get("primitive", "cube"), tuple(part.get("scale", (1, 1, 1))), scale,
+           part["texture"], part.get("tile_size", 0.1), part.get("texture_mode", "repeat"))
+    return "uv_" + sha256(repr(key).encode()).hexdigest()
+
+
+def robot_surface(view, name):
+    part = view.parts.get(name, {})
+    if name in view.textures:
+        part = {**part, "texture": view.textures[name], "texture_mode": "repeat", "tile_size": 0.1,
+                **view.texture_options.get(name, {})}
+    return part
+
+
+def _visual_meshes(world, assets, body, pixels):
+    """Declare display lists only. No extra body, contact or inertia in MJCF."""
+    from .surface import surface_mesh, tile_extent
+
+    seen = set()
+
+    def register(name, part, kind, dims):
+        if name in seen or min(dims) <= 0:
+            return
+        seen.add(name)
+        tile = tile_extent(part, pixels[part["texture"]])
+        verts, faces = surface_mesh(kind, dims, tile)
+        positions, normals, uv = zip(*verts)
+
+        def flatten(rows):
+            return " ".join(str(x) for row in rows for x in row)
+
+        ET.SubElement(assets, "mesh", name=name, vertex=flatten(positions), normal=flatten(normals),
+                      texcoord=flatten(uv), face=flatten(faces))
+
+    def add(part, scale=1):
+        if not part.get("texture"):
+            return
+        kind = part.get("primitive", "cube")
+        dims = tuple(v * 0.1 * scale for v in part.get("scale", (1, 1, 1)))
+        if kind == "gimbal_2dof":
+            kind, dims = "cube", (0.032, 0.018, 0.022)
+        register(part_mesh_name(part, scale), part, kind if kind in ("cylinder", "sphere") else "cube", dims)
+
+    for item in world.instances:
+        for part in item.parts.values():
+            add(part, item.scale)
+        if item.source_spec:
+            for part in item.source_spec.view.articulated_parts.values():
+                add(part, item.scale)
+    view = world.view
+    if not view:
+        return
+    for part in view.articulated_parts.values():
+        add(part)
+    for name in (set(view.parts) | set(view.textures)) - {"floor"}:
+        if "." in name:
+            continue
+        part = robot_surface(view, name)
+        if name == "body" and world.shape.legs:
+            if part.get("texture"):
+                register("uv_chassis", part, "cube", world.shape.physics.chassis_size)
+        else:
+            add(part)
+    for index, leg in enumerate(world.shape.legs):
+        for role in ("hip", "thigh", "palm", "left", "right"):
+            part = robot_surface(view, f"{leg.id}.{role}")
+            if not part.get("texture"):
+                continue
+            name = f"{role}{index}"
+            geom = body.find(f".//geom[@name='{name}']")
+            if geom is not None:
+                ends = list(map(float, geom.get("fromto").split()))
+                diameter = 2 * float(geom.get("size"))
+                register("uv_" + name, part, "capsule", (diameter, math.dist(ends[:3], ends[3:]), diameter))
+
+
 def _model(world):
     p = world.shape.physics
     root = ET.Element("mujoco")
@@ -101,7 +179,7 @@ def _model(world):
                            texrepeat=_vec(repeat, repeat))
     elif not world.weather.thunder_mean_s and (not world.view or world.view.light_intensity == 1):
         tile.set("emission", "0.35")
-    files = {}
+    files, pixels = {}, {}
     for path in _texture_paths(world):
         name = texture_material(path)
         # Normalise validated PNG/JPEG input to RGB PNG for MuJoCo.
@@ -109,6 +187,7 @@ def _model(world):
         from PIL import Image
 
         with Image.open(path, formats=["PNG", "JPEG"]) as image:
+            pixels[path] = image.size
             buffer = BytesIO()
             image.convert("RGB").save(buffer, format="PNG")
         filename = name + ".png"
@@ -198,6 +277,8 @@ def _model(world):
             ET.SubElement(node, "freejoint")
         _collider(node, spec, scale=item.scale)
         instances[item.id] = name
+    if pixels:
+        _visual_meshes(world, assets, body, pixels)
     return ET.tostring(root, encoding="unicode"), list(axes.values()), instances, files
 
 

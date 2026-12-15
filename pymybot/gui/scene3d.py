@@ -15,7 +15,7 @@ import math
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QMetaObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QMetaObject, QObject, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QColor, QQuaternion, QVector3D
 from PySide6.QtWidgets import QLabel, QStackedLayout, QVBoxLayout, QWidget
 
@@ -43,6 +43,61 @@ _BODY_PARTS = {"body", "sensor_pod", "gimbal"}
 
 def _texture_url(path):
     return QUrl.fromLocalFile(path).toString() if path and Path(path).is_absolute() else ""
+
+
+def _surface(part):
+    path = _texture_url(part.get("texture"))
+    if not path:
+        return {"texture": ""}
+    return {"texture": path, "tileWidth": 0 if part.get("texture_mode") == "stretch"
+            else part.get("tile_size", 0.1)}
+
+
+class _SurfaceFactory(QObject):
+    """Share immutable geometry for equal sizes, never rebuild it on pose updates."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.meshes = {}
+        self.pixels = {}
+
+    @Slot(str, str, QVector3D, float, result=QObject)
+    def mesh(self, url, kind, size, width):
+        import struct
+        from PySide6.QtGui import QImageReader
+        from PySide6.QtQuick3D import QQuick3DGeometry as Geometry
+        from ..surface import surface_mesh, tile_extent
+
+        dimensions = tuple(abs(v) * 0.1 for v in size.toTuple())
+        if not url or min(dimensions) <= 0:
+            return None
+        if url not in self.pixels:
+            image = QImageReader(QUrl(url).toLocalFile()).size()
+            self.pixels[url] = (image.width(), image.height()) if image.isValid() else (1, 1)
+        tile = tile_extent({"tile_size": width}, self.pixels[url]) if width else None
+        key = kind, dimensions, tile
+        if key not in self.meshes:
+            vertices, faces = surface_mesh(kind, dimensions, tile)
+            # Keep the built-in 100 mm primitive bounds: QML already applies scale.
+            mesh = Geometry()
+            QObject.setParent(mesh, self)
+            mesh.setStride(32)
+            mesh.setPrimitiveType(Geometry.PrimitiveType.Triangles)
+            attr = Geometry.Attribute
+            for semantic, offset in ((attr.Semantic.PositionSemantic, 0), (attr.Semantic.NormalSemantic, 12),
+                                     (attr.Semantic.TexCoordSemantic, 24)):
+                mesh.addAttribute(semantic, offset, attr.ComponentType.F32Type)
+            mesh.addAttribute(attr.Semantic.IndexSemantic, 0, attr.ComponentType.U32Type)
+            data = bytearray()
+            for point, normal, uv in vertices:
+                p = [100 * a / b for a, b in zip(point, dimensions)]
+                n = QVector3D(*(a * b for a, b in zip(normal, dimensions))).normalized()
+                data.extend(struct.pack("=8f", *p, *n.toTuple(), *uv))
+            mesh.setVertexData(bytes(data))
+            mesh.setIndexData(b"".join(struct.pack("=3I", *face) for face in faces))
+            mesh.setBounds(QVector3D(-50, -50, -50), QVector3D(50, 50, 50))
+            self.meshes[key] = mesh
+        return self.meshes[key]
 
 
 def _scene_parts(parts, *, has_legs=False, skip_floor=True):
@@ -76,7 +131,7 @@ def _scene_parts(parts, *, has_legs=False, skip_floor=True):
             "id": name,
             "primitive": part.get("primitive") or "cube",
             "color": part.get("color") or "",
-            "texture": _texture_url(part.get("texture")),
+            **_surface(part),
             "px": float(px), "py": float(py), "pz": float(pz),
             "sx": float(sx), "sy": float(sy), "sz": float(sz),
         })
@@ -141,7 +196,9 @@ def _scene_instances(instances):
             parts.append({"id": part["id"], "primitive": part["primitive"], "color": part["color"],
                           "px": x, "py": y, "pz": z, "sx": sx, "sy": sy, "sz": sz,
                           "quat": pose["quat"], "instanceId": item["id"],
-                          "texture": _texture_url(part.get("texture"))})
+                          **_surface(part)})
+        for visual in parts:
+            visual["instanceScale"] = item.get("scale", 1.0)
         x, y, z = map(float, item["position"])
         out.append({"id": item["id"], "px": x, "py": y, "pz": z,
                     "yaw": float(item["yawDeg"]), "scale": item.get("scale", 1.0), "parts": parts})
@@ -585,13 +642,20 @@ class RobotScene3D(QWidget):
         ok = self._set("sceneLegs", legs)
         ok = self._set("lightIntensity", scene.get("lightIntensity", 1.0)) and ok
         ok = self._set("backgroundColor", scene.get("backgroundColor", "#edf0f3")) and ok
-        textures = {name: part["texture"] for name, part in (scene.get("parts") or {}).items()
+        old = getattr(self, "_surface_factory", None)
+        self._surface_factory = _SurfaceFactory(self)
+        ok = self._set("surfaceFactory", self._surface_factory) and ok
+        if old is not None:
+            old.deleteLater()
+        textures = {name: _surface(part) for name, part in (scene.get("parts") or {}).items()
                     if name != "floor" and part.get("texture")}
-        textures.update(scene.get("textures") or {})
-        ok = self._set("robotTextures", {name: _texture_url(path) for name, path in textures.items()}) and ok
+        for name, path in (scene.get("textures") or {}).items():
+            options = (scene.get("textureOptions") or {}).get(name, {})
+            textures[name] = _surface({**options, "texture": path})
+        ok = self._set("robotTextures", textures) and ok
         parts = scene.get("articulatedParts") or ()
         models = [{"id": part["id"], "primitive": part["primitive"], "color": part["color"],
-                   "scale": list(part["scale"]), "texture": _texture_url(part.get("texture"))}
+                   "scale": list(part["scale"]), **_surface(part)}
                   for part in parts if part["primitive"]]
         ok = self._set("articulatedModels", models) and ok
         ok = self._set("sceneProps", _scene_props(scene.get("props"))) and ok

@@ -296,6 +296,7 @@ class ViewSpec:
     articulated_parts: dict = field(default_factory=dict)
     textures: dict = field(default_factory=dict)
     background_color: str | None = None
+    texture_options: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -406,7 +407,7 @@ _VIEW_PART_NAMES = ("body", "sensor_pod", "gimbal", "floor", "pot", "pot_rim",
                     "soil", "leaf_a", "leaf_b", "leaf_c", "sensor_bme",
                     "sensor_bh1750")
 _VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES + ("articulated_parts", "textures", "background_color")
-_VIEW_PART_KEYS = ("primitive", "position", "scale", "color", "texture")
+_VIEW_PART_KEYS = ("primitive", "position", "scale", "color", "texture", "tile_size", "texture_mode")
 _FLOOR_SURFACE = ("texture", "tile_size")
 _VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step") + _FLOOR_SURFACE
 
@@ -800,10 +801,6 @@ def _parse_view(raw, legs, joints, where):
             entry["scale"] = _vector(part["scale"], f"{where}.{key}.scale", length=3)
         if "color" in part:
             entry["color"] = _enum(part["color"], COLOR_NAMES, f"{where}.{key}.color")
-        if "tile_size" in part:
-            if "texture" not in part:
-                raise WorldSpecError(f"{where}.floor.tile_size requires texture")
-            entry["tile_size"] = _number(part["tile_size"], f"{where}.floor.tile_size", minimum=0.01, maximum=100)
         for numeric in ("extent", "grid_step"):
             if numeric in part:
                 entry[numeric] = _number(part[numeric], f"{where}.{key}.{numeric}")
@@ -814,9 +811,20 @@ def _parse_view(raw, legs, joints, where):
     textures = _require_table(table.get("textures", {}), f"{where}.textures")
     links = tuple(f"{leg.id}.{role}" for leg in legs for role in ("hip", "thigh", "palm", "left", "right"))
     _reject_unknown(textures, (*links, "body", "sensor_pod", "gimbal") if legs else (), f"{where}.textures")
+    paths, options = {}, {}
+    for name, value in textures.items():
+        label = f"{where}.textures.{name}"
+        if isinstance(value, dict):
+            _reject_unknown(value, ("texture", "texture_mode", "tile_size"), label)
+            if "texture" not in value:
+                raise WorldSpecError(f"{label} requires texture")
+            settings = _texture(value, label)
+            paths[name] = settings.pop("texture")
+            options[name] = settings
+        else:
+            paths[name] = _texture_path(value, label)
     return ViewSpec(order=tuple(items), clear_color=clear_color, background_color=background,
-                    textures={name: _texture_path(path, f"{where}.textures.{name}")
-                              for name, path in textures.items()},
+                    textures=paths, texture_options=options,
                     camera_distance=camera_distance, camera_height=camera_height,
                     camera_pitch=camera_pitch, parts=parts,
                     light_intensity=_number(table.get("light_intensity", 1.0), f"{where}.light_intensity",
@@ -861,8 +869,19 @@ def _texture_path(path, where):
 
 
 def _texture(part, where):
-    return ({"texture": _texture_path(part["texture"], f"{where}.texture")}
-            if "texture" in part else {})
+    for key in ("tile_size", "texture_mode"):
+        if key in part and "texture" not in part:
+            raise WorldSpecError(f"{where}.{key} requires texture")
+    if "texture" not in part:
+        return {}
+    result = {"texture": _texture_path(part["texture"], f"{where}.texture")}
+    if "texture_mode" in part:
+        result["texture_mode"] = _enum(part["texture_mode"], ("repeat", "stretch"), f"{where}.texture_mode")
+    if "tile_size" in part:
+        if result.get("texture_mode") == "stretch":
+            raise WorldSpecError(f"{where}.tile_size requires repeat mode")
+        result["tile_size"] = _number(part["tile_size"], f"{where}.tile_size", minimum=0.01, maximum=100)
+    return result
 
 
 def _map_view_textures(view, resolve):
