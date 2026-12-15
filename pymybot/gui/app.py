@@ -477,7 +477,7 @@ class App(QMainWindow):
             ("mcp_config", "MCP 配置（mcpServers JSON）", "edit"),
             ("source", "内容源 (filesystem/dnfs)", None),
             # dnfs.toml is auto-discovered (beside the executable/script, then
-            # ~/.mybot), so there is no field for it here. Prompts are not set
+            # the runtime root), so there is no field for it here. Prompts are not set
             # here either: the robot's own ``prompts`` entry in
             # dnfs.toml already names them, and a second field could only
             # disagree with it.
@@ -1238,7 +1238,6 @@ class App(QMainWindow):
         self.hardware_tree.clear()
         self.hardware_note.setText("正在激活结构…")
         workspace = self.cfg.workspace or default_workspace()
-        robot = self._robot_path()
         name = Path(robot).name
         self.scene3d.stop_weather_audio()
         self.scene3d.show_activity(f"正在激活结构：{name}" if robot else "当前未选择结构")
@@ -2605,7 +2604,7 @@ class SettingsDialog(QDialog):
         sandbox_index = self.sandbox_box.findData(cfg.sandbox_mode)
         self.sandbox_box.setCurrentIndex(max(0, sandbox_index))
         model_form.addRow("Shell 沙箱", self.sandbox_box)
-        self.session_log = QCheckBox("保存会话转录（~/.mybot/sessions）")
+        self.session_log = QCheckBox("保存会话转录（.mybot/sessions）")
         self.session_log.setChecked(bool(cfg.session_log))
         model_form.addRow(self.session_log)
         model_form.addRow(_label("密钥只读取环境变量，窗口不保存也不显示它。", secondary=True))
