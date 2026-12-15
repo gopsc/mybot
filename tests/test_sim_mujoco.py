@@ -1,4 +1,5 @@
 """Backend selection works without MuJoCo; integration tests require the extra."""
+import math
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -57,6 +58,30 @@ def test_drop_and_settle():
     assert abs(world.vy) < 0.01
     assert abs(world.roll) + abs(world.pitch) < 0.01
     assert world.t == pytest.approx(1.6)
+
+
+def test_mujoco_honours_per_joint_rate_overrides():
+    pytest.importorskip("mujoco")
+    text = (DEMO / "spider_world.toml").read_text(encoding="utf-8")
+    spec = parse_world_spec(text.replace("[physics]", '[physics]\nbackend = "mujoco"'))
+    joints = list(spec.shape.joints)
+    joints[0] = replace(joints[0], max_rate=45.0)
+    joints[12] = replace(joints[12], max_rate=30.0)
+    spec = replace(spec, shape=replace(spec.shape, joints=tuple(joints)))
+    world = build_rig_from_spec(
+        spec, structure=(DEMO / "spider_sim.sql").read_text(encoding="utf-8")).world
+    engine = world._engine
+    axes = {joint.index: k for k, joint in enumerate(engine.axes)}
+    before = math.degrees(engine.data.ctrl[axes[0]])
+    before_default = math.degrees(engine.data.ctrl[axes[1]])
+    world.set_joint(0, 180)   # override 45 deg/s
+    world.set_joint(1, 90)    # inherits physics.max_rate = 180 deg/s
+    world.set_joint(12, 120)  # non-actuated gimbal joint, override 30 deg/s
+    world.step(0.1)
+    assert math.degrees(engine.data.ctrl[axes[0]]) - before == pytest.approx(4.5, abs=1e-4)
+    assert (math.degrees(engine.data.ctrl[axes[1]]) - before_default
+            == pytest.approx(18.0, abs=1e-4))
+    assert world.joints[12] == pytest.approx(93.0, abs=1e-4)
 
 
 def test_axis_conventions_and_isolation():

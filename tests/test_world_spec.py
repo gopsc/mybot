@@ -118,7 +118,21 @@ def test_a_minimal_spec_parses():
     assert spec.name == "unit"
     assert len(spec.shape.joints) == 1
     assert spec.shape.joints[0].id == "a"
+    assert spec.shape.joints[0].max_rate is None
     assert spec.shape.neutrals == [0.0]
+
+
+def test_a_joint_can_override_the_world_rate_limit():
+    spec = parse_world_spec(MINIMAL.replace('role = "hip"',
+                                             'role = "hip"\nmax_rate = 45.5'))
+    assert spec.shape.joints[0].max_rate == 45.5
+
+
+@pytest.mark.parametrize("value", ["-1", '"fast"', "true", "inf", "100001"])
+def test_a_joint_rate_limit_is_strictly_validated(value):
+    text = MINIMAL.replace('role = "hip"', f'role = "hip"\nmax_rate = {value}')
+    with pytest.raises(WorldSpecError, match="max_rate"):
+        parse_world_spec(text)
 
 
 MODEL = 'model_version = 1\n[parts.pot]\nprimitive = "cylinder"\n'
@@ -623,6 +637,14 @@ def test_the_structure_owns_the_joint_count():
     merged = apply_structure(parse_world_spec(STRUCT_SPEC), PHYSICAL_STRUCTURE,
                              bus_map={"i2c-1": "sim://spider"})
     assert [joint.id for joint in merged.shape.joints] == ["s1", "s2"]
+
+
+def test_a_structure_keeps_a_joint_rate_override():
+    spec = parse_world_spec(STRUCT_SPEC.replace('role = "hip"',
+                                                 'role = "hip"\nmax_rate = 42'))
+    merged = apply_structure(spec, PHYSICAL_STRUCTURE,
+                             bus_map={"i2c-1": "sim://spider"})
+    assert [joint.max_rate for joint in merged.shape.joints] == [42.0, None]
 
 
 def test_a_spec_may_not_invent_a_joint():

@@ -21,6 +21,42 @@ def test_sim_i2c_sensor_reflects_world_pose():
     assert len(before) == 4 and len(after) == 4
 
 
+def test_per_joint_rate_overrides_the_world_default():
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import parse_world_spec
+
+    spec = parse_world_spec('''
+        spec_version = 1
+        name = "rates"
+        [physics]
+        max_rate = 180.0
+        [[joints]]
+        id = "slow"
+        index = 0
+        neutral = 0.0
+        role = "aux"
+        max_rate = 30.0
+        [[joints]]
+        id = "default"
+        index = 1
+        neutral = 0.0
+        role = "aux"
+        [[joints]]
+        id = "frozen"
+        index = 2
+        neutral = 0.0
+        role = "aux"
+        max_rate = 0.0
+    ''')
+    world = build_rig_from_spec(spec).world
+    for index in range(3):
+        world.set_joint(index, 90)
+    world.step(0.1)
+    assert world.joints[0] == pytest.approx(3.0)
+    assert world.joints[1] == pytest.approx(18.0)
+    assert world.joints[2] == pytest.approx(0.0)
+
+
 def test_sim_servo_write_sets_target_and_step_moves_joint():
     hal = HALManager()
     handle = hal.call("i2c_open", "sim://servo")

@@ -301,6 +301,9 @@ class SimWorld:
     # (vx, vz, yaw_rate) commanded by a sim-only MotionSim. The hold stays
     # active until the script writes zero to the same axis.
     _motion_hold: tuple | None = field(default=None, init=False, repr=False, compare=False)
+    # Per-joint max_rate overrides (joint index -> deg/s); absent indexes use
+    # the world-wide self.max_rate.
+    _joint_rate_overrides: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     # Driver threads write targets while the scene clock steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
@@ -308,6 +311,9 @@ class SimWorld:
         self._init_weather()
         if self.shape is None:
             self.shape = SPIDER_SHAPE
+        self._joint_rate_overrides = {joint.index: joint.max_rate
+                                      for joint in self.shape.joints
+                                      if joint.max_rate is not None}
         if self.joints is None:
             ordered = sorted(self.shape.joints, key=lambda joint: joint.index)
             if [joint.index for joint in ordered] != list(range(len(ordered))):
@@ -462,16 +468,21 @@ class SimWorld:
             return max(heights)
         return sum(heights) / len(heights)
 
+    def joint_max_rate(self, index):
+        """Angular speed limit (deg/s) for a joint: its own override or the world default."""
+        return self._joint_rate_overrides.get(int(index), self.max_rate)
+
     def _advance_joints(self, span):
-        limit = self.max_rate * span
         for index, current in enumerate(self.joints):
             target = self.targets[index] if index < len(self.targets) else current
+            limit = self.joint_max_rate(index) * span
             self.joints[index] = current + max(-limit, min(limit, target - current))
 
     def step(self, dt=None):
         """Advance one world using the selected backend.
 
-        On the default kinematic backend, joints move toward targets at ``max_rate``; gravity pulls the body down
+        On the default kinematic backend, joints move toward targets at their
+        ``max_rate`` (per-joint override, else the world default); gravity pulls the body down
         while leg extension defines the support height; left/right and
         front/back support differences produce damped roll/pitch. Horizontal
         velocity decays with friction. Fixed 120 Hz substeps keep it stable.

@@ -93,7 +93,7 @@
 | `physics.model` | str | `quadruped_kinematic` | 轻量支撑算法；`static_support` 仅供 `kinematic` 使用 |
 | `physics.gravity/friction` | float | `9.81/2.5` | 对齐 `SimWorld` |
 | `physics.substep_hz` | float | `120` | 固定子步。**MuJoCo 后端另设 500 Hz 数值稳定性下限**：实际步长取 `1 / max(500, substep_hz)`，不改变外层 `dt`（见 §4.2） |
-| `physics.max_rate` | float | `180.0` | 关节角速度上限（deg/s） |
+| `physics.max_rate` | float | `180.0` | 世界默认关节角速度上限（deg/s）；关节自己的 `max_rate` 优先 |
 | `physics.stance_tolerance` | float | `0.003` | 落足判定 |
 | `physics.hip_arm/limb/body_drop` | float | `0.080/0.068/0.10` | 连杆尺寸（米） |
 | `physics.splay` | float | `10.0` | 中立姿态外倾角（deg） |
@@ -105,7 +105,7 @@
 
 在仓库根目录执行 `python -m pip install -e ".[mujoco]"`。将 `demos/multi_model_world.toml` 中的 `[physics]` 下的 `backend` 改为 `"mujoco"`，用 `--world demos/multi_model_world.toml` 加载场景；不需要修改共享物体文件。单模型旧入口仍支持直接设置后端。未指定仍走 `kinematic`，显式指定但依赖不可用会报错，不回退。
 
-- `pymybot/mujoco_backend.py` 根据 `legs`、`hip_arm`、`limb`、`splay` 和 `stand_height` 生成浮动机身和每腿两个铰链。Y 向上，地面为 Y=0，长度用米，姿态用弧度，舵机读数用度。`max_rate` 限制位置指令变化率，不硬截实际速度。`friction` 在此后端是地面滑动摩擦系数，不是轻量模型的速度衰减率。
+- `pymybot/mujoco_backend.py` 根据 `legs`、`hip_arm`、`limb`、`splay` 和 `stand_height` 生成浮动机身和每腿两个铰链。Y 向上，地面为 Y=0，长度用米，姿态用弧度，舵机读数用度。`max_rate`（或关节自己的 `max_rate`）限制位置指令变化率，不硬截实际速度。`friction` 在此后端是地面滑动摩擦系数，不是轻量模型的速度衰减率。
 - 每次 `step(dt)` 等分为不超过 `1 / max(500, substep_hz)` 秒的小步。500 Hz 是本实现的数值稳定性设置，不改变外层时钟。机身尺寸参考蜘蛛示例；质量、伺服增益、扭矩限制和接触参数是演示假设，未按真机标定。
 - 不使用 `body_drop`、`ground_height`、`stance_tolerance` 等轻量支撑规则；非空 `support_groups` 与 MuJoCo 不兼容，带 `rigid_body` 的模型可保留旧 `static_support` 配置供轻量预览。主机器人与声明碰撞体的实例共用求解器；模型可选双指物理爪夹，云台仍限速更新，无机器人自碰撞。MuJoCo 第一人称 PNG 需要可用的离屏 OpenGL 上下文。抓图时复制当前模型和关节状态，不推进时钟。相机随机身旋转，云台中位朝局部 -Z，正向水平舵量绕 +Y；水平安装偏移取 `view.gimbal.position` 的 X/Z，高度、焦距、俯仰校准和近裁剪取 `camera`。轻量后端仍用原 Pillow 相机。
 - 验证：`python -m pytest -q tests/test_sim_mujoco.py`。未装可选依赖时，动力学测试跳过。
@@ -159,6 +159,7 @@ INSERT INTO RainSensor (name, I2C, address) VALUES ('rain', '$i2c-sim', '0x31');
 | `mirror` | bool | 否 `false` | 该关节是否前向安装，取代 `THIGH_MIRROR` |
 | `leg` | str | 否 | 所属 leg id；`gimbal_*` 与 `aux` 可省略 |
 | `limits` | `[float,float]` | 否 | 角度钳制；不写则不钳制（由驱动侧保留钳制职责） |
+| `max_rate` | float | 否 | 该关节的角速度上限（deg/s，`0`–`100000`）；不写则继承 `[physics].max_rate`。适用于腿部、云台与 `aux` 关节，以及 kinematic 和 MuJoCo 两个后端；`0` 冻结该关节 |
 
 ### 4.4 `[[legs]]`
 

@@ -392,7 +392,8 @@ class MujocoBackend:
         span = dt / count
         self.model.opt.timestep = span
         d = self.data
-        rate = math.radians(world.max_rate * span)
+        rates = [math.radians(world.joint_max_rate(joint.index) * span)
+                 for joint in self.axes]
         hold = world._motion_hold if self.free else None
         for _ in range(count):
             if hold is not None:
@@ -407,14 +408,15 @@ class MujocoBackend:
                 target = math.radians(raw - self.zeros[k])
                 low, high = self.model.actuator_ctrlrange[k]
                 delta = min(high, max(low, target)) - d.ctrl[k]
+                rate = rates[k]
                 d.ctrl[k] += max(-rate, min(rate, delta))
             self.mj.mj_step(self.model, d)
         # mj_step leaves derived transforms and contacts at the pre-integration pose.
         self.mj.mj_forward(self.model, d)
         self._publish(world)
-        limit = world.max_rate * dt
         for i, value in enumerate(world.joints):
             if i not in self.dynamic_indices:
+                limit = world.joint_max_rate(i) * dt
                 world.joints[i] += max(-limit, min(limit, world.targets[i] - value))
 
     def _publish(self, world):

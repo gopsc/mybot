@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `[[joints]]` accepts an optional `max_rate` (deg/s) to override
+  `[physics].max_rate` for that joint. It applies to leg, gimbal and `aux`
+  joints on both the kinematic and MuJoCo backends, survives structure merging
+  and instance scaling, and leaves joints without the field on the world
+  default.
 - Scene primary instances (`primary = "..."`) accept `scale` just like passive
   instances. Scaling a primary scales its 3D geometry, articulated parts, camera
   mount and physics lengths on both kinematic and MuJoCo backends, so the

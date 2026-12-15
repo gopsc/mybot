@@ -151,6 +151,10 @@ class JointSpec:
     # pose has to go through it too, or standing still and taking an action
     # would be measured in two different units.
     offset: float = 0.0
+    # Optional per-joint angular rate limit (deg/s). ``None`` inherits
+    # ``[physics].max_rate``; an explicit value lets one joint turn faster or
+    # slower than the body's default on both simulation backends.
+    max_rate: float | None = None
 
 
 @dataclass(frozen=True)
@@ -393,7 +397,8 @@ _STATE_KEYS = ("x", "y", "z", "yaw", "roll", "pitch")
 _PHYSICS_KEYS = ("backend", "model", "gravity", "friction", "substep_hz", "max_rate",
                  "stance_tolerance", "hip_arm", "limb", "body_drop", "splay",
                  "stand_height", "ground_height", "support_groups")
-_JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "offset")
+_JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "offset",
+               "max_rate")
 _LEG_KEYS = ("id", "yaw", "hip_x", "hip_z", "joints")
 _DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base",
                 "temperature", "humidity", "pressure", "lux", "max_speed", "max_yaw_rate")
@@ -535,10 +540,15 @@ def _parse_joints(raw, limits, where):
             if values[0] > values[1]:
                 raise WorldSpecError(f"{where}[{position}].limits must be ordered low, high")
             limits_pair = values
+        rate = item.get("max_rate")
+        if rate is not None:
+            rate = _number(rate, f"{where}[{position}].max_rate",
+                           minimum=0.0, maximum=100000.0)
         joints.append(JointSpec(id=joint_id, index=index, neutral=neutral, role=role,
                                 mirror=mirror, leg=leg, limits=limits_pair,
                                 offset=_number(item.get("offset", 0.0),
-                                               f"{where}[{position}].offset")))
+                                               f"{where}[{position}].offset"),
+                                max_rate=rate))
     if sorted(seen_indexes) != list(range(len(joints))):
         raise WorldSpecError(f"{where} indexes must be unique and cover 0..{len(joints) - 1}")
     return tuple(joints)
@@ -1600,7 +1610,8 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
         # The structure owns the mechanical zero: it is a property of the build.
         offset = _structure_offset(offset_text)
         joints.append(JointSpec(id=name, index=joint_index, neutral=neutral, role=role,
-                                mirror=mirror, leg=leg, limits=limits, offset=offset))
+                                mirror=mirror, leg=leg, limits=limits, offset=offset,
+                                max_rate=declared.max_rate if declared is not None else None))
 
     # Keep the joint list in index order so it reads like the joint array.
     joints.sort(key=lambda joint: joint.index)
