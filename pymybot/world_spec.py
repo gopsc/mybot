@@ -1006,7 +1006,7 @@ def _passive_robot_view(spec, parts):
     """
     view, shape = spec.view, spec.shape
     mount = view.parts.get("gimbal", {})
-    if not shape.legs and mount.get("primitive") != "gimbal_2dof":
+    if not shape.legs and not mount:
         return view
     nodes = dict(view.articulated_parts)
 
@@ -1033,9 +1033,12 @@ def _passive_robot_view(spec, parts):
         hip = shape.joint_by_id(leg.joints[0])
         thigh = shape.joint_by_id(leg.joints[1])
         claw = shape.joint_by_id(leg.joints[2])
-        # Joint readbacks use the servo mount direction. Undo a mirrored mount
-        # on the rendered axis; the claw's two fingers split one servo in half.
-        hip_axis = "-y" if hip.mirror else "y"
+        # The servo driver already reverses a backwards-mounted servo
+        # (max < 0) before its angle reaches the joint array, so the readback
+        # carries the mount direction. Negating the hip axis here would cancel
+        # that reversal and swing the mirrored legs (lb/rf in the spider) the
+        # wrong way. The claw's two fingers split one servo in half.
+        hip_axis = "y"
         knee_axis = "-z" if thigh.mirror else "z"
         opening = claw.neutral / 2
         length = (p.claw or {}).get("length", 0.026)
@@ -1063,7 +1066,11 @@ def _passive_robot_view(spec, parts):
             add(key + side, (0, -length / 2, 0), (0.007, length, 0.01), "#94a3b8",
                 parent=finger, texture=key + side)
 
-    if mount.get("primitive") == "gimbal_2dof":
+    if mount:
+        # Older robot models name the gimbal as a plain cube placeholder (the
+        # remote spider spec does). The dedicated two-axis assembly is what
+        # the active renderer draws, so expand it here and drop the raw part.
+        parts.pop("gimbal", None)
         joints = {j.role: j for j in shape.joints}
         yaw_joint, pitch_joint = joints.get("gimbal_yaw"), joints.get("gimbal_pitch")
         yaw_rest = yaw_joint.neutral - 90 if yaw_joint else 0

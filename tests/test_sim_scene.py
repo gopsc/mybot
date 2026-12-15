@@ -133,6 +133,74 @@ def test_structured_spider_instance_drives_pose_and_joints_in_both_views():
     assert angle(rest["rest:rb.thigh"]["quat"], lifted["rest:rb.thigh"]["quat"]) == pytest.approx(20.0, abs=0.01)
 
 
+def test_structured_spider_mirrored_hips_splay_outward():
+    """Backwards-mounted hips (lb/rf) already carry the reversal in the joint
+    reading; the rendered hip axis must not undo it again, or those two legs
+    swing inward while rb/lf swing outward for the same stand command."""
+    pytest.importorskip("numpy")
+    from pymybot.mujoco_camera import _part_transforms
+
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    rig = build_rig_from_spec(load_world_spec(demo / "hero_world.toml"))
+    child = rig.world.instance_worlds["spider"]
+    nodes = child.articulated_parts()
+    joints = [joint.neutral for joint in child.shape.joints]
+    # std.mt commands 45 on all hips; s3/s7 read back reversed (135).
+    for joint_id, value in (("s1", 45), ("s3", 135), ("s5", 45), ("s7", 135)):
+        joints[child.shape.joint_index(joint_id)] = value
+    poses = {part["id"]: pos for part, pos, _rot in _part_transforms(nodes, joints)}
+    for leg in child.shape.legs:
+        thigh = poses[f"rest:{leg.id}.thigh"]
+        dx, dz = thigh[0] - leg.hip_x, thigh[2] - leg.hip_z
+        assert dx * leg.hip_x > 0 and abs(dx) > 0.03, f"{leg.id} hip swung the wrong way"
+        assert dz * leg.hip_z > 0 and abs(dz) > 0.03, f"{leg.id} hip swung the wrong way"
+        assert poses[f"rest:{leg.id}.palm"][1] < thigh[1]
+
+
+def test_passive_structured_spider_accepts_a_cube_gimbal_placeholder():
+    """The remote spider model declares [view.gimbal] primitive = "cube" (an
+    old placeholder). A structured passive instance still expands the two-axis
+    gimbal assembly and drops the placeholder part, matching the active view."""
+    np = pytest.importorskip("numpy")
+    from pymybot.mujoco_camera import _part_transforms
+    from pymybot.world_spec import parse_world_spec
+
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    original = (demo / "sim_spider" / "spider_world.toml").read_text(encoding="utf-8")
+    assert 'primitive = "gimbal_2dof"' in original
+    cube_model = original.replace('primitive = "gimbal_2dof"', 'primitive = "cube"')
+    scene = (demo / "hero_world.toml").read_text(encoding="utf-8")
+
+    def resolve(path):
+        if path == "sim_spider/spider_world.toml":
+            return cube_model
+        return (demo / path).read_text(encoding="utf-8")
+
+    spec = parse_world_spec(scene, model_resolver=resolve,
+                            structure_resolver=lambda path: demo / path)
+    rig = build_rig_from_spec(spec)
+    item = next(i for i in rig.world.snapshot()["scene"]["instances"] if i["id"] == "spider")
+    assert set(item["parts"]) == {"body", "sensor_pod"}
+    nodes = item["articulatedParts"]
+    visible = {node["id"] for node in nodes if node.get("primitive")}
+    assert {"rest:gimbal.base", "rest:gimbal", "rest:gimbal.lens"} <= visible
+    child = rig.world.instance_worlds["spider"]
+    by_role = {joint.role: joint for joint in child.shape.joints}
+    joints = [joint.neutral for joint in child.shape.joints]
+    lens_neutral = next(pos for part, pos, _rot in _part_transforms(nodes, joints)
+                        if part["id"] == "rest:gimbal.lens")
+    yawed = list(joints)
+    yawed[by_role["gimbal_yaw"].index] += 35
+    lens_yawed = next(pos for part, pos, _rot in _part_transforms(nodes, yawed)
+                      if part["id"] == "rest:gimbal.lens")
+    pitched = list(joints)
+    pitched[by_role["gimbal_pitch"].index] += 30
+    lens_pitched = next(pos for part, pos, _rot in _part_transforms(nodes, pitched)
+                        if part["id"] == "rest:gimbal.lens")
+    assert np.linalg.norm(lens_yawed - lens_neutral) > 0.005
+    assert np.linalg.norm(lens_pitched - lens_neutral) > 0.005
+
+
 def test_the_camera_draws_the_calibration_scene_props():
     """The calibration targets reach both the scene snapshot and the camera."""
     rig = build_rig_from_spec(load_world_spec(CALIBRATION))
