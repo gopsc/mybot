@@ -764,9 +764,13 @@ View3D {
 
     OrbitCameraController {
         id: orbitController
+        objectName: "orbitController"
         anchors.fill: parent
         camera: camera
         origin: orbit
+        // Orbit and zoom stay available, but the view may not be panned away
+        // from the pivot: the camera always follows the robot.
+        panEnabled: false
     }
 
     // A world states where its camera stands, but the controller owns the

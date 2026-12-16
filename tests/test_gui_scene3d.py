@@ -391,6 +391,25 @@ def test_orbit_camera_stays_above_ground(monkeypatch):
     app.processEvents()
 
 
+def test_orbit_camera_panning_is_disabled(monkeypatch):
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from pymybot.gui.scene3d import _QML
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    root = component.create()
+    assert root is not None, component.errorString()
+    controller = root.findChild(QObject, "orbitController")
+    assert controller is not None
+    assert controller.property("panEnabled") is False
+    assert controller.property("mouseEnabled") is True
+    root.deleteLater()
+    app.processEvents()
+
+
 class _Recorder:
     """Records the properties the scene pushes, without a real Qt canvas."""
 
