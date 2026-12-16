@@ -405,7 +405,7 @@ def test_hero_side_move_scripts_strafe_continuously_until_stand_stops(scale, scr
     # The real displacement comes from motion.right in the simulator world;
     # the script only animates the legs and refreshes that hold each row.
     assert abs(forward) < 0.02
-    assert side == pytest.approx(side_sign * 0.8, abs=0.03)
+    assert side == pytest.approx(side_sign * 0.4, abs=0.02)
     assert abs(math.remainder(world.yaw - start[3], math.tau)) < math.radians(0.5)
     assert elapsed == pytest.approx(1.2, abs=1e-9)
     assert frames == 80
@@ -414,7 +414,7 @@ def test_hero_side_move_scripts_strafe_continuously_until_stand_stops(scale, scr
     raw = motion.i2c_read(0x30, 6)
     right = (raw[2] << 8) | raw[3]
     assert (right - 0x10000 if right & 0x8000 else right) / 100.0 == pytest.approx(
-        -side_sign * 0.6, abs=0.02)
+        -side_sign * 0.3, abs=0.02)
     # Release/finish clears the lateral hold at once and returns to stand pose.
     before_stand = (world.x, world.z, world.yaw)
     _run_hero_script(world, device, STAND, dt, motion)

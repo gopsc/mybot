@@ -34,7 +34,7 @@
     `step_distance` 限制）；`left-move.mt` / `right-move.mt` 是按住 `a`/`d`
     （`mode = "keep"`、`final = "hero/stand.mt"`）时循环执行的 `@while(1==1)`
     侧移动作（20 行 × 60 ms 左右腿交替抬膝，左移抬左腿、右移抬右腿），每行刷新
-    `motion.right = -0.6` / `0.6` 持续刷新运动，因此按住期间人物持续向对应侧移动；
+    `motion.right = -0.3` / `0.3` 持续刷新运动，因此按住期间人物持续向对应侧移动；
     松开后 keep 事件立即取消循环并由 `stand.mt` 清零侧向保持；
   - `motion.height`：离地高度；
   - `steer.yaw_rate`（或 `steer.left` / `steer.right`）：偏航角速度（deg/s，正值左转）；
@@ -57,8 +57,8 @@
 | `hero_sim.sql` | 仿真结构：`sim://hero` UART + 6 路 SCSCL、同一总线上的 `I2C` + `Motion` + `Steer` 表、`Timer beat` |
 | `scripts/walk.mt` | `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态，每行 `motion.forward = 0.6`）；按住 `w` 持续向前移动，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
 | `scripts/backward.mt` | 与 `walk.mt` 类似的后退循环：每行 `motion.forward = -0.6`；按住 `s` 持续后退，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
-| `scripts/left-move.mt` | `@while(1==1)` 持续左移循环：20 行 × 60 ms 左右腿交替抬膝（左腿先抬，无同时抬双脚预备动作）+ 每行 `motion.right = -0.6`（按键 `a`，keep 松开停止；实际位移由模拟器 motion 器件提供） |
-| `scripts/right-move.mt` | `@while(1==1)` 持续右移循环：20 行 × 60 ms 左右腿交替抬膝（右腿先抬，无同时抬双脚预备动作）+ 每行 `motion.right = 0.6`（按键 `d`，keep 松开停止；实际位移由模拟器 motion 器件提供） |
+| `scripts/left-move.mt` | `@while(1==1)` 持续左移循环：20 行 × 60 ms 左右腿交替抬膝（左腿先抬，无同时抬双脚预备动作）+ 每行 `motion.right = -0.3`（按键 `a`，keep 松开停止；实际位移由模拟器 motion 器件提供） |
+| `scripts/right-move.mt` | `@while(1==1)` 持续右移循环：20 行 × 60 ms 左右腿交替抬膝（右腿先抬，无同时抬双脚预备动作）+ 每行 `motion.right = 0.3`（按键 `d`，keep 松开停止；实际位移由模拟器 motion 器件提供） |
 | `scripts/left-turn.mt` | 保留的持续左转循环：20 行 × 60 ms 交替抬膝 + 每行 `steer.yaw_rate = 100°/s`（当前未绑定按键） |
 | `scripts/right-turn.mt` | 保留的持续右转循环：20 行 × 60 ms 交替抬膝 + 每行 `steer.yaw_rate = -100°/s`（当前未绑定按键） |
 | `scripts/attack.mt` | 持矛突刺纯视觉动作（按键 `j`），不改机身位姿 |

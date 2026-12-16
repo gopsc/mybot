@@ -46,7 +46,7 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Hero strafes while `a`/`d` is held.** New `left-move.mt` / `right-move.mt`
   are continuous `@while(1==1)` loops of the alternating 20-row knee-lift
   animation (left leg leads leftward, right leg leads rightward) with per-row
-  `motion.right = -0.6` / `0.6 m/s`. The actual sideways movement comes only
+  `motion.right = -0.3` / `0.3 m/s`. The actual sideways movement comes only
   from the simulator `motion` device; the scripts just animate the legs and
   refresh the hold. The `a`/`d` events use `mode = "keep"` and
   `final = "hero/stand.mt"`, so releasing the key cancels the loop immediately
