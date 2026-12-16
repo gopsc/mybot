@@ -34,10 +34,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only control how quickly the fixed step completes. Hero `walk.mt` and spider
   `walk-drive.mt` write `motion.forward` only on the first row (`?` on later
   rows) and clear it on the last row.
-- **Hero walks one step per action.** `demos/sim_hero/scripts/walk.mt` is now
-  a single 7-row, 0.84 s step plus a short settle row. Its `motion.forward`
-  speed is `0.12 m/s` so the fixed 0.1 m step lasts the whole walking period
-  (about 0.83 s) and stops automatically when the single step finishes.
+- **Hero walks continuously while `w` is held.** `demos/sim_hero/scripts/walk.mt`
+  is an `@while(1==1)` loop of the alternating 14-row gait cycle; each row
+  refreshes `motion.forward = 0.115 m/s` so the hero moves continuously for the
+  whole key hold. `keep` bindings now cancel the in-flight repetition
+  immediately on key release and then run the configured `final` finish script
+  (`hero/stand.mt`), which clears motion/steer holds and stops the hero at once.
+  Window focus loss cancels the keep run without running `final`; switching
+  targets also cancels in-flight keep main runs.
 - **Model-direction alignment for `motion`.** New optional `motion` device
   parameters `heading_offset` (degrees, default `0`) and `yaw_invert` (default
   `false`). The hero model (+Z forward) sets `heading_offset = 90` and

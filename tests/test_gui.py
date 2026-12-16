@@ -2192,8 +2192,9 @@ def test_keep_binding_refires_only_after_its_run_completes(ui, tmp_path, monkeyp
     completions.pop()(None, None)  # the run ended, the key is still held
     assert started() == ["a.mt", "a.mt"]
     app.bindings._release("Ctrl+Alt+Shift+9")
+    assert client.cancelled == [2]  # release cancels the in-flight repetition
     assert started() == ["a.mt", "a.mt"]
-    completions.pop()(None, None)  # the last repetition ended, so the final runs
+    completions.pop()(None, None)  # the cancelled run returns, so the final runs
     assert started() == ["a.mt", "a.mt", "b.mt"]
     completions.pop()(None, None)
     assert started() == ["a.mt", "a.mt", "b.mt"]

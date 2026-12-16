@@ -24,6 +24,7 @@ WALK = (ROOT / "demos" / "sim_hero" / "scripts" / "walk.mt").read_text(encoding=
 TURN_LEFT = (ROOT / "demos" / "sim_hero" / "scripts" / "left-turn.mt").read_text(encoding="utf-8")
 TURN_RIGHT = (ROOT / "demos" / "sim_hero" / "scripts" / "right-turn.mt").read_text(encoding="utf-8")
 ATTACK = (ROOT / "demos" / "sim_hero" / "scripts" / "attack.mt").read_text(encoding="utf-8")
+STAND = (ROOT / "demos" / "sim_hero" / "scripts" / "stand.mt").read_text(encoding="utf-8")
 BASIC = ROOT / "tests" / "fixtures" / "basic"
 SERVOS = {"left_hip": 1, "left_knee": 2, "left_foot": 3,
           "right_hip": 4, "right_knee": 5, "right_foot": 6}
@@ -220,10 +221,20 @@ def _write_motion(motion, name, param, cell):
     motion.i2c_write(0x30, [register, *_motion_word(value)])
 
 
-def _run_hero_script(world, device, text, dt, motion=None):
-    matrix = parse_matrices(text)[0]
+def _loop_matrix(text):
+    """Extract the repeating body of a ``@while(1==1)`` walk script."""
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines)
+                 if line.strip().startswith("left_hip.position"))
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "@")
+    body = "@Action\n" + "\n".join(lines[start:end]) + "\n@\n"
+    return parse_matrices(body)[0]
+
+
+def _run_hero_matrix(world, device, matrix, dt, motion=None):
     columns = [head.split(".") for head in matrix.header]
     elapsed = 0.0
+    frames = 0
     for row in matrix.data:
         delay = 0.0
         for (name, param), cell in zip(columns, row):
@@ -239,6 +250,12 @@ def _run_hero_script(world, device, text, dt, motion=None):
         elapsed += delay / 1000.0
         for _ in range(round(delay / 1000.0 / dt)):
             world.step(dt)
+            frames += 1
+    return elapsed, frames
+
+
+def _run_hero_script(world, device, text, dt, motion=None):
+    elapsed, _frames = _run_hero_matrix(world, device, parse_matrices(text)[0], dt, motion)
     return elapsed
 
 
@@ -252,7 +269,8 @@ def _forward_side(world, start_pose, yaw):
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
-def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
+def test_hero_walk_loop_moves_continuously_until_stand_stops(scale):
+    assert "@while(1==1)" in WALK
     rig = build_rig_from_spec(_hero_scene("hero-scale", scale), structure=SQL)
     world = rig.world
     device = rig.device_on_bus("uart", "sim://hero")
@@ -261,13 +279,13 @@ def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
     for _ in range(120):
         world.step(dt)
     start = (world.x, world.y, world.z, world.yaw)
-    matrix = parse_matrices(WALK)[0]
+    matrix = _loop_matrix(WALK)
+    assert len(matrix.data) == 14
     waist_samples = []
     moving_frames = 0
-    elapsed = 0.0
+    columns = [head.split(".") for head in matrix.header]
     for row in matrix.data:
         delay = 0.0
-        columns = [head.split(".") for head in matrix.header]
         for (name, param), cell in zip(columns, row):
             if name == "beat":
                 delay = float(cell)
@@ -277,24 +295,27 @@ def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
                 _write_motion(motion, name, param, cell)
             else:
                 raise AssertionError(f"unexpected walk cell {name}.{param}={cell}")
-        elapsed += delay / 1000.0
         for _ in range(round(delay / 1000.0 / dt)):
             world.step(dt)
             waist_samples.append(world.joints[6])
             if world._motion_hold is not None:
                 moving_frames += 1
     forward, side = _forward_side(world, start, start[3])
-    # One action run is a single step: it moves one fixed 0.1 m continuously
-    # across the ~0.84 s walking period, not in a short burst.
-    assert forward == pytest.approx(0.1, abs=0.01)
+    # While the key is held the loop refreshes forward every row: the body
+    # moves continuously for the whole cycle with no stopped frames.
+    assert forward > 0.1
     assert abs(side) < 0.01
+    assert moving_frames == len(waist_samples)
+    assert world._motion_hold is not None
+    # The waist joint visibly sways side to side while walking.
+    assert max(waist_samples) - min(waist_samples) > 4.0
+    # Release/finish (stand.mt) stops the hold immediately and restores pose.
+    before_stand = (world.x, world.z)
+    _run_hero_script(world, device, STAND, dt, motion)
     assert world._motion_hold is None
-    assert moving_frames >= 40
-    assert 1.3 < elapsed < 1.9
+    assert (world.x, world.z) == pytest.approx(before_stand, abs=1e-9)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
     assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
-    # The waist joint visibly sways side to side while walking and settles.
-    assert max(waist_samples) - min(waist_samples) > 4.0
     # Actions drive visuals only; the height is never changed by legs.
     assert world.y == pytest.approx(start[1], abs=1e-9)
     snapshot = world.snapshot()
@@ -343,12 +364,14 @@ def test_hero_walk_after_turn_keeps_new_heading(scale):
         world.step(dt)
     _run_hero_script(world, device, TURN_LEFT, dt, motion)
     start = (world.x, world.y, world.z, world.yaw)
-    _run_hero_script(world, device, WALK, dt, motion)
+    _run_hero_matrix(world, device, _loop_matrix(WALK), dt, motion)
     forward, side = _forward_side(world, start, start[3])
-    assert forward == pytest.approx(0.1, abs=0.02)
+    assert forward == pytest.approx(0.188, abs=0.02)
     assert abs(side) < 0.02
     assert abs(math.remainder(world.yaw - start[3], math.tau)) < math.radians(2.0)
     assert world.y == pytest.approx(start[1], abs=1e-9)
+    _run_hero_script(world, device, STAND, dt, motion)
+    assert world._motion_hold is None
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
 
 

@@ -266,7 +266,8 @@ def test_keep_repeats_only_after_the_run_ends(app, tmp_path, monkeypatch):
     controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
     assert runner.scripts() == ["a.mt", "a.mt"]
 
-    # Releasing mid-run waits for the repetition to end, then runs the final.
+    # Without a cancel callback, release still queues the final until the
+    # current repetition returns (production callers pass a cancel callback).
     assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease)) is True
     assert runner.scripts() == ["a.mt", "a.mt"]
     controller.completed(runner.last_token())
@@ -315,14 +316,65 @@ def test_keep_press_during_final_resumes_the_loop(app, tmp_path, monkeypatch):
 def test_keep_without_final_just_stops(app, tmp_path, monkeypatch):
     window = QMainWindow()
     runner = Runner()
-    controller = BindingController(window, FakeScene(), runner)
+    cancelled = []
+    controller = BindingController(window, FakeScene(), runner, cancel=cancelled.append)
     controller.configure(keep_config(tmp_path), tmp_path)
     monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
 
     controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    token = runner.last_token()
     controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease))
-    controller.completed(runner.last_token())
+    assert cancelled == [token]
+    controller.completed(token)
     assert runner.scripts() == ["a.mt"]
+
+
+def test_keep_release_cancels_inflight_immediately_and_runs_final(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    cancelled = []
+    controller = BindingController(window, FakeScene(), runner, cancel=cancelled.append)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    first = runner.last_token()
+    assert runner.scripts() == ["a.mt"]
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease)) is True
+    # Release immediately cancels the in-flight continuous action; final runs
+    # as soon as the cancelled run returns, not after it finishes naturally.
+    assert cancelled == [first]
+    assert runner.scripts() == ["a.mt"]
+    controller.completed(first)
+    assert runner.scripts() == ["a.mt", "b.mt"]
+    final = runner.last_token()
+    # Releasing during the final action does not cancel the final itself.
+    controller.completed(final)
+    assert cancelled == [first]
+    assert runner.scripts() == ["a.mt", "b.mt"]
+
+
+def test_keep_release_during_final_does_not_cancel_final(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    cancelled = []
+    controller = BindingController(window, FakeScene(), runner, cancel=cancelled.append)
+    controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    first = runner.last_token()
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease))
+    controller.completed(first)
+    final = runner.last_token()
+    assert runner.scripts() == ["a.mt", "b.mt"]
+    # Press and release again while the final run is still in flight: the
+    # final is already the finish action, so it is not cancelled.
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease))
+    assert cancelled == [first]
+    controller.completed(final)
+    assert runner.scripts() == ["a.mt", "b.mt"]
 
 
 def test_release_is_recognised_when_a_modifier_goes_up_first(app, tmp_path, monkeypatch):
@@ -346,16 +398,19 @@ def test_release_is_recognised_when_a_modifier_goes_up_first(app, tmp_path, monk
 def test_losing_focus_drops_the_hold_without_a_final_run(app, tmp_path, monkeypatch):
     window = QMainWindow()
     runner = Runner()
-    controller = BindingController(window, FakeScene(), runner)
+    cancelled = []
+    controller = BindingController(window, FakeScene(), runner, cancel=cancelled.append)
     controller.configure(keep_config(tmp_path, 'final = "b.mt"\n'), tmp_path)
     monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
 
     controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress))
+    token = runner.last_token()
     # Qt never delivers the release for a key held across an alt-tab, so the
-    # hold has to be dropped without running a motion script behind the
+    # hold has to be cancelled without running a motion script behind the
     # operator's back.
     assert controller.eventFilter(window, QEvent(QEvent.Type.ApplicationDeactivate)) is False
-    controller.completed(runner.last_token())
+    assert cancelled == [token]
+    controller.completed(token)
     assert runner.scripts() == ["a.mt"]
 
 

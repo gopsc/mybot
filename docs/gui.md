@@ -161,18 +161,22 @@ pitch_var = "V"
   while the script is still running is not queued.
 - `mode = "keep"` repeats the script for as long as the key is held, but the
   next run only starts once the previous one finished, so a slow action never
-  accumulates a backlog. Releasing the key runs the optional `final` script
-  once whatever is in flight ends; if nothing is running, `final` runs
-  immediately. `final` requires `mode = "keep"`.
-- A hold that outlives the window's focus is dropped without running `final`:
-  Qt never delivers the release for a key held across an alt-tab, and starting
-  a motion script behind the operator's back is worse than stopping in place.
+  accumulates a backlog. The script may also be a continuous loop such as the
+  hero's `@while(1==1)` walk. **Releasing the key immediately cancels the
+  in-flight repetition**; the optional `final` finish script then runs as soon
+  as the cancelled run returns (or immediately when idle), clearing any motion
+  hold so continuous walking stops at once. `final` requires `mode = "keep"`.
+- A hold that outlives the window's focus is dropped and its in-flight keep run
+  is cancelled without running `final`: Qt never delivers the release for a key
+  held across an alt-tab, and starting a motion script behind the operator's
+  back is worse than stopping in place.
 - Triggers are skipped unless the simulator robot is active and hardware
   access is off. They never run concurrently with an agent turn or an editor
   script; a skipped camera event is not queued, and the first skipped run of a
   script is reported in the log.
-- Switching targets drops held keys and pending final actions and resets the
-  orbit baseline. An already dispatched run stays on its original instance.
+- Switching targets drops held keys and pending final actions, cancels in-flight
+  keep-mode main runs, and resets the orbit baseline. A dispatched `final` or
+  press-mode run stays on its original instance.
 - Open **工具 → 事件绑定…** to see the selected instance's rules and skipped
   entries. **复制路径** copies the model/configuration path. Reload (F5) after
   editing a local model; for dnfs, edit the source and use **同步 dnfs** first.

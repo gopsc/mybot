@@ -39,7 +39,7 @@ Source: 表现层插值与驱动语义以 `pymybot/sim.py`（`SimWorld._advance`
 
 - `MotionSim._encode/_decode` 负责 100 倍缩放与 16 位补码；写入钳位到器件的 `max_speed` / `max_yaw_rate`；
 - `command_velocity(forward=..., right=..., yaw_rate=..., step_distance=...)` 在写入时按当前 `world.yaw` 把机体前向/右向换算成世界系 `(vx, vz)` 并保存保持量；`step_distance > 0` 时线性部分累计走完该路程后自动清除，`yaw_rate` 保持不受影响；
-- **固定步进与脚本写法**：`motion` 器件每次收到非零 `+1/+3` 写入都开启一次新的固定步进；若动作后续行继续写同一个非零值，走完会再次触发下一步导致移动过远。动作脚本应只在首行写非零 `motion.forward/right`，后续行用 `?`（`actions.py` 对 `?` 调用设备但不传参数，`Motion.py` 不写寄存器），末行写 `0`。示例见 `walk-drive.mt` 与英雄 `walk.mt`；
+- **固定步进与脚本写法**：`motion` 器件每次收到非零 `+1/+3` 写入都开启一次新的固定步进；若动作后续行继续写同一个非零值，走完会再次触发下一步导致移动过远。**一次性**脚本（如 `walk-drive.mt`）只在首行写非零 `motion.forward/right`，后续行用 `?`（`actions.py` 对 `?` 调用设备但不传参数，`Motion.py` 不写寄存器），末行写 `0`；**按住持续行走**脚本（如英雄 `walk.mt`）在 `@while(1==1)` 循环体内每行写非零速度持续刷新，配合 `mode = "keep"` 事件，松开时立即取消并运行 `final` 清零运动；
 - **模型朝向对齐**：`motion` 器件还有 `heading_offset`（度，默认 0）与 `yaw_invert`（默认 false）。仿真器运动轴以 +X 为前进，而以 +Z 为正面的人物模型需配置 `heading_offset = 90`、`yaw_invert = true`，这样 `motion.forward/right` 与人物视觉前后左右一致，`steer.left`/`right` 与人物视觉左右一致；寄存器回读按同一逻辑坐标系换算。
 - `Motion.py` 只写动作里出现的轴，缺省列不会清除其他驱动持有的轴；`stop = 1`（或 `halt = 1`）一次清零 `+1/+3/+5`，不动 `+7`；`Steer.py` 的 `stop`/`halt` 只清零 `+5`；
 - 线性位移：`forward_dist = dx·cos(yaw) + dz·sin(yaw)`，`side = -dx·sin(yaw) + dz·cos(yaw)`；转向角 `dyaw = yaw_rate(rad/s) × 保持时间`（若持续写同一偏航量）。
@@ -127,7 +127,7 @@ N 行/周期，行延时 = T/N；四腿相位 p[leg] = {0, 0.25, 0.5, 0.75}
 | 腿序 | 24 排列（固定首条 6 种） | 示例按 `rb -> rf -> lb -> lf`，节奏均匀 |
 | 包络 | 梯形/正弦/平台 | 离散采样下梯形/平台通常更平滑 |
 | `step_distance` | 0.02–0.5 m（默认 0.1；0=连续） | 每次非零前进/侧向写入的固定移动距离；0.1 m 为“小步”默认 |
-| `motion.forward` | 0.05–1.0 m/s（受 `max_speed` 钳位） | 只决定完成 `step_distance` 的耗时；要让 0.1 m 覆盖整段步行 0.84 s，取约 `0.12 m/s`；`walk-drive.mt` 取 0.40，`hero/walk.mt` 取 0.12 |
+| `motion.forward` | 0.05–1.0 m/s（受 `max_speed` 钳位） | 单次写入时只决定完成 `step_distance` 的耗时；持续循环每行刷新时即为持续行走速度。`walk-drive.mt` 取 0.40，`hero/walk.mt` 循环取 0.115 |
 | `steer.yaw_rate` | ±5–30 °/s | 目标角度 = 角速度 × 有效时间，示例英雄 `±10°/s × 1.44 s ≈ 15°` |
 
 评分示例（按稳态每周期平均）：
@@ -145,12 +145,12 @@ score   = 目标位移/转角达成 - 0.5*lat - 0.03*|yaw 残差| - 惩罚(残�
 
 - `demos/sim_spider/scripts/walk-fl.mt`：16 行 × 50 ms = 0.8 s，腿序 `rb -> rf -> lb -> lf`，髋 `[58, 90]`（`dtheta = 32°`），抬腿大腿 26°，只写 `s1..s8` 与 `spk.delay`。**只写动作、不产生位移**。
 - `demos/sim_spider/scripts/walk-drive.mt`：在同样的步态行上增加 `motion.forward` 列，首行 `0.40 m/s` 触发一次固定 0.1 m 步进，中间行 `?` 不重复触发，末行 `0`。`spider_scene.sql` 的 Daemon 每轮执行一次固定小步。
-- `demos/sim_hero/scripts/walk.mt`：只走一步（7 行 × 120 ms = 0.84 s 步行视觉 + 800 ms 收步），首行 `motion.forward = 0.12` 使固定 0.1 m 在整个步行期间持续移动（约 0.83 s 完成并自动停下），中间行 `?`，末行回中立站姿并用 `?` 等待自动停下；`left-turn.mt`/`right-turn.mt` 增加 `steer.yaw_rate = ±10°/s`，末行清零；`stand.mt` 同时清零 `motion.forward/right` 与 `steer.yaw_rate`；`attack.mt` 只驱动视觉内部关节与腿部姿态，不改机身位姿。
+- `demos/sim_hero/scripts/walk.mt`：`@Action` 内 `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态），每行写 `motion.forward = 0.115` 刷新固定步进预算，按住按键期间机身连续移动不停止；`hero.toml` 的 `w` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开后 BindingController 立即取消循环脚本并调用 `stand.mt` 清零 `motion.forward/right` 与 `steer.yaw_rate`，角色马上停步回站姿。`left-turn.mt`/`right-turn.mt` 增加 `steer.yaw_rate = ±10°/s`，末行清零；`attack.mt` 只驱动视觉内部关节与腿部姿态，不改机身位姿。
 
 ## 5. 定稿检查清单
 
 1. [ ] 所有舵机指令在 `[abs(min), abs(max)]` 内，反向安装列已按驱动语义核对。
-2. [ ] 需要位移的脚本已声明/使用 `motion` / `steer` 驱动列；线性驱动只在首行写非零速度、后续行用 `?`、末行 `0`；不需要位移的纯动作脚本不含驱动列。
+2. [ ] 需要位移的脚本已声明/使用 `motion` / `steer` 驱动列；一次性脚本只在首行写非零速度、后续行用 `?`、末行 `0`，持续循环脚本每行刷新速度并由 keep 事件松开时的 `final` 清零；不需要位移的纯动作脚本不含驱动列。
 3. [ ] 目标变化速率不超过各关节 `joint_max_rate()`（`[[joints]].max_rate` 或 `[physics].max_rate`）。
 4. [ ] 50+ 周期仿真：位移/转角与 `motion` 参数一致、无残留 `_motion_hold`、关节平滑跟随、视觉范围合理。
 5. [ ] 循环首尾连续（Daemon 重复执行无跳变）；必要时保留 `spk.delay`/`beat.delay` 节拍列。

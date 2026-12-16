@@ -14,9 +14,11 @@ Two key modes are dispatched here, because both need the run's lifetime:
 ``keep``
     The action repeats for as long as the key is held, but the next run only
     starts once the previous one finished — the hold never queues runs. When
-    the key is released, one optional ``final`` action runs after whatever is
-    in flight ends. A run is therefore a token the controller tracks, and the
-    caller hands it back through :meth:`BindingController.completed`.
+    the key is released, an in-flight repetition is cancelled immediately (so
+    a continuous walking loop stops at once) and the optional ``final`` action
+    runs as soon as the cancelled run returns. A run is therefore a token the
+    controller tracks, and the caller hands it back through
+    :meth:`BindingController.completed`.
 
 ``BindingPanel`` is the read-only report of what the controller installed. The
 rule list is otherwise invisible: the log only prints how many rules loaded.
@@ -49,6 +51,9 @@ class _Hold:
     rule: object
     held: bool = False
     running: bool = False
+    running_final: bool = False
+    token: object | None = None
+    cancelled: bool = False
     want_final: bool = False
 
 
@@ -97,11 +102,12 @@ class BindingController(QObject):
     #: Emitted after the installed rules change, so a view can redraw.
     changed = Signal()
 
-    def __init__(self, window, scene, fire, *, poll_interval_ms=40, log=None):
+    def __init__(self, window, scene, fire, *, cancel=None, poll_interval_ms=40, log=None):
         super().__init__(window)
         self.window = window
         self.scene = scene
         self.fire = fire
+        self.cancel = cancel
         self.log = log
         self.rules = ()
         self.scripts_dir = None
@@ -167,18 +173,36 @@ class BindingController(QObject):
             # completion is the only thing that starts the next one.
             self._start(hold, rule.script)
 
+    def _cancel_hold(self, hold):
+        """Ask the caller to cancel a hold's in-flight non-final run."""
+        if hold.cancelled:
+            return
+        hold.cancelled = True
+        token = hold.token
+        if callable(self.cancel) and token is not None and token is not True and token is not False:
+            try:
+                self.cancel(token)
+            except Exception:
+                pass
+
     def _release(self, sequence, *, auto_repeat=False):
-        """End a hold on a real release, then run its final action once idle."""
+        """End a hold on a real release, cancelling the run and running final."""
         hold = self._holds.get(sequence) or self._carried_hold(sequence)
         if hold is None or not (hold.held or hold.want_final):
             return False
         if auto_repeat:
             return True  # Qt can send a synthetic release before a repeated press.
-        hold.held = False
+        was_held, hold.held = hold.held, False
         if hold.running:
-            hold.want_final = bool(hold.rule.final)
+            if was_held and not hold.running_final:
+                self._cancel_hold(hold)
+                hold.want_final = bool(hold.rule.final)
+            elif not hold.running_final:
+                hold.want_final = bool(hold.rule.final)
+            else:
+                hold.want_final = False
         elif hold.rule.final:
-            self._start(hold, hold.rule.final)
+            self._start(hold, hold.rule.final, final=True)
         else:
             hold.want_final = False
         return True
@@ -194,7 +218,7 @@ class BindingController(QObject):
                    if text.split("+")[-1] == pressed and (hold.held or hold.want_final)]
         return matches[0] if len(matches) == 1 else None
 
-    def _start(self, hold, script):
+    def _start(self, hold, script, *, final=False):
         """Run ``script`` for a hold and track its token; False when dropped."""
         rule = hold.rule
         target = rule if script == rule.script else replace(rule, script=script)
@@ -202,6 +226,9 @@ class BindingController(QObject):
         if not token:
             return False
         hold.running = True
+        hold.running_final = final
+        hold.token = token
+        hold.cancelled = False
         self._inflight[token] = hold
         return True
 
@@ -216,22 +243,36 @@ class BindingController(QObject):
         if hold is None:
             return
         hold.running = False
+        hold.running_final = False
+        hold.token = None
+        hold.cancelled = False
         if hold.held:
             hold.want_final = False
             self._start(hold, hold.rule.script)  # still held: next repetition
         elif hold.want_final:
             hold.want_final = False
-            self._start(hold, hold.rule.final)
+            self._start(hold, hold.rule.final, final=True)
 
     def _release_all(self):
-        """Drop every hold when the window loses focus, without a final run."""
+        """Drop every hold on focus loss, cancelling continuous runs."""
         for hold in self._holds.values():
             if hold.held or hold.want_final:
                 hold.held = False
                 hold.want_final = False
+                if hold.running and not hold.running_final:
+                    self._cancel_hold(hold)
                 self._note(f"{hold.rule.script}：窗口失去焦点，按住状态已清除")
 
     def _clear(self):
+        # Keep-mode runs may be continuous loops; do not orphan them when the
+        # rules or target instance are replaced.
+        for token, hold in list(self._inflight.items()):
+            if not hold.running_final:
+                try:
+                    self._cancel_hold(hold)
+                except Exception:
+                    pass
+        self._inflight.clear()
         app = QApplication.instance()
         if app is not None and self._filter_installed:
             app.removeEventFilter(self)

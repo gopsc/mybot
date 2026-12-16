@@ -7,8 +7,9 @@ variables plus the live camera direction to ``gui.run`` as one-shot vars.
 
 A key rule runs in one of two modes. ``press`` (the default) is one run per
 press: the action runs to completion on its own. ``keep`` repeats the action
-for as long as the key is held, but only after the previous run finished, and
-optionally runs one ``final`` action once the key is released. The rule is
+for as long as the key is held, but only after the previous run finished; when
+the key is released the in-flight repetition is cancelled immediately and the
+optional ``final`` action runs once the cancelled run returns. The rule is
 still data — the state machine lives in the GUI dispatcher.
 """
 from __future__ import annotations

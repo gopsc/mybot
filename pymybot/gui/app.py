@@ -318,7 +318,8 @@ class App(QMainWindow):
         self.center_tabs.setObjectName("centerTabs")
         self.center_tabs.setMinimumWidth(260)
         self.scene3d = RobotScene3D()
-        self.bindings = BindingController(self, self.scene3d, self._fire_binding, log=self._log)
+        self.bindings = BindingController(self, self.scene3d, self._fire_binding,
+                                          cancel=self._cancel_binding_run, log=self._log)
         self.bindings_panel = None
         self._event_instance = None
         self._legacy_bindings = (None, None)
@@ -749,6 +750,12 @@ class App(QMainWindow):
             self.bindings_panel.set_rules(self.bindings.rules, self.bindings.skipped,
                                           self.bindings.path)
 
+    def _cancel_binding_run(self, token):
+        """Cancel an in-flight keep binding run by its request token."""
+        client = self.serve
+        if client is not None:
+            client.cancel(token)
+
     def _fire_binding(self, rule, vars):
         """Dispatch a keyboard/camera binding on the active simulator robot.
 
@@ -787,7 +794,11 @@ class App(QMainWindow):
             self.bindings.completed(request_id)
             # ``rule.script`` is the normalized relative path text, not a Path.
             name = Path(rule.script).name
-            if error is not None:
+            cancelled = isinstance(error, RpcError) and error.code == CANCELLED
+            if cancelled:
+                if client is self.serve:
+                    self.scene3d.show_activity(f"绑定动作已停止：{name}", duration_ms=1500)
+            elif error is not None:
                 self._log(f"[binding] {rule.script}: {error}\n")
                 if client is self.serve:
                     self.scene3d.show_activity(f"绑定动作失败：{name}", duration_ms=2500)
