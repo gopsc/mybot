@@ -303,7 +303,7 @@ def test_hero_walk_loop_moves_continuously_until_stand_stops(scale):
     forward, side = _forward_side(world, start, start[3])
     # While the key is held the loop refreshes forward every row: the body
     # moves continuously for the whole cycle with no stopped frames.
-    assert forward > 0.1
+    assert forward == pytest.approx(0.98, abs=0.03)
     assert abs(side) < 0.01
     assert moving_frames == len(waist_samples)
     assert world._motion_hold is not None
@@ -355,11 +355,11 @@ def test_hero_turn_scripts_loop_continuously_without_double_foot_lift(scale, scr
     start = (world.x, world.y, world.z, world.yaw)
     elapsed, _frames = _run_hero_matrix(world, device, matrix, dt, motion)
     dyaw = math.remainder(world.yaw - start[3], math.tau)
-    assert direction * dyaw > math.radians(11.0)
-    assert direction * dyaw < math.radians(20.0)
+    assert direction * dyaw > math.radians(70.0)
+    assert direction * dyaw < math.radians(90.0)
     assert 1.0 < elapsed < 1.4
     assert world._motion_hold is not None
-    assert world._motion_hold[2] == pytest.approx(direction * math.radians(10.0), abs=0.02)
+    assert world._motion_hold[2] == pytest.approx(direction * math.radians(60.0), abs=0.02)
     assert abs(world.x - start[0]) < 0.01 * scale
     assert abs(world.z - start[2]) < 0.01 * scale
     assert world.y == pytest.approx(start[1], abs=1e-9)
@@ -387,7 +387,7 @@ def test_hero_walk_after_turn_keeps_new_heading(scale):
     start = (world.x, world.y, world.z, world.yaw)
     _run_hero_matrix(world, device, _loop_matrix(WALK), dt, motion)
     forward, side = _forward_side(world, start, start[3])
-    assert forward == pytest.approx(0.188, abs=0.02)
+    assert forward == pytest.approx(0.98, abs=0.03)
     assert abs(side) < 0.02
     assert abs(math.remainder(world.yaw - start[3], math.tau)) < math.radians(2.0)
     assert world.y == pytest.approx(start[1], abs=1e-9)

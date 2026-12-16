@@ -36,7 +36,7 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rows) and clear it on the last row.
 - **Hero walks continuously while `w` is held.** `demos/sim_hero/scripts/walk.mt`
   is an `@while(1==1)` loop of the alternating 14-row gait cycle; each row
-  refreshes `motion.forward = 0.115 m/s` so the hero moves continuously for the
+  refreshes `motion.forward = 0.6 m/s` so the hero moves continuously for the
   whole key hold. `keep` bindings now cancel the in-flight repetition
   immediately on key release and then run the configured `final` finish script
   (`hero/stand.mt`), which clears motion/steer holds and stops the hero at once.
@@ -44,7 +44,7 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   targets also cancels in-flight keep main runs.
 - **Hero turns continuously while `a`/`d` is held.** `left-turn.mt` and
   `right-turn.mt` are now continuous `@while(1==1)` loops of the alternating
-  20-row knee-lift animation with per-row `steer.yaw_rate = ±10°/s`; the old
+  20-row knee-lift animation with per-row `steer.yaw_rate = ±60°/s`; the old
   preliminary rows where both feet moved together before turning were removed.
   The `a`/`d` events use `mode = "keep"` and `final = "hero/stand.mt"`, so
   releasing the key cancels the loop immediately and clears the steering hold.
