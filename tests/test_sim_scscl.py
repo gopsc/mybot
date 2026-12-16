@@ -344,10 +344,14 @@ def test_hero_turn_scripts_loop_continuously_without_double_foot_lift(scale, scr
     matrix = _loop_matrix(script)
     assert len(matrix.data) == 20
     # The old two-feet preamble (both feet rotated at once) is gone: only one
-    # knee lifts at a time in the alternating turn loop.
+    # knee lifts at a time in the alternating turn loop. Left turn leads with
+    # the left knee; right turn leads with the right knee.
     for row in matrix.data:
         assert not (row[1] != "512" and row[4] != "512")
-    assert matrix.data[0][1] != "512" and matrix.data[0][4] == "512"
+    if direction < 0:
+        assert matrix.data[0][1] != "512" and matrix.data[0][4] == "512"
+    else:
+        assert matrix.data[0][4] != "512" and matrix.data[0][1] == "512"
     start = (world.x, world.y, world.z, world.yaw)
     elapsed, _frames = _run_hero_matrix(world, device, matrix, dt, motion)
     dyaw = math.remainder(world.yaw - start[3], math.tau)

@@ -46,7 +46,7 @@
 | `hero_sim.sql` | 仿真结构：`sim://hero` UART + 6 路 SCSCL、同一总线上的 `I2C` + `Motion` + `Steer` 表、`Timer beat` |
 | `scripts/walk.mt` | `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态，每行 `motion.forward = 0.115`）；按住 `w` 持续移动，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
 | `scripts/left-turn.mt` | `@while(1==1)` 持续左转循环：20 行 × 60 ms 交替抬膝视觉（无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = 10°/s`（按键 `a`，keep 松开停止） |
-| `scripts/right-turn.mt` | `@while(1==1)` 持续右转循环：同上 + 每行 `steer.yaw_rate = -10°/s`（按键 `d`，keep 松开停止） |
+| `scripts/right-turn.mt` | `@while(1==1)` 持续右转循环：20 行 × 60 ms 交替抬膝视觉（右腿先抬，无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = -10°/s`（按键 `d`，keep 松开停止） |
 | `scripts/attack.mt` | 持矛突刺纯视觉动作（按键 `j`），不改机身位姿 |
 | `scripts/stand.mt` | 回中立站姿并清除 motion / steer 保持（按键 `Space`） |
 | `../hero_world.toml` | 场景入口：游侠主实例 + 蜘蛛挂载实例（`yaw_deg = 0`，`stand_height = 0.88`） |
