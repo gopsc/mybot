@@ -852,6 +852,29 @@ def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
                 return child
         raise AssertionError("no material on articulated part")
 
+    def clamp01(value):
+        return max(0.0, min(1.0, value))
+
+    def smoothstep(value):
+        x = clamp01(value)
+        return x * x * (3.0 - 2.0 * x)
+
+    def fade(p):
+        return clamp01(p / 0.05) * clamp01((1.0 - p) / 0.30)
+
+    def source_level(p):
+        return fade(p) * smoothstep((p - 0.18) / 0.12)
+
+    def body_amount(p):
+        return fade(p) * (0.40 + 0.60 * smoothstep((p - 0.18) / 0.12))
+
+    def ring_level(p):
+        return clamp01(p / 0.015) * clamp01((0.46 - p) / 0.28)
+
+    def ring_grow(p):
+        q = clamp01(p / 0.18)
+        return 1.0 - (1.0 - q) ** 2
+
     try:
         rig.world.t = 9.9
         assert view.set_scene(rig.snapshot())
@@ -860,42 +883,91 @@ def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
         hand = root.findChild(QObject, "articulated-left_hand")
         assert material_of(hand).property("emissiveFactor").x() == pytest.approx(0.0)
 
-        rig.world.t = 10.5
-        snapshot = rig.snapshot()
+        def show(seconds):
+            rig.world.t = seconds
+            snapshot = rig.snapshot()
+            assert view.set_scene(snapshot)
+            app.processEvents()
+            return snapshot
+
+        # 1) The body lights up softly while the ground ring grows rapidly;
+        #    the actor is not yet a local light source.
+        snapshot = show(10.2)
         aura = snapshot["auras"][0]
-        assert aura["progress"] == pytest.approx(0.125)
-        assert view.set_scene(snapshot)
-        app.processEvents()
-        node = root.findChild(QObject, "aura-primary")
-        assert node is not None and node.property("visible")
+        p = aura["progress"]
+        assert p == pytest.approx(0.05)
         light = root.findChild(QObject, "auraLight-primary")
-        assert light is not None
-        assert light.property("color").name() == aura["color"]
-        assert light.property("brightness") == pytest.approx(aura["intensity"] * 1.6)
-        assert light.property("quadraticFade") == pytest.approx(4.0 / aura["radius"] ** 2)
-        assert root.findChild(QObject, "auraGlow-primary") is not None
-        assert root.findChild(QObject, "auraRing-primary") is not None
+        glow = root.findChild(QObject, "auraGlow-primary")
         pool = root.findChild(QObject, "auraPool-primary")
-        halo_radius = aura["radius"] * (0.25 + 0.75 * aura["progress"])
-        assert pool.property("scale").x() == pytest.approx(20 * halo_radius)
-        glow = material_of(hand).property("emissiveFactor")
-        assert (glow.x(), glow.y(), glow.z()) == pytest.approx(
-            (aura["r"] * aura["intensity"], aura["g"] * aura["intensity"],
-             aura["b"] * aura["intensity"]), rel=1e-3)
+        ring = root.findChild(QObject, "auraRing-primary")
+        assert light is not None and light.property("brightness") == pytest.approx(0.0)
+        assert not glow.property("visible")
+        assert ring.property("visible")
+        body = material_of(hand).property("emissiveFactor").x()
+        assert body == pytest.approx(aura["r"] * aura["intensity"] * body_amount(p), rel=1e-2)
+        assert body > 0.5
+        early_scale = pool.property("scale").x()
+        assert early_scale == pytest.approx(
+            20 * aura["radius"] * (0.08 + 0.92 * ring_grow(p)), rel=1e-3)
 
-        rig.world.t = 13.0
-        late = rig.snapshot()
-        late_aura = late["auras"][0]
-        fade = (1.0 - late_aura["progress"]) / 0.45
-        assert view.set_scene(late)
-        app.processEvents()
+        # 2) The ring keeps growing quickly; the actor is not a light source yet.
+        snapshot = show(10.5)
+        aura = snapshot["auras"][0]
+        p = aura["progress"]
+        assert p == pytest.approx(0.125)
+        light = root.findChild(QObject, "auraLight-primary")
+        glow = root.findChild(QObject, "auraGlow-primary")
+        pool = root.findChild(QObject, "auraPool-primary")
+        ring = root.findChild(QObject, "auraRing-primary")
+        assert light.property("brightness") == pytest.approx(0.0)
+        assert not glow.property("visible")
+        assert ring.property("visible")
+        grow_scale = pool.property("scale").x()
+        assert grow_scale > early_scale
+        assert grow_scale == pytest.approx(
+            20 * aura["radius"] * (0.08 + 0.92 * ring_grow(p)), rel=1e-3)
+
+        # 3) Fully expanded ring and full-strength light source: body glow,
+        #    point light and glow sphere are all at their peak.
+        snapshot = show(11.2)
+        aura = snapshot["auras"][0]
+        p = aura["progress"]
+        assert p == pytest.approx(0.3)
+        light = root.findChild(QObject, "auraLight-primary")
+        glow = root.findChild(QObject, "auraGlow-primary")
+        pool = root.findChild(QObject, "auraPool-primary")
+        ring = root.findChild(QObject, "auraRing-primary")
+        assert light.property("brightness") == pytest.approx(aura["intensity"] * 1.6)
+        assert glow.property("visible")
+        assert glow.property("scale").x() == pytest.approx(
+            20 * max(0.06, aura["radius"] * 0.30), rel=1e-3)
+        assert pool.property("scale").x() == pytest.approx(20 * aura["radius"], rel=1e-3)
+        assert ring.property("visible")
+        assert material_of(hand).property("emissiveFactor").x() == pytest.approx(
+            aura["r"] * aura["intensity"], rel=1e-3)
+
+        # 4) The ring disappears once expanded while Fuxi remains a light source.
+        snapshot = show(12.0)
+        aura = snapshot["auras"][0]
+        assert ring_level(aura["progress"]) == pytest.approx(0.0)
+        assert not root.findChild(QObject, "auraRing-primary").property("visible")
         assert root.findChild(QObject, "auraLight-primary").property("brightness") == pytest.approx(
-            aura["intensity"] * fade * 1.6, rel=1e-2)
-        late_glow = material_of(hand).property("emissiveFactor")
-        assert late_glow.x() == pytest.approx(
-            aura["r"] * aura["intensity"] * fade, rel=1e-2)
+            aura["intensity"] * 1.6)
+        assert material_of(hand).property("emissiveFactor").x() == pytest.approx(
+            aura["r"] * aura["intensity"], rel=1e-3)
 
-        rig.world.t = 14.1
+        # 5) Late fade lowers the light and body glow together.
+        snapshot = show(13.0)
+        aura = snapshot["auras"][0]
+        p = aura["progress"]
+        assert p == pytest.approx(0.75)
+        assert root.findChild(QObject, "auraLight-primary").property("brightness") == pytest.approx(
+            aura["intensity"] * source_level(p) * 1.6, rel=1e-2)
+        assert material_of(hand).property("emissiveFactor").x() == pytest.approx(
+            aura["r"] * aura["intensity"] * body_amount(p), rel=1e-2)
+
+        # 6) Expiry removes the effect and clears the body glow.
+        show(14.1)
         expired = rig.snapshot()
         assert "auras" not in expired
         assert view.set_scene(expired)

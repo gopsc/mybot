@@ -7,8 +7,9 @@ name = "fuxi"
 description = "Fuxi: dark robes, coiled serpent body and independently articulated arms"
 role = "npc"
 
-# Timed aura: after 10 s of simulation time Fuxi releases a halo and body glow
-# that lights nearby characters/props, then fades out.
+# Timed aura: after 10 s of simulation time Fuxi lights up, sends out a
+# quickly expanding ground halo, then becomes a light source illuminating
+# nearby characters/props before fading out.
 [aura]
 delay = 10.0
 duration = 4.0

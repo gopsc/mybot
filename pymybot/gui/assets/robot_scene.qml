@@ -105,9 +105,34 @@ View3D {
     property var instancePoses: ({})
     property var auras: []
     property string primaryAuraId: ""
+    function auraClamp01(value) {
+        return Math.max(0, Math.min(1, Number(value || 0)))
+    }
+    function auraSmoothstep(value) {
+        var x = view.auraClamp01(value)
+        return x * x * (3 - 2 * x)
+    }
+    function auraFade(progress) {
+        var p = view.auraClamp01(progress)
+        return view.auraClamp01(p / 0.05) * view.auraClamp01((1 - p) / 0.30)
+    }
+    function auraSource(progress) {
+        var p = view.auraClamp01(progress)
+        return view.auraFade(p) * view.auraSmoothstep((p - 0.18) / 0.12)
+    }
     function auraEnvelope(progress) {
-        var p = Math.max(0, Math.min(1, Number(progress || 0)))
-        return Math.max(0, Math.min(1, p / 0.08)) * Math.max(0, Math.min(1, (1 - p) / 0.45))
+        var p = view.auraClamp01(progress)
+        var source = view.auraSmoothstep((p - 0.18) / 0.12)
+        // First the body is lit softly, then it becomes the actual light source.
+        return view.auraFade(p) * (0.40 + 0.60 * source)
+    }
+    function auraRingLife(progress) {
+        var p = view.auraClamp01(progress)
+        return view.auraClamp01(p / 0.015) * view.auraClamp01((0.46 - p) / 0.28)
+    }
+    function auraRingGrow(progress) {
+        var q = view.auraClamp01(Number(progress || 0) / 0.18)
+        return 1 - (1 - q) * (1 - q)
     }
     function auraInfo(id, list) {
         if (!list) return null
@@ -804,9 +829,12 @@ View3D {
         }
     }
 
-    // Timed actor auras: a point light illuminates the scene, a translucent
-    // glow sphere surrounds the body, and a floor pool plus segmented halo ring
-    // expand and fade with the simulation-driven progress.
+    // Timed actor auras play in three stages driven by snapshot progress:
+    // 1) the actor's body is lit and a halo ring expands quickly on the floor,
+    // 2) once the ring reaches full radius the actor becomes a light source
+    //    (bright body, local PointLight and translucent glow sphere) while the
+    //    ring fades and the floor pool stays,
+    // 3) everything fades out near the end of the aura duration.
     // Fixed slots keep delegate bindings live as the snapshot's active aura list
     // changes; slots without an entry stay hidden and unlit.
     Repeater3D {
@@ -820,7 +848,13 @@ View3D {
             readonly property real amount: auraData ? view.auraEnvelope(progress) : 0
             readonly property real intensity: auraData && auraData.intensity !== undefined
                                               ? Number(auraData.intensity) : 0
-            readonly property real strength: Math.min(1, Math.max(0, intensity)) * amount
+            readonly property real colorIntensity: Math.min(1, Math.max(0, intensity))
+            readonly property real strength: colorIntensity * amount
+            readonly property real sourceRamp: auraData
+                                               ? view.auraSmoothstep((progress - 0.18) / 0.12) : 0
+            readonly property real sourceLevel: auraData ? view.auraSource(progress) : 0
+            readonly property real ringLevel: auraData ? view.auraRingLife(progress) : 0
+            readonly property real ringGrowth: auraData ? view.auraRingGrow(progress) : 0
             readonly property real radius: auraData && auraData.radius !== undefined
                                            ? Number(auraData.radius) : 0.8
             readonly property real auraX: auraData ? Number(auraData.x || 0) : 0
@@ -831,8 +865,8 @@ View3D {
             readonly property real green: auraData && auraData.g !== undefined ? Number(auraData.g) : 1
             readonly property real blue: auraData && auraData.b !== undefined ? Number(auraData.b) : 1
             readonly property color auraColor: auraData && auraData.color ? auraData.color : "#ffd166"
-            readonly property real haloRadius: radius * (0.25 + 0.75 * progress)
-            readonly property real glowRadius: Math.max(0.06, radius * 0.30)
+            readonly property real haloRadius: radius * (0.08 + 0.92 * ringGrowth)
+            readonly property real glowRadius: Math.max(0.06, radius * (0.18 + 0.12 * sourceRamp))
             objectName: "aura-" + auraId
             visible: auraData !== null && strength > 0.001
             position: view.propPosition(auraX, 0.0, auraZ)
@@ -840,7 +874,7 @@ View3D {
                 objectName: "auraLight-" + auraRoot.auraId
                 position: Qt.vector3d(0, auraRoot.auraY * 1000, 0)
                 color: auraRoot.auraColor
-                brightness: Math.max(0, auraRoot.intensity * auraRoot.amount * 1.6)
+                brightness: Math.max(0, auraRoot.intensity * auraRoot.sourceLevel * 1.6)
                 constantFade: 1.0
                 linearFade: 0.0
                 quadraticFade: 4.0 / Math.max(0.01, auraRoot.radius * auraRoot.radius)
@@ -848,6 +882,7 @@ View3D {
             }
             Model {
                 objectName: "auraGlow-" + auraRoot.auraId
+                visible: auraRoot.sourceLevel > 0.001
                 source: "#Sphere"
                 position: Qt.vector3d(0, auraRoot.auraY * 1000, 0)
                 scale: Qt.vector3d(20 * auraRoot.glowRadius, 20 * auraRoot.glowRadius,
@@ -858,7 +893,7 @@ View3D {
                     baseColor: auraRoot.auraColor
                     emissiveFactor: Qt.vector3d(auraRoot.red * 1.6, auraRoot.green * 1.6,
                                                 auraRoot.blue * 1.6)
-                    opacity: 0.14 * auraRoot.strength
+                    opacity: 0.16 * auraRoot.sourceLevel
                     alphaMode: PrincipledMaterial.Blend
                     cullMode: Material.NoCulling
                 }
@@ -881,6 +916,7 @@ View3D {
             }
             Node {
                 objectName: "auraRing-" + auraRoot.auraId
+                visible: auraRoot.ringLevel > 0.001 && auraRoot.colorIntensity > 0.0
                 Repeater3D {
                     model: 16
                     delegate: Model {
@@ -900,7 +936,7 @@ View3D {
                             baseColor: auraRoot.auraColor
                             emissiveFactor: Qt.vector3d(auraRoot.red * 1.8, auraRoot.green * 1.8,
                                                         auraRoot.blue * 1.8)
-                            opacity: 0.72 * auraRoot.strength
+                            opacity: 0.72 * auraRoot.colorIntensity * auraRoot.ringLevel
                             alphaMode: PrincipledMaterial.Blend
                             cullMode: Material.NoCulling
                         }
