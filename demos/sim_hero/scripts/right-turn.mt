@@ -1,12 +1,9 @@
-# 右转（SCSCL 位置值 0..1023）：腿部动作只提供视觉姿态。
-# 实际转向由模拟器专用 steer.yaw_rate 驱动保持（右转 -10°/s，约 1.44 s ≈ 15°），末行归零。
+# 持续右转循环（绑定到 d 的 keep 事件）：按住时 20 行 × 60 ms 左右腿交替抬膝视觉循环，
+# 不再有转向前双腿同时抬起的预备动作。steer.yaw_rate 每行刷新 -10°/s，角色持续右转；
+# 松开按键时 keep 事件立即取消本脚本并运行 final（stand.mt）清零转向保持，马上停下。
 @Action
+@while(1==1)
 left_hip.position left_knee.position left_foot.position right_hip.position right_knee.position right_foot.position beat.delay steer.yaw_rate;
-440              512               584               440              512               584              60 -10.0;
-440              512               584               440              512               584              60 -10.0;
-440              512               584               440              512               584              60 -10.0;
-440              512               584               440              512               584              60 -10.0;
-440              512               584               440              512               584              60 -10.0;
 512              531               493               512              512               512              60 -10.0;
 512              581               443               512              512               512              60 -10.0;
 512              642               382               512              512               512              60 -10.0;
@@ -27,5 +24,5 @@ left_hip.position left_knee.position left_foot.position right_hip.position right
 512              512               512               512              581               443              60 -10.0;
 512              512               512               512              531               493              60 -10.0;
 512              512               512               512              512               512              60 -10.0;
-512              512               512               512              512               512              350 0;
+@
 @

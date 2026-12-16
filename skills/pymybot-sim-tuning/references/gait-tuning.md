@@ -145,7 +145,7 @@ score   = 目标位移/转角达成 - 0.5*lat - 0.03*|yaw 残差| - 惩罚(残�
 
 - `demos/sim_spider/scripts/walk-fl.mt`：16 行 × 50 ms = 0.8 s，腿序 `rb -> rf -> lb -> lf`，髋 `[58, 90]`（`dtheta = 32°`），抬腿大腿 26°，只写 `s1..s8` 与 `spk.delay`。**只写动作、不产生位移**。
 - `demos/sim_spider/scripts/walk-drive.mt`：在同样的步态行上增加 `motion.forward` 列，首行 `0.40 m/s` 触发一次固定 0.1 m 步进，中间行 `?` 不重复触发，末行 `0`。`spider_scene.sql` 的 Daemon 每轮执行一次固定小步。
-- `demos/sim_hero/scripts/walk.mt`：`@Action` 内 `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态），每行写 `motion.forward = 0.115` 刷新固定步进预算，按住按键期间机身连续移动不停止；`hero.toml` 的 `w` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开后 BindingController 立即取消循环脚本并调用 `stand.mt` 清零 `motion.forward/right` 与 `steer.yaw_rate`，角色马上停步回站姿。`left-turn.mt`/`right-turn.mt` 增加 `steer.yaw_rate = ±10°/s`，末行清零；`attack.mt` 只驱动视觉内部关节与腿部姿态，不改机身位姿。
+- `demos/sim_hero/scripts/walk.mt`：`@Action` 内 `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态），每行写 `motion.forward = 0.115` 刷新固定步进预算，按住按键期间机身连续移动不停止；`hero.toml` 的 `w` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开后 BindingController 立即取消循环脚本并调用 `stand.mt` 清零 `motion.forward/right` 与 `steer.yaw_rate`，角色马上停步回站姿。`left-turn.mt`/`right-turn.mt` 同样是 `@while(1==1)` 持续循环（20 行 × 60 ms 左右腿交替抬膝，已移除起始双腿同时抬起的预备行），每行刷新 `steer.yaw_rate = ±10°/s`，`a`/`d` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开立即取消并清零转向保持；`attack.mt` 只驱动视觉内部关节与腿部姿态，不改机身位姿。
 
 ## 5. 定稿检查清单
 

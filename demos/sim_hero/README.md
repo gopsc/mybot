@@ -30,8 +30,11 @@
     `motion.forward/right` 与人物视觉前后左右一致，`steer.left` 真正让角色左转；
   - `motion.right`：侧向速度（同样受固定 `step_distance` 限制）；
   - `motion.height`：离地高度；
-  - `steer.yaw_rate`（或 `steer.left` / `steer.right`）：偏航角速度（deg/s，正值左转），
-    `left-turn.mt` / `right-turn.mt` 使用 `±10°/s`，约 1.44 s 转约 15°；
+  - `steer.yaw_rate`（或 `steer.left` / `steer.right`）：偏航角速度（deg/s，正值左转）；
+    `left-turn.mt` / `right-turn.mt` 为 `@while(1==1)` 持续转向循环（20 行 × 60 ms
+    左右腿交替抬膝，已去掉转向开始前双腿同时抬起的预备动作），每行刷新 `±10°/s`，
+    按住 `a`/`d`（`mode = "keep"`、`final = "hero/stand.mt"`）时持续转向，松开立即
+    取消循环并由 `stand.mt` 清零转向保持；
   - `motion.stop` / `steer.stop` 可分别一键清零速度/偏航保持；`stand.mt` 会把
     前进、侧向和偏航全部归零。
 
@@ -42,8 +45,8 @@
 | `hero.toml` | 游侠模型：6 路 SCSCL 腿关节 + 6 个视觉内部关节、`motion` 器件、分层服饰与长矛视觉；无物理求解参数 |
 | `hero_sim.sql` | 仿真结构：`sim://hero` UART + 6 路 SCSCL、同一总线上的 `I2C` + `Motion` + `Steer` 表、`Timer beat` |
 | `scripts/walk.mt` | `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态，每行 `motion.forward = 0.115`）；按住 `w` 持续移动，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
-| `scripts/left-turn.mt` | 腿部视觉动作 + `steer.yaw_rate = 10°/s`（按键 `a`） |
-| `scripts/right-turn.mt` | 腿部视觉动作 + `steer.yaw_rate = -10°/s`（按键 `d`） |
+| `scripts/left-turn.mt` | `@while(1==1)` 持续左转循环：20 行 × 60 ms 交替抬膝视觉（无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = 10°/s`（按键 `a`，keep 松开停止） |
+| `scripts/right-turn.mt` | `@while(1==1)` 持续右转循环：同上 + 每行 `steer.yaw_rate = -10°/s`（按键 `d`，keep 松开停止） |
 | `scripts/attack.mt` | 持矛突刺纯视觉动作（按键 `j`），不改机身位姿 |
 | `scripts/stand.mt` | 回中立站姿并清除 motion / steer 保持（按键 `Space`） |
 | `../hero_world.toml` | 场景入口：游侠主实例 + 蜘蛛挂载实例（`yaw_deg = 0`，`stand_height = 0.88`） |

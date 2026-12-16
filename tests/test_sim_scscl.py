@@ -332,7 +332,7 @@ def test_hero_walk_loop_moves_continuously_until_stand_stops(scale):
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
 @pytest.mark.parametrize("script,direction", [(TURN_LEFT, -1.0), (TURN_RIGHT, 1.0)])
-def test_hero_turn_scripts_are_small_fast_and_recover(scale, script, direction):
+def test_hero_turn_scripts_loop_continuously_without_double_foot_lift(scale, script, direction):
     rig = build_rig_from_spec(_hero_scene("hero-turn", scale), structure=SQL)
     world = rig.world
     device = rig.device_on_bus("uart", "sim://hero")
@@ -340,15 +340,30 @@ def test_hero_turn_scripts_are_small_fast_and_recover(scale, script, direction):
     dt = 1.0 / 60.0
     for _ in range(120):
         world.step(dt)
+    assert "@while(1==1)" in script
+    matrix = _loop_matrix(script)
+    assert len(matrix.data) == 20
+    # The old two-feet preamble (both feet rotated at once) is gone: only one
+    # knee lifts at a time in the alternating turn loop.
+    for row in matrix.data:
+        assert not (row[1] != "512" and row[4] != "512")
+    assert matrix.data[0][1] != "512" and matrix.data[0][4] == "512"
     start = (world.x, world.y, world.z, world.yaw)
-    elapsed = _run_hero_script(world, device, script, dt, motion)
+    elapsed, _frames = _run_hero_matrix(world, device, matrix, dt, motion)
     dyaw = math.remainder(world.yaw - start[3], math.tau)
     assert direction * dyaw > math.radians(11.0)
     assert direction * dyaw < math.radians(20.0)
-    assert 1.5 < elapsed < 2.0
+    assert 1.0 < elapsed < 1.4
+    assert world._motion_hold is not None
+    assert world._motion_hold[2] == pytest.approx(direction * math.radians(10.0), abs=0.02)
     assert abs(world.x - start[0]) < 0.01 * scale
     assert abs(world.z - start[2]) < 0.01 * scale
     assert world.y == pytest.approx(start[1], abs=1e-9)
+    # Release/finish stops steering immediately and restores the neutral pose.
+    stopped_yaw = world.yaw
+    _run_hero_script(world, device, STAND, dt, motion)
+    assert world._motion_hold is None
+    assert world.yaw == pytest.approx(stopped_yaw, abs=1e-9)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
     assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
 
@@ -362,7 +377,9 @@ def test_hero_walk_after_turn_keeps_new_heading(scale):
     dt = 1.0 / 60.0
     for _ in range(120):
         world.step(dt)
-    _run_hero_script(world, device, TURN_LEFT, dt, motion)
+    _run_hero_matrix(world, device, _loop_matrix(TURN_LEFT), dt, motion)
+    _run_hero_script(world, device, STAND, dt, motion)
+    assert world._motion_hold is None
     start = (world.x, world.y, world.z, world.yaw)
     _run_hero_matrix(world, device, _loop_matrix(WALK), dt, motion)
     forward, side = _forward_side(world, start, start[3])
@@ -461,3 +478,14 @@ def test_hero_world_ships_motion_device_alongside_scscl_bus():
     rig = build_rig_from_spec(spec, structure=SQL)
     assert isinstance(rig.device_on_bus("uart", "sim://hero"), SCSCLSim)
     assert rig.device("i2c", 0x30, "sim://hero") is not None
+
+
+def test_hero_walk_and_turn_events_are_keep_with_stand_finish():
+    spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
+    rules = {rule.key: rule for rule in spec.events if rule.event == "key"}
+    for key, script in (("w", "hero/walk.mt"), ("a", "hero/left-turn.mt"),
+                        ("d", "hero/right-turn.mt")):
+        assert rules[key].script == script
+        assert rules[key].mode == "keep"
+        assert rules[key].final == "hero/stand.mt"
+    assert rules["j"].mode == "press"
