@@ -191,6 +191,10 @@ base = "0x30"
 max_speed = 1.0
 max_yaw_rate = 120.0
 step_distance = 0.1   # each linear forward/right command moves exactly 0.1 m, then stops
+# The spider model faces -Z: align logical forward/right to its visual frame and
+# invert yaw so positive yaw_rate turns left like the hero character.
+heading_offset = -90.0
+yaw_invert = true
 
 # 4 个地面标记：贴着机身四角，公转时能看出地面在动。
 [[props]]
@@ -253,3 +257,75 @@ primitive = "rectangle"
 extent = 4.0
 grid_lines = 21
 grid_step = 0.2
+
+# 事件绑定：位移由系统经 gui.move 保持，脚本只做腿部视觉动作。
+[[events]]
+event = "key"
+key = "w"
+script = "scripts/walk-fl.mt"
+mode = "keep"
+final = "scripts/stand.mt"
+move = { forward = 0.4 }
+
+[[events]]
+event = "key"
+key = "s"
+script = "scripts/backward.mt"
+mode = "keep"
+final = "scripts/stand.mt"
+move = { forward = -0.4 }
+
+[[events]]
+event = "key"
+key = "Space"
+script = "scripts/stand.mt"
+mode = "keep"
+
+[[events]]
+event = "key"
+key = "a"
+script = "scripts/left-move.mt"
+mode = "keep"
+final = "scripts/stand.mt"
+move = { right = -0.2 }
+
+[[events]]
+event = "key"
+key = "d"
+script = "scripts/right-move.mt"
+mode = "keep"
+final = "scripts/stand.mt"
+move = { right = 0.2 }
+
+# 同时按住一个上下键和一个左右键：独立斜向组合事件（速度为普通前进的 2/3）。
+[[events]]
+event = "combo"
+keys = ["w", "a"]
+script = "scripts/walk-diag-fl.mt"
+mode = "keep"
+final = "scripts/stand.mt"
+move = { forward = 0.24, right = -0.12 }
+
+[[events]]
+event = "combo"
+keys = ["w", "d"]
+script = "scripts/walk-diag-fr.mt"
+mode = "keep"
+final = "scripts/stand.mt"
+move = { forward = 0.24, right = 0.12 }
+
+[[events]]
+event = "combo"
+keys = ["s", "a"]
+script = "scripts/walk-diag-bl.mt"
+mode = "keep"
+final = "scripts/stand.mt"
+move = { forward = -0.24, right = -0.12 }
+
+[[events]]
+event = "combo"
+keys = ["s", "d"]
+script = "scripts/walk-diag-br.mt"
+mode = "keep"
+final = "scripts/stand.mt"
+move = { forward = -0.24, right = 0.12 }

@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed (game branch: presentation-only simulator)
 
+- **Spider character event bindings and diagonal actions.** The spider demo
+  `spider_world.toml` now declares `w`/`s`/`a`/`d` system `move` events
+  (0.4 m/s forward/backward, 0.2 m/s sideways), `Space` stand, and four
+  `combo` diagonal events with dedicated 16-row visual scripts
+  (`walk-diag-fl/fr/bl/br.mt`, 0.24 / 0.12 m/s diagonal vector). New
+  `backward.mt`, `left-move.mt`, `right-move.mt`, `stand.mt` actions keep
+  motion registers out of scripts; `walk-drive.mt` and the Daemon demo remain
+  for script-driven compatibility.
 - **Diagonal combo bindings and dedicated gait actions.** `[[events]]` adds
   `event = "combo"` with `keys = [..]` for two or more held keys. A matching
   combo overrides its member key rules and owns their `move` vector plus its

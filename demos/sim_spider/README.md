@@ -23,15 +23,26 @@
   不产生倾斜/重力/碰撞。
 - 机身位移、转向与离地高度只由模拟器专用 `motion` 器件驱动；该器件只在
   `sim://` 总线上存在，真实硬件没有这套寄存器。
+- **事件绑定（与游侠相同机制）**：`spider_world.toml` 的 `[[events]]` 用
+  `move` 声明系统位移：`w`/`s` 前进后退 0.4 m/s，`a`/`d` 左右侧移 0.2 m/s，
+  `Space` 回中立站姿；脚本只播放腿部视觉动作，不写 `motion.*` / `steer.*`。
+  同时按住一个上下键和一个左右键会触发独立 `combo` 事件接管成员键：
+  `w+a` / `w+d` / `s+a` / `s+d` 各有独立斜向视觉动作与斜向速度
+  （`forward = ±0.24`、`right = ±0.12` m/s，合速度约为普通前进的 2/3）。
+  松开其中一个键立即回到仍按住的单键动作，全部松开后回站姿。
 
 | 文件 | 作用 |
 | --- | --- |
 | `spider_sim.sql` | `sim://spider` 总线 + PCA9685 + 14 路舵机 + Timer + 相机 |
-| `spider_world.toml` | 蜘蛛世界 spec：关节/腿/设备/呈现；声明 `motion` 器件（`sim://spider`，地址 `0x30`） |
+| `spider_world.toml` | 蜘蛛世界 spec：关节/腿/设备/呈现；声明 `motion` 器件（`sim://spider`，地址 `0x30`，`heading_offset = -90` + `yaw_invert = true` 对齐 -Z 视觉正面）与事件绑定 |
 | `spider_scene.sql` | 场景附属实例薄包装：`INCLUDE 'spider_sim.sql'`，追加 `Motion`/`Steer` 表与 Daemon（执行 `scripts/walk-drive.mt`） |
-| `scripts/walk-fl.mt` | 纯腿部步态动作脚本（16 行 wave gait，只动 s1..s8） |
-| `scripts/walk-drive.mt` | 在 `walk-fl.mt` 基础上首行写 `motion.forward = 0.40` 触发一次固定 0.1 m 步进（后续行 `?`），末行归零；Daemon 用它行走 |
-| `scripts/left-turn.mt` / `right-turn.mt` | 腿部转向视觉动作 |
+| `scripts/walk-fl.mt` | 前进 wave gait 纯视觉循环（16 行 × 50 ms，只驱动 s1..s8；绑定 `w`） |
+| `scripts/backward.mt` | 后退纯视觉循环（反向 wave gait，16 行 × 50 ms；绑定 `s`） |
+| `scripts/left-move.mt` / `right-move.mt` | 左右侧移纯视觉循环（对角腿交替抬步，16 行 × 50 ms；绑定 `a`/`d`） |
+| `scripts/walk-diag-fl.mt` / `walk-diag-fr.mt` / `walk-diag-bl.mt` / `walk-diag-br.mt` | 四个斜向 combo 独立视觉循环（16 行 × 60 ms，移动方向一侧领步并带髋部偏置） |
+| `scripts/stand.mt` | 回到中立站姿（`Space` keep 事件，只驱动 s1..s8） |
+| `scripts/walk-drive.mt` | 兼容脚本驱动路径：在 `walk-fl.mt` 基础上首行写 `motion.forward = 0.40` 触发一次固定 0.1 m 步进（后续行 `?`），末行归零；Daemon 用它行走 |
+| `scripts/left-turn.mt` / `right-turn.mt` | 腿部转向视觉动作（保留，可配转向 `move.yaw_rate` 事件） |
 | `scripts/left-turn-slight.mt` / `right-turn-slight.mt` | 小幅转向视觉动作 |
 | `scripts/snap.mt` | 从仿真相机取一帧 PNG（b64） |
 | `modules/Camera.py` | 离线测试用的仿真相机 |
@@ -77,9 +88,10 @@ python -m pymybot gui --source filesystem \
 ```
 
 场景中的结构化蜘蛛可挂载 `hero_world.toml` 等场景入口，由
-`spider_scene.sql` 的 Daemon 周期执行 `scripts/walk-drive.mt`，通过
-`instance_joints` 与 `instance_world_poses` 输出姿态；父世界每 tick 推进子世界，
-但子世界不推进父时钟。
+`spider_scene.sql` 的 Daemon 周期执行 `scripts/walk-drive.mt`（脚本驱动兼容路径），
+通过 `instance_joints` 与 `instance_world_poses` 输出姿态；父世界每 tick 推进子世界，
+但子世界不推进父时钟。选中蜘蛛作为事件目标后，键盘/组合键按 `spider_world.toml`
+的 `[[events]]` 绑定经系统 `gui.move` 控制移动，动作脚本只驱动腿部视觉动画。
 
 ## 仿真相机
 

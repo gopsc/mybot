@@ -197,8 +197,8 @@ v1 注册表：
 `motion` 是**仅模拟器可用**的速度来源，也是本分支机身移动的唯一来源：校验器要求它的 `path` 必须是 `sim://` 总线，真实硬件不存在这套寄存器，因此任何结构打开它都只会落到进程内的 `SimWorld`。寄存器为大端有符号 16 位、`100/单位`，相对 `base` 的固定偏移：`+1` 前进速度（m/s×100，+X）、`+3` 右向速度（m/s×100，+Z）、`+5` 偏航角速度（deg/s×100，内部换算为 rad/s）、`+7` 离支撑面高度即离地高度（m×100）。
 
 - **固定距离线性步进**：每次向 `+1` 或 `+3` 写入非零值，都会触发一次固定距离移动，距离取器件的 `step_distance`（默认 `0.1` 米，`0` 表示关闭限制、持续保持）。机身每个子步按当前朝向积分，累计线性路程达到 `step_distance` 后自动清除线速度保持；写入的速度值只决定这 0.1 米走多快（例如 0.5 m/s 需要 0.2 秒）。转向保持（`+5`）不受影响，继续到写 `0`/`stop` 为止。需要连续移动时可把 `step_distance = 0`。
-- **重复写入**：固定步进完成后再写一次非零 `+1/+3` 会触发下一步。一次性动作脚本只在第一行写非零速度，后续行用 `?`（不向驱动传参、不写寄存器），末行写 `0` 清除。需要按住持续行走的脚本（如英雄 `walk.mt` 的 `@while(1==1)` 循环）可在循环体每行刷新非零速度以持续移动，不达到单次固定距离即保持连续；配合 `mode = "keep"` 事件，松开时立即取消脚本并运行 `final` 清零运动。`motion.stop`/`steer.stop`（或 `halt`）一键清零。
-- **模型朝向对齐**：`heading_offset`（度，默认 `0`）把逻辑前进/右向旋转到仿真器 +X/+Z 轴，`yaw_invert`（默认 `false`）反转偏航指令符号。以 +Z 为正面的人物模型配置 `heading_offset = 90`、`yaw_invert = true` 后，`motion.forward` 沿视觉正前方移动，`steer.left` / `right` 与人物视觉左右一致；速度寄存器回读也按同一逻辑坐标系换算。
+- **重复写入**：固定步进完成后再写一次非零 `+1/+3` 会触发下一步。一次性动作脚本只在第一行写非零速度，后续行用 `?`（不向驱动传参、不写寄存器），末行写 `0` 清除。需要按住持续行走的 `@while(1==1)` 脚本可在循环体每行刷新非零速度以持续移动，不达到单次固定距离即保持连续；配合 `mode = "keep"` 事件，松开时立即取消脚本并运行 `final` 清零运动。`motion.stop`/`steer.stop`（或 `halt`）一键清零。
+- **模型朝向对齐**：`heading_offset`（度，默认 `0`）把逻辑前进/右向旋转到仿真器 +X/+Z 轴，`yaw_invert`（默认 `false`）反转偏航指令符号。以 +Z 为正面的人物模型配置 `heading_offset = 90`、`yaw_invert = true` 后，`motion.forward` 沿视觉正前方移动，`steer.left` / `right` 与人物视觉左右一致；以 -Z 为正面的人物模型使用 `heading_offset = -90`、`yaw_invert = true`（蜘蛛模型即如此）。速度寄存器回读也按同一逻辑坐标系换算。
 - 写 `0` 可随时清除对应轴；动作脚本的舵机列不会产生任何额外位移。结构 SQL 在 `sim://` 总线上用普通 I2C 表绑定驱动，例如 `demos/sim_spider/modules/Motion.py` 负责前进/侧向速度与高度，`demos/sim_spider/modules/Steer.py` 负责转向（只写 `base+5` 偏航角速度，接受有符号 `yaw_rate`/`turn`，deg/s，正值左转；无符号 `left`/`right` 或 `stop`/`halt` 清零偏航）。`Motion.py` 只写动作里出现的轴，因此两个驱动可在同一动作行里分别保持移动与转向：
 
 ```toml
@@ -229,7 +229,7 @@ motion.forward beat.delay;
 @
 ```
 
-动作示例见 `tests/test_sim_motion.py`、`demos/sim_hero/scripts/walk.mt` 与 `demos/sim_spider/scripts/walk-drive.mt`。未声明 `motion` 的世界行为不变；当前由 `demos/sim_spider/spider_world.toml` 与 `demos/sim_hero/hero.toml` 声明该设备，其他场景以它们为主模型时会随模型继承，作为挂载结构的场景实例时则在子世界内生效。
+动作示例见 `tests/test_sim_motion.py` 与 `demos/sim_spider/scripts/walk-drive.mt`。未声明 `motion` 的世界行为不变；当前由 `demos/sim_spider/spider_world.toml` 与 `demos/sim_hero/hero.toml` 声明该设备，其他场景以它们为主模型时会随模型继承，作为挂载结构的场景实例时则在子世界内生效。
 
 > 仿真**相机不属于 `[[devices]]`**：现有 `hal.py:1172-1176` 的 `camera_capture` 分支直接调 `render_camera()`，不经过 `SimRig.device()`。它由独立的 `[camera]` 段描述。
 
@@ -338,7 +338,7 @@ yaw_deg = 90
 
 物理碰撞演示（`mujoco_collision_world.toml` / `collision_push.mt`）与抓取演示（`claw_world.toml` / `claw_block.toml`）已随物理引擎一起移除；结构实例的动作只驱动各自动作的视觉关节，不会推开会动的实体。
 
-带 `motion` 驱动的行走示例见 [`demos/sim_hero`](../demos/sim_hero/README.md) 与 [`demos/sim_spider`](../demos/sim_spider/README.md)：脚本仍可直接写 `motion.forward` 触发固定距离步进（默认 0.1 m，由 `motion` 器件的 `step_distance` 配置）或供 Daemon 使用；GUI 按键/鼠标事件绑定则用 `move = { forward / right / yaw_rate }` 把位移交给系统 `gui.move` 保持，`sim_hero` 的 `walk.mt` / `backward.mt` / `left-move.mt` / `right-move.mt` / `left-turn.mt` / `right-turn.mt` 为 `@while(1==1)` 纯视觉循环，不再写 motion/steer 列；`w`/`s`/`a`/`d` 分别带 `move.forward = ±0.6`、`move.right = ∓0.3`，松开立即清掉系统速度保持并运行 `final`（`stand.mt`）回站姿。
+带 `motion` 驱动的行走示例见 [`demos/sim_hero`](../demos/sim_hero/README.md) 与 [`demos/sim_spider`](../demos/sim_spider/README.md)：脚本仍可直接写 `motion.forward` 触发固定距离步进（默认 0.1 m，由 `motion` 器件的 `step_distance` 配置）或供 Daemon 使用；GUI 按键/鼠标事件绑定则用 `move = { forward / right / yaw_rate }` 把位移交给系统 `gui.move` 保持，`sim_hero` 与 `sim_spider` 的直行/后退/侧移脚本为 `@while(1==1)` 纯视觉循环，转向脚本也只做视觉动作，不再写 motion/steer 列。`sim_hero` 的 `w`/`s`/`a`/`d` 分别带 `move.forward = ±0.6`、`move.right = ±0.3`，`sim_spider` 对应为 `±0.4`、`±0.2`；同时按住一个上下键和一个左右键触发 `combo` 事件，接管成员键位移并播放独立斜向脚本（`sim_hero` 四组 `forward = ±0.4, right = ±0.2`，`sim_spider` 四组 `forward = ±0.24, right = ±0.12`）。松开立即清掉系统速度保持并运行 `final`（`stand.mt`）回站姿。
 
 可运行示例：[`multi_model_world.toml`](../demos/multi_model_world.toml) 直接引用 [`sim_spider/spider_world.toml`](../demos/sim_spider/spider_world.toml) 与 [`sim_planter/planter.toml`](../demos/sim_planter/planter.toml)。DNFS 联调时，把入口放在两份现存 spec 的共同上级目录（也可以同目录），并按实际目录调整 `model`；无需重新上传现存模型。
 

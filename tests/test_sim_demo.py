@@ -288,6 +288,99 @@ def test_structured_spider_scene_reuses_sim_structure_and_walk_script():
     assert child.state == "Inactive"
 
 
+def test_spider_character_events_use_system_movement_and_diagonal_actions():
+    import math
+
+    from pymybot.bindings import resolve_binding_script
+    from pymybot.matrix import parse_matrices
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import load_world_spec
+
+    spec = load_world_spec(DEMO / "spider_world.toml")
+    rig = build_rig_from_spec(spec)
+    motion = rig.motion()
+    assert motion is not None
+    # The spider model faces -Z; system forward/right and positive-left yaw
+    # follow its visual facing direction rather than simulator +X.
+    assert motion.heading_offset == -90.0 and motion.yaw_invert is True
+    motion.hold(forward=0.3)
+    assert abs(rig.world.vx) < 1e-9 and abs(rig.world.vz + 0.3) < 1e-9
+    motion.hold(right=0.2)
+    assert abs(rig.world.vx - 0.2) < 1e-9 and abs(rig.world.vz) < 1e-9
+    rig.world.step(1 / 60)
+    assert abs(rig.world.x - 0.2 / 60) < 1e-9
+    motion.hold(yaw_rate=30.0)
+    assert abs(rig.world.yaw_rate + math.radians(30.0)) < 1e-9
+    motion.hold()
+
+    def action_rows(text):
+        matrix = parse_matrices(text)[0]
+        while not matrix.data:
+            assert len(matrix.children) == 1
+            matrix = matrix.children[0]
+        return matrix
+
+    script_root = Path(spec.model_path).parent
+    for rule in spec.events:
+        if rule.script:
+            resolve_binding_script(script_root, rule.script)
+        if rule.final:
+            resolve_binding_script(script_root, rule.final)
+    keys = {rule.key: rule for rule in spec.events if rule.event == "key"}
+    expected_keys = {
+        "w": ("scripts/walk-fl.mt", {"forward": 0.4}),
+        "s": ("scripts/backward.mt", {"forward": -0.4}),
+        "a": ("scripts/left-move.mt", {"right": -0.2}),
+        "d": ("scripts/right-move.mt", {"right": 0.2}),
+        "Space": ("scripts/stand.mt", {}),
+    }
+    assert set(keys) == set(expected_keys)
+    for key, (script, move) in expected_keys.items():
+        assert keys[key].script == script and keys[key].mode == "keep"
+        assert keys[key].move == move
+        assert (DEMO / script).is_file()
+    assert keys["w"].final == keys["s"].final == "scripts/stand.mt"
+
+    combos = {frozenset(rule.keys): rule for rule in spec.events if rule.event == "combo"}
+    expected_combos = [
+        (("w", "a"), "scripts/walk-diag-fl.mt", {"forward": 0.24, "right": -0.12}, "left"),
+        (("w", "d"), "scripts/walk-diag-fr.mt", {"forward": 0.24, "right": 0.12}, "right"),
+        (("s", "a"), "scripts/walk-diag-bl.mt", {"forward": -0.24, "right": -0.12}, "left"),
+        (("s", "d"), "scripts/walk-diag-br.mt", {"forward": -0.24, "right": 0.12}, "right"),
+    ]
+    assert set(combos) == {frozenset(keys) for keys, *_ in expected_combos}
+    signatures = set()
+    for combo_keys, script, move, lead in expected_combos:
+        rule = combos[frozenset(combo_keys)]
+        assert rule.script == script and rule.mode == "keep"
+        assert rule.final == "scripts/stand.mt"
+        assert rule.move == move
+        assert math.hypot(move["forward"], move["right"]) < 0.4
+        text = (DEMO / script).read_text(encoding="utf-8")
+        assert "motion." not in text and "steer." not in text
+        assert "@while(1==1)" in text
+        matrix = action_rows(text)
+        assert len(matrix.data) == 16 and len(matrix.header) == 9
+        assert [head.split(".")[0] for head in matrix.header[:8]] == [f"s{i}" for i in range(1, 9)]
+        assert matrix.data[0][-1] == "60"
+        first = [int(value) for value in matrix.data[0][:8]]
+        if lead == "left":
+            assert first[3] > 0 or first[5] > 0
+        else:
+            assert first[1] > 0 or first[7] > 0
+        signatures.add(tuple(tuple(row) for row in matrix.data))
+    assert len(signatures) == 4
+
+    for name in ("walk-fl.mt", "backward.mt", "left-move.mt", "right-move.mt"):
+        text = (DEMO / "scripts" / name).read_text(encoding="utf-8")
+        assert "motion." not in text and "steer." not in text
+        assert "@while(1==1)" in text
+        assert len(action_rows(text).data) == 16
+    stand = (DEMO / "scripts" / "stand.mt").read_text(encoding="utf-8")
+    assert "@while(1==1)" not in stand and "motion." not in stand and "steer." not in stand
+    assert len(action_rows(stand).data) == 1
+
+
 def test_autonomous_start_failure_stops_waiting_daemons(monkeypatch):
     import pytest
 
