@@ -22,6 +22,8 @@ HERO = ROOT / "demos" / "sim_hero" / "hero.toml"
 SQL = (ROOT / "demos" / "sim_hero" / "hero_sim.sql").read_text(encoding="utf-8")
 WALK = (ROOT / "demos" / "sim_hero" / "scripts" / "walk.mt").read_text(encoding="utf-8")
 BACKWARD = (ROOT / "demos" / "sim_hero" / "scripts" / "backward.mt").read_text(encoding="utf-8")
+MOVE_LEFT = (ROOT / "demos" / "sim_hero" / "scripts" / "left-move.mt").read_text(encoding="utf-8")
+MOVE_RIGHT = (ROOT / "demos" / "sim_hero" / "scripts" / "right-move.mt").read_text(encoding="utf-8")
 TURN_LEFT = (ROOT / "demos" / "sim_hero" / "scripts" / "left-turn.mt").read_text(encoding="utf-8")
 TURN_RIGHT = (ROOT / "demos" / "sim_hero" / "scripts" / "right-turn.mt").read_text(encoding="utf-8")
 ATTACK = (ROOT / "demos" / "sim_hero" / "scripts" / "attack.mt").read_text(encoding="utf-8")
@@ -377,6 +379,52 @@ def test_hero_backward_loop_moves_backward_continuously_until_stand_stops(scale)
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
+@pytest.mark.parametrize("script,side_sign", [(MOVE_LEFT, 1.0), (MOVE_RIGHT, -1.0)])
+def test_hero_side_move_scripts_strafe_continuously_until_stand_stops(scale, script, side_sign):
+    rig = build_rig_from_spec(_hero_scene("hero-side-move", scale), structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    motion = rig.device("i2c", 0x30, "sim://hero")
+    dt = 1.0 / 60.0
+    for _ in range(120):
+        world.step(dt)
+    assert "@while(1==1)" in script
+    matrix = _loop_matrix(script)
+    assert len(matrix.data) == 20
+    # The alternating knee-lift visual loop has no both-feet preamble. Moving
+    # left leads with the left knee; moving right leads with the right knee.
+    for row in matrix.data:
+        assert not (row[1] != "512" and row[4] != "512")
+    if side_sign > 0:
+        assert matrix.data[0][1] != "512" and matrix.data[0][4] == "512"
+    else:
+        assert matrix.data[0][4] != "512" and matrix.data[0][1] == "512"
+    start = (world.x, world.y, world.z, world.yaw)
+    elapsed, frames = _run_hero_matrix(world, device, matrix, dt, motion)
+    forward, side = _forward_side(world, start, start[3])
+    # The real displacement comes from motion.right in the simulator world;
+    # the script only animates the legs and refreshes that hold each row.
+    assert abs(forward) < 0.02
+    assert side == pytest.approx(side_sign * 0.8, abs=0.03)
+    assert abs(math.remainder(world.yaw - start[3], math.tau)) < math.radians(0.5)
+    assert elapsed == pytest.approx(1.2, abs=1e-9)
+    assert frames == 80
+    assert world._motion_hold is not None
+    assert world._motion_hold[2] == pytest.approx(0.0, abs=1e-9)
+    raw = motion.i2c_read(0x30, 6)
+    right = (raw[2] << 8) | raw[3]
+    assert (right - 0x10000 if right & 0x8000 else right) / 100.0 == pytest.approx(
+        -side_sign * 0.6, abs=0.02)
+    # Release/finish clears the lateral hold at once and returns to stand pose.
+    before_stand = (world.x, world.z, world.yaw)
+    _run_hero_script(world, device, STAND, dt, motion)
+    assert world._motion_hold is None
+    assert (world.x, world.z, world.yaw) == pytest.approx(before_stand, abs=1e-9)
+    assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.25])
 @pytest.mark.parametrize("script,direction", [(TURN_LEFT, -1.0), (TURN_RIGHT, 1.0)])
 def test_hero_turn_scripts_loop_continuously_without_double_foot_lift(scale, script, direction):
     rig = build_rig_from_spec(_hero_scene("hero-turn", scale), structure=SQL)
@@ -581,7 +629,7 @@ def test_hero_walk_and_turn_events_are_keep_with_stand_finish():
     spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
     rules = {rule.key: rule for rule in spec.events if rule.event == "key"}
     for key, script in (("w", "hero/walk.mt"), ("s", "hero/backward.mt"),
-                        ("a", "hero/left-turn.mt"), ("d", "hero/right-turn.mt")):
+                        ("a", "hero/left-move.mt"), ("d", "hero/right-move.mt")):
         assert rules[key].script == script
         assert rules[key].mode == "keep"
         assert rules[key].final == "hero/stand.mt"

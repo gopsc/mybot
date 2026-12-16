@@ -16,7 +16,7 @@
   均由 `SimWorld` 的表现层计算并写入 `snapshot().joints`，供
   `[view.articulated_parts]` 分层绘制；`internal = true` 使结构合并时不要求
   对应舵机行。
-- **行走/转向（模拟器专用驱动）**：结构 SQL 声明 `Motion` / `Steer` 表，绑定
+- **行走/侧移/转向（模拟器专用驱动）**：结构 SQL 声明 `Motion` / `Steer` 表，绑定
   `demos/sim_spider/modules/Motion.py` 与 `Steer.py`，向 `hero.toml` 的
   `motion` 器件（`sim://hero` 上的 I2C 地址 `0x30`）写速度保持量：
   - `motion.forward`：前进速度（m/s）；`hero.toml` 的 `motion` 器件配置
@@ -29,13 +29,16 @@
   - **方向对齐**：游侠模型以 +Z 为正面，而仿真器运动坐标以 +X 为前进；`hero.toml`
     的 `motion` 器件设置 `heading_offset = 90` 与 `yaw_invert = true`，使
     `motion.forward/right` 与人物视觉前后左右一致，`steer.left` 真正让角色左转；
-  - `motion.right`：侧向速度（同样受固定 `step_distance` 限制）；
+  - `motion.right`：侧向速度（m/s，正值向人物右侧、负值向左侧，同样受固定
+    `step_distance` 限制）；`left-move.mt` / `right-move.mt` 是按住 `a`/`d`
+    （`mode = "keep"`、`final = "hero/stand.mt"`）时循环执行的 `@while(1==1)`
+    侧移动作（20 行 × 60 ms 左右腿交替抬膝，左移抬左腿、右移抬右腿），每行刷新
+    `motion.right = -0.6` / `0.6` 持续刷新运动，因此按住期间人物持续向对应侧移动；
+    松开后 keep 事件立即取消循环并由 `stand.mt` 清零侧向保持；
   - `motion.height`：离地高度；
   - `steer.yaw_rate`（或 `steer.left` / `steer.right`）：偏航角速度（deg/s，正值左转）；
-    `left-turn.mt` / `right-turn.mt` 为 `@while(1==1)` 持续转向循环（20 行 × 60 ms
-    左右腿交替抬膝，已去掉转向开始前双腿同时抬起的预备动作），每行刷新 `±100°/s`（`max_yaw_rate = 120`），
-    按住 `a`/`d`（`mode = "keep"`、`final = "hero/stand.mt"`）时持续转向，松开立即
-    取消循环并由 `stand.mt` 清零转向保持；
+    `left-turn.mt` / `right-turn.mt` 仍保留为 `@while(1==1)` 持续转向循环（20 行 × 60 ms
+    左右腿交替抬膝，每行刷新 `±100°/s`，`max_yaw_rate = 120`），但 `a`/`d` 已改绑侧移；
   - `motion.stop` / `steer.stop` 可分别一键清零速度/偏航保持；`stand.mt` 会把
     前进、侧向和偏航全部归零。
 - **镜头跟随绑定**：`hero.toml` 声明一条 `event = "camera_orbit"`、
@@ -43,7 +46,7 @@
   3D 视角时，人物会自动对齐镜头观察方向（世界 `yaw = 180° - CAM_YAW`），镜头始终
   位于人物身后、看到人物背面；`hero_world.toml` 的游侠初始 `yaw_deg = 180`，因此
   默认 +Z 镜头一开始就在主角身后。该转向由模拟世界直接应用，不占动作脚本运行槽，
-  因此无论正在行走、后退、转向还是持矛突刺，人物都会继续随镜头旋转。
+  因此无论正在行走、后退、侧移、转向还是持矛突刺，人物都会继续随镜头旋转。
 
 ## 文件
 
@@ -53,8 +56,10 @@
 | `hero_sim.sql` | 仿真结构：`sim://hero` UART + 6 路 SCSCL、同一总线上的 `I2C` + `Motion` + `Steer` 表、`Timer beat` |
 | `scripts/walk.mt` | `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态，每行 `motion.forward = 0.6`）；按住 `w` 持续向前移动，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
 | `scripts/backward.mt` | 与 `walk.mt` 类似的后退循环：每行 `motion.forward = -0.6`；按住 `s` 持续后退，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
-| `scripts/left-turn.mt` | `@while(1==1)` 持续左转循环：20 行 × 60 ms 交替抬膝视觉（无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = 100°/s`（按键 `a`，keep 松开停止） |
-| `scripts/right-turn.mt` | `@while(1==1)` 持续右转循环：20 行 × 60 ms 交替抬膝视觉（右腿先抬，无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = -100°/s`（按键 `d`，keep 松开停止） |
+| `scripts/left-move.mt` | `@while(1==1)` 持续左移循环：20 行 × 60 ms 左右腿交替抬膝（左腿先抬，无同时抬双脚预备动作）+ 每行 `motion.right = -0.6`（按键 `a`，keep 松开停止；实际位移由模拟器 motion 器件提供） |
+| `scripts/right-move.mt` | `@while(1==1)` 持续右移循环：20 行 × 60 ms 左右腿交替抬膝（右腿先抬，无同时抬双脚预备动作）+ 每行 `motion.right = 0.6`（按键 `d`，keep 松开停止；实际位移由模拟器 motion 器件提供） |
+| `scripts/left-turn.mt` | 保留的持续左转循环：20 行 × 60 ms 交替抬膝 + 每行 `steer.yaw_rate = 100°/s`（当前未绑定按键） |
+| `scripts/right-turn.mt` | 保留的持续右转循环：20 行 × 60 ms 交替抬膝 + 每行 `steer.yaw_rate = -100°/s`（当前未绑定按键） |
 | `scripts/attack.mt` | 持矛突刺纯视觉动作（按键 `j`），不改机身位姿 |
 | `scripts/stand.mt` | 回中立站姿并清除 motion / steer 保持（按键 `Space`） |
 | `../hero_world.toml` | 场景入口：游侠主实例（`yaw_deg = 180`，默认镜头位于身后）+ 蜘蛛挂载实例（`stand_height = 0.88`） |
@@ -85,6 +90,6 @@ python -m pymybot gui --source filesystem \
   --module-path tests/fixtures/basic
 ```
 
-事件绑定为：`w` 前进、`s` 后退、`a`/`d` 左右转、`j` 持矛攻击、`Space` 回中站立；拖动 3D 视角会通过 `camera_orbit` 的 `follow = true` 绑定让游侠对齐镜头观察方向（镜头保持在身后）。
+事件绑定为：`w` 前进、`s` 后退、`a`/`d` 左右侧移、`j` 持矛攻击、`Space` 回中站立；拖动 3D 视角会通过 `camera_orbit` 的 `follow = true` 绑定让游侠对齐镜头观察方向（镜头保持在身后）。
 旧版含 `[physics.biped]` / `backend = "mujoco"` 的模型或场景会被世界校验器
 明确拒绝；请使用本目录更新后的文件。

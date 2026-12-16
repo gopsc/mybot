@@ -278,14 +278,14 @@ vars = {}
 [[events]]
 event = "key"
 key = "a"
-script = "hero/left-turn.mt"
+script = "hero/left-move.mt"
 mode = "keep"
 final = "hero/stand.mt"
 
 [[events]]
 event = "key"
 key = "d"
-script = "hero/right-turn.mt"
+script = "hero/right-move.mt"
 mode = "keep"
 final = "hero/stand.mt"
 

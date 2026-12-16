@@ -21,8 +21,9 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registers (`forward`, `right`, `yaw_rate`, `height`) are the only source of
   body motion. `Motion.py` / `Steer.py` gained `stop` / `halt` shortcuts and the
   hero (`hero_sim.sql`, `hero_world.toml`) now declares `Motion` / `Steer`
-  tables on `sim://hero`; `walk.mt` / `left-turn.mt` / `right-turn.mt` carry
-  driver columns and `stand.mt` clears all holds. Visual waist sway and the
+  tables on `sim://hero`; `walk.mt` / `backward.mt` / `left-move.mt` /
+  `right-move.mt` carry motion columns, the turn scripts carry steering columns
+  and `stand.mt` clears all holds. Visual waist sway and the
   spear-attack internal joints moved into the presentation layer.
 - Spider scene demos now use `scripts/walk-drive.mt` (wave gait + motion
   driver); `spider_scene.sql` includes `Motion` / `Steer` tables.
@@ -42,12 +43,15 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`hero/stand.mt`), which clears motion/steer holds and stops the hero at once.
   Window focus loss cancels the keep run without running `final`; switching
   targets also cancels in-flight keep main runs.
-- **Hero turns continuously while `a`/`d` is held.** `left-turn.mt` and
-  `right-turn.mt` are now continuous `@while(1==1)` loops of the alternating
-  20-row knee-lift animation with per-row `steer.yaw_rate = ±100°/s`; the old
-  preliminary rows where both feet moved together before turning were removed.
-  The `a`/`d` events use `mode = "keep"` and `final = "hero/stand.mt"`, so
-  releasing the key cancels the loop immediately and clears the steering hold.
+- **Hero strafes while `a`/`d` is held.** New `left-move.mt` / `right-move.mt`
+  are continuous `@while(1==1)` loops of the alternating 20-row knee-lift
+  animation (left leg leads leftward, right leg leads rightward) with per-row
+  `motion.right = -0.6` / `0.6 m/s`. The actual sideways movement comes only
+  from the simulator `motion` device; the scripts just animate the legs and
+  refresh the hold. The `a`/`d` events use `mode = "keep"` and
+  `final = "hero/stand.mt"`, so releasing the key cancels the loop immediately
+  and clears the lateral hold. The earlier `left-turn.mt` / `right-turn.mt`
+  loops remain available as scripts but are no longer bound to `a`/`d`.
 - **Hero backward walk.** New `demos/sim_hero/scripts/backward.mt` mirrors the
   continuous 14-row walk loop with `motion.forward = -0.6 m/s` (0.6 m/s
   backward); bound to `s` with `mode = "keep"` and `final = "hero/stand.mt"`.
@@ -91,9 +95,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   heavier pelvis and lighter torso/head. The script now walks ~2.53 m at full
   scale (~0.64 m at 0.25 scale) in ~10.1 s, over five times faster than before,
   while keeping the path, heading, waist sway and stand recovery.
-- Hero small/fast in-place turns: `left-turn.mt` / `right-turn.mt` (bound to
-  `a` / `d` in `hero.toml`) rotate about ±15° in ~1.85 s using only the same
-  six SCSCL servos. The biped backend treats a common-mode hip offset above
+- Hero small/fast in-place turns: `left-turn.mt` / `right-turn.mt` (retained
+  as scripts; `a` / `d` now drive lateral movement) rotate about ±15° in
+  ~1.85 s using only the same six SCSCL servos. The biped backend treats a
+  common-mode hip offset above
   `turn_deadband` as a yaw request, cancels it from the physical leg targets
   and turns through the internal hip-yaw joints; the following alternating
   knee lifts re-place each unloaded foot with a torque-limited hip-yaw unwind

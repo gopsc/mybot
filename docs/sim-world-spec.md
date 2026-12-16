@@ -338,7 +338,7 @@ yaw_deg = 90
 
 物理碰撞演示（`mujoco_collision_world.toml` / `collision_push.mt`）与抓取演示（`claw_world.toml` / `claw_block.toml`）已随物理引擎一起移除；结构实例的动作只驱动各自动作的视觉关节，不会推开会动的实体。
 
-带 `motion` 驱动的行走示例见 [`demos/sim_hero`](../demos/sim_hero/README.md) 与 [`demos/sim_spider`](../demos/sim_spider/README.md)：一次性动作脚本首行写 `motion.forward` 触发一次固定距离步进（默认 0.1 m，由 `motion` 器件的 `step_distance` 配置），后续行用 `?` 不重复触发，末行归零；英雄 `walk.mt` / `left-turn.mt` / `right-turn.mt` 为 `@while(1==1)` 持续循环，每行刷新 `motion.forward` 或 `steer.yaw_rate`，由 `mode = "keep"` 事件在按住时持续行走/转向、松开立即取消并运行 `final`（`stand.mt`）清零运动保持，腿舵机只做视觉动作。
+带 `motion` 驱动的行走示例见 [`demos/sim_hero`](../demos/sim_hero/README.md) 与 [`demos/sim_spider`](../demos/sim_spider/README.md)：一次性动作脚本首行写 `motion.forward` 触发一次固定距离步进（默认 0.1 m，由 `motion` 器件的 `step_distance` 配置），后续行用 `?` 不重复触发，末行归零；英雄 `walk.mt` / `backward.mt` / `left-move.mt` / `right-move.mt` / `left-turn.mt` / `right-turn.mt` 为 `@while(1==1)` 持续循环，每行刷新 `motion.forward` / `motion.right` 或 `steer.yaw_rate`；当前 `w`/`s`/`a`/`d` 分别绑定前走/后退/左侧移/右侧移，由 `mode = "keep"` 事件在按住时持续移动、松开立即取消并运行 `final`（`stand.mt`）清零运动保持，腿舵机只做视觉动画、真实位移由模拟器 `motion` 器件提供。
 
 可运行示例：[`multi_model_world.toml`](../demos/multi_model_world.toml) 直接引用 [`sim_spider/spider_world.toml`](../demos/sim_spider/spider_world.toml) 与 [`sim_planter/planter.toml`](../demos/sim_planter/planter.toml)。DNFS 联调时，把入口放在两份现存 spec 的共同上级目录（也可以同目录），并按实际目录调整 `model`；无需重新上传现存模型。
 
