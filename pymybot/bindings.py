@@ -11,6 +11,12 @@ for as long as the key is held, but only after the previous run finished; when
 the key is released the in-flight repetition is cancelled immediately and the
 optional ``final`` action runs once the cancelled run returns. The rule is
 still data — the state machine lives in the GUI dispatcher.
+
+A ``camera_orbit`` rule either runs a script with the live camera yaw/pitch
+injected, or sets ``follow = true`` to turn the simulated body toward the
+camera direction directly (without a script). The follow action is applied by
+the simulator world, so it keeps working while another action script is
+running.
 """
 from __future__ import annotations
 
@@ -43,7 +49,7 @@ class BindingError(ValueError):
 @dataclass(frozen=True)
 class BindingRule:
     event: str
-    script: str
+    script: str = ""
     key: str = ""
     vars: dict[str, str] = field(default_factory=dict)
     throttle_ms: int = 100
@@ -52,12 +58,14 @@ class BindingRule:
     pitch_var: str = "CAM_PITCH"
     mode: str = "press"
     final: str = ""
+    follow: bool = False
 
     def as_dict(self):
         return {"event": self.event, "script": self.script, "key": self.key,
                 "vars": dict(self.vars), "throttle_ms": self.throttle_ms,
                 "deadzone_deg": self.deadzone_deg, "yaw_var": self.yaw_var,
-                "pitch_var": self.pitch_var, "mode": self.mode, "final": self.final}
+                "pitch_var": self.pitch_var, "mode": self.mode, "final": self.final,
+                "follow": self.follow}
 
 
 def _table(value, where):
@@ -179,15 +187,16 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
         item = _table(item, where)
         _reject_unknown(item, ("event", "key", "script", "vars", "throttle_ms",
                                "deadzone_deg", "yaw_var", "pitch_var", "mode",
-                               "final"), where)
+                               "final", "follow"), where)
         event = item.get("event")
         if event not in ("key", "camera_orbit"):
             raise BindingError(f"{where}.event must be 'key' or 'camera_orbit'")
-        script = _script(item.get("script"), f"{where}.script", scripts_dir)
-        static = _vars(item.get("vars", {}), f"{where}.vars")
         if event == "key":
-            if "throttle_ms" in item or "deadzone_deg" in item or "yaw_var" in item or "pitch_var" in item:
+            if ("throttle_ms" in item or "deadzone_deg" in item or "yaw_var" in item
+                    or "pitch_var" in item or "follow" in item):
                 raise BindingError(f"{where}: camera fields are not allowed on key bindings")
+            script = _script(item.get("script"), f"{where}.script", scripts_dir)
+            static = _vars(item.get("vars", {}), f"{where}.vars")
             key = _key(item.get("key"), f"{where}.key")
             if key in seen_keys:
                 raise BindingError(f"{where}.key duplicates another key binding: {key}")
@@ -207,6 +216,18 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
             raise BindingError(f"{where}: key is not allowed on camera_orbit bindings")
         if "mode" in item or "final" in item:
             raise BindingError(f"{where}: mode and final are not allowed on camera_orbit bindings")
+        follow = item.get("follow", False)
+        if not isinstance(follow, bool):
+            raise BindingError(f"{where}.follow must be true or false")
+        if follow:
+            if "script" in item:
+                raise BindingError(f"{where}: script is not allowed when follow = true")
+            if "vars" in item or "yaw_var" in item or "pitch_var" in item:
+                raise BindingError(f"{where}: script fields are not allowed when follow = true")
+            script, static = "", {}
+        else:
+            script = _script(item.get("script"), f"{where}.script", scripts_dir)
+            static = _vars(item.get("vars", {}), f"{where}.vars")
         seen_camera += 1
         if seen_camera > 1:
             raise BindingError("bindings allows at most one camera_orbit binding")
@@ -217,13 +238,16 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
         if (isinstance(deadzone, bool) or not isinstance(deadzone, (int, float))
                 or not 0 <= deadzone <= 90):
             raise BindingError(f"{where}.deadzone_deg must be a number in 0..90")
-        yaw = _identifier(item.get("yaw_var", "CAM_YAW"), f"{where}.yaw_var")
-        pitch = _identifier(item.get("pitch_var", "CAM_PITCH"), f"{where}.pitch_var")
-        if yaw == pitch or yaw in static or pitch in static:
-            raise BindingError(f"{where}: camera variable names must differ and not be literal vars")
+        if follow:
+            yaw, pitch = "CAM_YAW", "CAM_PITCH"
+        else:
+            yaw = _identifier(item.get("yaw_var", "CAM_YAW"), f"{where}.yaw_var")
+            pitch = _identifier(item.get("pitch_var", "CAM_PITCH"), f"{where}.pitch_var")
+            if yaw == pitch or yaw in static or pitch in static:
+                raise BindingError(f"{where}: camera variable names must differ and not be literal vars")
         rules.append(BindingRule(event=event, script=script, vars=static,
                                  throttle_ms=throttle, deadzone_deg=float(deadzone),
-                                 yaw_var=yaw, pitch_var=pitch))
+                                 yaw_var=yaw, pitch_var=pitch, follow=follow))
     return tuple(rules)
 
 

@@ -530,6 +530,39 @@ def test_hero_world_ships_motion_device_alongside_scscl_bus():
     assert rig.device("i2c", 0x30, "sim://hero") is not None
 
 
+def test_hero_camera_follow_rotates_during_walk_and_turn_holds():
+    rig = build_rig_from_spec(_hero_scene("hero-camera-follow", 1.0), structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    motion = rig.device("i2c", 0x30, "sim://hero")
+    dt = 1.0 / 60.0
+    for _ in range(120):
+        world.step(dt)
+    # While the continuous walk hold is active, a camera orbit event turns the
+    # body toward the camera and the walk keeps going along the new facing.
+    _run_hero_matrix(world, device, _loop_matrix(WALK), dt, motion)
+    assert world._motion_hold is not None
+    world.face_camera(90.0)
+    assert math.remainder(world.yaw + math.pi / 2, math.tau) == pytest.approx(0.0, abs=1e-9)
+    start = (world.x, world.y, world.z, world.yaw)
+    _run_hero_matrix(world, device, _loop_matrix(WALK), dt, motion)
+    forward, side = _forward_side(world, start, start[3])
+    assert forward == pytest.approx(0.98, abs=0.03)
+    assert abs(side) < 0.02
+    assert math.remainder(world.yaw - start[3], math.tau) == pytest.approx(0.0, abs=1e-9)
+    # A turn loop's yaw-rate hold is overridden by a mid-action camera event:
+    # the camera-facing heading is not spun away on the following ticks.
+    _run_hero_matrix(world, device, _loop_matrix(TURN_LEFT), dt, motion)
+    assert world._motion_hold is not None and abs(world._motion_hold[2]) > 1.0
+    world.face_camera(-45.0)
+    assert math.remainder(world.yaw - math.radians(45.0), math.tau) == pytest.approx(0.0, abs=1e-9)
+    assert world._motion_hold is None or abs(world._motion_hold[2]) < 1e-12
+    for _ in range(10):
+        world.step(dt)
+    assert math.remainder(world.yaw - math.radians(45.0), math.tau) == pytest.approx(0.0, abs=1e-9)
+    _run_hero_script(world, device, STAND, dt, motion)
+
+
 def test_hero_walk_and_turn_events_are_keep_with_stand_finish():
     spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
     rules = {rule.key: rule for rule in spec.events if rule.event == "key"}
@@ -539,3 +572,7 @@ def test_hero_walk_and_turn_events_are_keep_with_stand_finish():
         assert rules[key].mode == "keep"
         assert rules[key].final == "hero/stand.mt"
     assert rules["j"].mode == "press"
+    orbit = [rule for rule in spec.events if rule.event == "camera_orbit"]
+    assert len(orbit) == 1
+    assert orbit[0].follow is True and orbit[0].script == ""
+    assert orbit[0].throttle_ms == 40 and orbit[0].deadzone_deg == 0.5

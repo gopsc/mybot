@@ -693,7 +693,8 @@ class RobotExecutor:
                 root = self._event_script_root(rig.event_model)
                 for rule in rig.event_rules:
                     try:
-                        resolve_binding_script(root, rule.script)
+                        if not rule.follow:
+                            resolve_binding_script(root, rule.script)
                         if rule.final:
                             resolve_binding_script(root, rule.final)
                     except BindingError as exc:
@@ -708,6 +709,33 @@ class RobotExecutor:
         return [describe(sim.primary, sim), *(
             describe(item.id, sim.instances[item.id][2] if item.id in sim.instances else None)
             for item in sim.world.instances)]
+
+    def camera_follow(self, instance, yaw_deg):
+        """Turn a live scene body toward the camera for a follow binding.
+
+        Called from the serve event loop rather than the robot owner thread: it
+        only checks executor state and applies a lock-protected world mutation,
+        never touching robot variables or buses, so it works while another
+        action script owns the robot worker.
+        """
+        if self._allow_hardware:
+            raise SecurityError("Disable physical hardware and reload before running in the simulator")
+        if not self._active or self._closing or self._faulted or self._stop.is_set():
+            raise SecurityError("GUI robot is inactive; reload the structure first")
+        sim = self._sim
+        if sim is None:
+            raise SecurityError("GUI simulator is inactive")
+        target = "" if instance is None else instance
+        if target == (sim.primary or ""):
+            rig = sim
+        elif target in sim.instances:
+            rig = sim.instances[target][2]
+        else:
+            raise SecurityError(f"Instance {target!r} has no active robot")
+        if not any(rule.event == "camera_orbit" and rule.follow for rule in rig.event_rules):
+            raise SecurityError("Camera follow is not bound to this instance")
+        rig.world.face_camera(yaw_deg)
+        return {"ok": True, "yaw": round(rig.world.yaw, 6)}
 
     async def run_gui_event(self, instance, action, *, timeout, cancel, vars=None, **schedule):
         """Resolve only a declared action and execute in the selected live Robot."""
@@ -729,7 +757,8 @@ class RobotExecutor:
                 robot, bindings = self._robot.scene_robot(instance), {}
             else:
                 raise SecurityError(f"Instance {instance!r} has no active robot")
-            if not any(action == rule.script or (rule.final and action == rule.final)
+            if not any((not rule.follow and action == rule.script)
+                       or (rule.final and action == rule.final)
                        for rule in rig.event_rules):
                 raise SecurityError("Script is not bound to this instance")
             path = resolve_binding_script(self._event_script_root(rig.event_model), action)

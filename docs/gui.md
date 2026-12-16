@@ -154,6 +154,15 @@ pitch_var = "V"
   no more often than `throttle_ms`. Throttled or busy polls do not queue runs;
   the next dispatch uses only the current yaw/pitch. These one-shot variables
   are in degrees, in the orbit frame the 3D view's gimbal uses.
+- A `camera_orbit` rule either names `script` or sets `follow = true` (not both).
+  With `follow = true` the live simulator turns the selected instance's body
+  toward the camera direction directly: the world yaw mirrors the orbit yaw, so
+  a +Z-forward model faces the camera. The update does not use the action
+  script slot and therefore keeps rotating the body while walk/attack/turn
+  scripts ? including editor or agent actions ? are running. Follow rules
+  accept only `throttle_ms` and `deadzone_deg`; `script`, `vars`, `yaw_var`
+  and `pitch_var` are rejected. Example: `event = "camera_orbit"`,
+  `follow = true`, `throttle_ms = 40`, `deadzone_deg = 0.5`.
 - A key press is ignored while an input/editor control has focus, and any key
   already used by a menu action, a widget shortcut or the composer is skipped.
 - `mode = "press"` (the default) runs the script once per press: auto-repeat
@@ -170,10 +179,12 @@ pitch_var = "V"
   is cancelled without running `final`: Qt never delivers the release for a key
   held across an alt-tab, and starting a motion script behind the operator's
   back is worse than stopping in place.
-- Triggers are skipped unless the simulator robot is active and hardware
+- Script triggers are skipped unless the simulator robot is active and hardware
   access is off. They never run concurrently with an agent turn or an editor
   script; a skipped camera event is not queued, and the first skipped run of a
-  script is reported in the log.
+  script is reported in the log. A `follow = true` camera rule is applied
+  directly to the active simulator world instead, so it also works while an
+  action script, editor run or agent turn owns the robot.
 - Switching targets drops held keys and pending final actions, cancels in-flight
   keep-mode main runs, and resets the orbit baseline. A dispatched `final` or
   press-mode run stays on its original instance.

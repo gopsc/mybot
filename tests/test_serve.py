@@ -262,6 +262,47 @@ def test_gui_run_moves_the_subscribed_simulator_and_cancel_keeps_it_active(tmp_p
     assert client.close() == 0
 
 
+def test_gui_camera_follow_turns_hero_while_action_script_is_busy(tmp_path, client_factory):
+    hero = ROOT / "demos" / "sim_hero"
+    client = client_factory(tmp_path, "--no-agent")
+    load = {"robot": str(hero / "hero_sim.sql"),
+            "world": str(ROOT / "demos" / "hero_world.toml"),
+            "generation": 1,
+            "modulePaths": [str(ROOT / "demos" / "sim_spider" / "modules"),
+                            str(ROOT / "tests" / "fixtures" / "basic")]}
+    state = client.call("gui.load", load)
+    assert state["state"] == "Active"
+    primary = state["instances"][0]
+    assert any(rule["event"] == "camera_orbit" and rule["follow"]
+               for rule in primary["rules"])
+    client.call("sim.subscribe", {"intervalMs": 16})
+    walk = hero / "scripts" / "walk.mt"
+    args = {"input": str(walk), "generation": 1, "timeout": 15}
+    running = client.send("gui.run", args)
+    # gui.camera does not wait for the busy action worker and rotates the body.
+    reply = client.call("gui.camera", {"generation": 1, "instance": "hero",
+                                       "yaw": 90.0, "pitch": -8.0})
+    assert reply["ok"] is True
+    assert reply["yaw"] == pytest.approx(-1.570796, abs=1e-5)
+    deadline = time.monotonic() + 5
+    while True:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, "did not receive the camera-facing pose"
+        message = client.notes.pop(0) if client.notes else client.next(remaining)
+        if message.get("method") == "sim.state":
+            pose = message["params"]["pose"]
+            if abs(pose["yaw"] + 1.5708) < 0.05:
+                break
+    # The action slot is still occupied by the infinite walk loop.
+    assert client.error("gui.run", dict(args, timeout=5))["code"] == serve.BUSY
+    assert client.error("gui.camera", {"generation": 9, "yaw": 0})["code"] == serve.WRONG_STATE
+    wrong = client.error("gui.camera", {"generation": 1, "instance": "spider", "yaw": 0})
+    assert wrong["code"] == serve.WRONG_STATE and "not bound" in wrong["message"]
+    client.write(json.dumps({"jsonrpc": "2.0", "method": "cancel", "params": {"id": running}}))
+    assert client.wait(running, timeout=5)["error"]["code"] == serve.CANCELLED
+    assert client.close() == 0
+
+
 def test_gui_run_accepts_one_shot_event_vars(tmp_path, client_factory):
     """Camera/key bindings inject variables without changing the session's vars."""
     demo = ROOT / "demos" / "sim_spider"

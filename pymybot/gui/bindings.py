@@ -75,6 +75,8 @@ def _target_text(rule):
     three-column table elides the script name — the one part worth reading.
     """
     if rule.event == "camera_orbit":
+        if rule.follow:
+            return f"跟随镜头 · {rule.throttle_ms}ms · {rule.deadzone_deg:g}°"
         detail = f"{rule.yaw_var},{rule.pitch_var} · {rule.throttle_ms}ms · {rule.deadzone_deg:g}°"
         literal = _var_text(rule.vars)
         return f"{rule.script} · {detail}" + (f" · {literal}" if literal else "")
@@ -102,12 +104,13 @@ class BindingController(QObject):
     #: Emitted after the installed rules change, so a view can redraw.
     changed = Signal()
 
-    def __init__(self, window, scene, fire, *, cancel=None, poll_interval_ms=40, log=None):
+    def __init__(self, window, scene, fire, *, cancel=None, follow=None, poll_interval_ms=40, log=None):
         super().__init__(window)
         self.window = window
         self.scene = scene
         self.fire = fire
         self.cancel = cancel
+        self.follow = follow
         self.log = log
         self.rules = ()
         self.scripts_dir = None
@@ -372,11 +375,31 @@ class BindingController(QObject):
         now = monotonic()
         if self._last_fired is not None and (now - self._last_fired) * 1000 < rule.throttle_ms:
             return
-        vars = {rule.yaw_var: f"{current[0]:.3f}", rule.pitch_var: f"{current[1]:.3f}"}
-        if self._dispatch(rule, vars):
+        if rule.follow:
+            applied = self._dispatch_follow(rule, current)
+        else:
+            vars = {rule.yaw_var: f"{current[0]:.3f}", rule.pitch_var: f"{current[1]:.3f}"}
+            applied = self._dispatch(rule, vars)
+        if applied:
             # Preserve accumulated movement across throttled or busy polls.
             self._camera_baseline = current
             self._last_fired = now
+
+    def _dispatch_follow(self, rule, current):
+        """Apply a native camera-follow rule to the selected simulator body."""
+        if not callable(self.follow):
+            return False
+        try:
+            token = self.follow(rule, current[0], current[1])
+        except Exception:
+            token = False
+        if not token:
+            note = "camera follow: skipped while busy"
+            if note not in self._notes:
+                self._notes.append(note)
+                self._note(f"视角跟随：机器人忙或结构未激活，本次触发已跳过")
+            return False
+        return True
 
     def _dispatch(self, rule, event_vars):
         """Fire one rule; returns the run token, or False when it was dropped.

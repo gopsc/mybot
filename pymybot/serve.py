@@ -121,6 +121,12 @@ class Params:
             raise RpcError(INVALID_PARAMS, f"'{key}' must be positive and at most {MAX_TIMEOUT} seconds")
         return value
 
+    def number(self, key, default=None, required=False, *, low=-1e6, high=1e6):
+        value = self._get(key, (int, float), default, required)
+        if value is not None and (not math.isfinite(value) or not low <= value <= high):
+            raise RpcError(INVALID_PARAMS, f"'{key}' must be a finite number in {low:g}..{high:g}")
+        return value
+
     def strings(self, key, ident=False):
         value = self._get(key, (list,), [], False)
         if len(value) > 256 or not all(isinstance(item, str) for item in value):
@@ -503,6 +509,27 @@ class Server:
                                            timeout=timeout, cancel=cancel, vars=event_vars, **schedule))
             outputs = await self.finish(asyncio.create_task(run), cancel.set)
             return {"outputs": outputs}
+
+    async def m_gui_camera(self, ident, params, cancel):
+        """Apply a camera-follow binding while GUI actions may be running.
+
+        This never takes ``agent_lock``: following the camera is a world-level
+        orientation update, so it must keep working while a walk/attack script
+        (or an editor/agent action) owns the robot worker.
+        """
+        generation = params.integer("generation", 1, 2**53, required=True)
+        yaw = params.number("yaw", required=True)
+        params.number("pitch", default=0.0)
+        instance = params.text("instance", cap=64)
+        if generation != self.gui_generation:
+            raise RpcError(WRONG_STATE, "GUI simulator is inactive or changed; reload the structure first")
+        executor = self.gui_executor
+        if executor is None or self.active_rig is None:
+            raise RpcError(WRONG_STATE, "GUI simulator is inactive or changed; reload the structure first")
+        try:
+            return executor.camera_follow(instance, yaw)
+        except SecurityError as exc:
+            raise RpcError(WRONG_STATE, str(exc)) from None
 
     def status(self):
         if self.gui_executor is not None:

@@ -319,7 +319,8 @@ class App(QMainWindow):
         self.center_tabs.setMinimumWidth(260)
         self.scene3d = RobotScene3D()
         self.bindings = BindingController(self, self.scene3d, self._fire_binding,
-                                          cancel=self._cancel_binding_run, log=self._log)
+                                          cancel=self._cancel_binding_run,
+                                          follow=self._follow_binding, log=self._log)
         self.bindings_panel = None
         self._event_instance = None
         self._legacy_bindings = (None, None)
@@ -755,6 +756,37 @@ class App(QMainWindow):
         client = self.serve
         if client is not None:
             client.cancel(token)
+
+    def _follow_binding(self, rule, yaw, pitch):
+        """Apply a camera-follow binding to the live simulator body.
+
+        This bypasses ``gui.run`` so it does not take the action script slot:
+        the body still turns toward the camera while walking, attacking or an
+        editor/agent action is running.
+        """
+        client = self.serve
+        if (self._stopping or client is None or not self._gui_load
+                or self._loading_robot is not None or not self._robot_active
+                or self._dnfs_blocked() or self.hardware_toggle.isChecked()):
+            return False
+        params = {"generation": self._preview_id, "yaw": float(yaw), "pitch": float(pitch)}
+        if self._event_instance is not None:
+            params["instance"] = self._event_instance
+        try:
+            request_id, future = client.start_request("gui.camera", params)
+        except RpcError as exc:
+            self._log(f"[binding] 视角跟随：{exc}\n")
+            return False
+
+        def done(reply):
+            try:
+                reply.result()
+            except Exception as exc:
+                message = f"[binding] 视角跟随：{exc}\n"
+                self.post(lambda text=message: self._log(text))
+
+        future.add_done_callback(done)
+        return request_id
 
     def _fire_binding(self, rule, vars):
         """Dispatch a keyboard/camera binding on the active simulator robot.

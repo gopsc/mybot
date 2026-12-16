@@ -145,6 +145,43 @@ def test_camera_binding_zero_deadzone_does_not_dispatch_at_rest(app, tmp_path, m
     assert len(fired) == 1
 
 
+def test_camera_follow_binding_uses_native_callback_instead_of_script(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    fired, applied = [], []
+    scene = FakeScene((0.0, -24.0))
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\n'
+                            'follow = true\nthrottle_ms = 20\ndeadzone_deg = 2.0\n')
+    controller = BindingController(
+        window, scene, lambda rule, vars: fired.append(vars) or True,
+        follow=lambda rule, yaw, pitch: applied.append((rule.follow, yaw, pitch)) or True)
+    controller.configure(path, tmp_path)
+    now = 1.0
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: now)
+    controller._poll()  # unchanged baseline
+    assert fired == [] and applied == []
+    scene.direction = (1.0, -24.0)
+    controller._poll()  # inside the dead zone
+    assert applied == []
+    scene.direction = (8.0, -20.0)
+    controller._poll()
+    assert fired == []
+    assert applied == [(True, 8.0, -20.0)]
+    # The follow callback consumes the camera event and advances the baseline.
+    now = 1.1
+    scene.direction = (10.0, -20.0)
+    controller._poll()
+    assert applied[-1] == (True, 10.0, -20.0)
+    assert len(applied) == 2
+
+
+def test_panel_shows_camera_follow_rule(app):
+    panel = BindingPanel()
+    panel.set_rules((BindingRule(event="camera_orbit", follow=True,
+                                 throttle_ms=40, deadzone_deg=0.5),))
+    assert _rows(panel) == ["视角转动 → 跟随镜头 · 40ms · 0.5°"]
+    assert _kinds(panel) == ["camera"]
+
+
 def test_binding_fire_rejection_is_noted_once(app, tmp_path):
     window = QMainWindow()
     scene = FakeScene()

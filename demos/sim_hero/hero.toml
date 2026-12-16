@@ -292,3 +292,12 @@ event = "key"
 key = "j"
 script = "hero/attack.mt"
 mode = "press"
+
+# Camera-orbit binding: the hero turns automatically toward the camera
+# direction while any action script is running. The simulator world applies
+# this directly (no script slot), so it works during walk/attack/turn actions.
+[[events]]
+event = "camera_orbit"
+follow = true
+throttle_ms = 40
+deadzone_deg = 0.5

@@ -2163,6 +2163,33 @@ def test_binding_selection_routes_only_current_instance(ui, monkeypatch):
     assert len(client.requests) == 3
 
 
+def test_camera_follow_binding_dispatches_while_action_or_agent_busy(ui, monkeypatch):
+    from pymybot.bindings import BindingRule
+
+    _gui, app = ui
+    client = FakeClient()
+    monkeypatch.setattr(app, "serve", client)
+    monkeypatch.setattr(app, "_gui_load", True)
+    monkeypatch.setattr(app, "_robot_active", True)
+    app._preview_id = 7
+    app.busy = True
+    app._editor_run = object()
+    direction = [0.0, -8.0]
+    monkeypatch.setattr(app.scene3d, "camera_direction", lambda: tuple(direction))
+    follow = BindingRule(event="camera_orbit", follow=True, throttle_ms=20,
+                         deadzone_deg=0.5).as_dict()
+    app._set_binding_instances({"instances": [
+        {"id": "hero", "model": "hero.toml", "runnable": True, "rules": [follow]},
+    ]})
+    direction[:] = [30.0, -8.0]
+    app.bindings._poll()
+    assert client.requests == [("gui.camera", {"generation": 7, "yaw": 30.0, "pitch": -8.0,
+                                                "instance": "hero"})]
+    client.futures[-1].set_result({"ok": True, "yaw": -0.5236})
+    app.busy = False
+    app._editor_run = None
+
+
 def test_keep_binding_refires_only_after_its_run_completes(ui, tmp_path, monkeypatch):
     """A keep rule is driven by run completion, so the app must return its token."""
     _gui, app = ui

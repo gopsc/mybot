@@ -51,6 +51,15 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Hero backward walk.** New `demos/sim_hero/scripts/backward.mt` mirrors the
   continuous 14-row walk loop with `motion.forward = -0.6 m/s` (0.6 m/s
   backward); bound to `s` with `mode = "keep"` and `final = "hero/stand.mt"`.
+- **Hero camera-follow binding.** `hero.toml` now declares a `camera_orbit`
+  rule with `follow = true` (`throttle_ms = 40`, `deadzone_deg = 0.5`): dragging
+  the 3D view turns the hero toward the camera direction by updating the world
+  yaw directly (mirroring the orbit yaw, so a +Z-forward model faces the
+  camera). Camera `follow = true` rules are native world updates rather than
+  one-shot MT runs, so they keep rotating the body while walk/attack/turn
+  scripts or editor/agent actions are running. Added the `gui.camera` RPC and
+  the `follow` binding field; a `camera_orbit` rule now takes either `script`
+  or `follow = true`.
 - **Model-direction alignment for `motion`.** New optional `motion` device
   parameters `heading_offset` (degrees, default `0`) and `yaw_invert` (default
   `false`). The hero model (+Z forward) sets `heading_offset = 90` and

@@ -47,10 +47,40 @@ pitch_var = "V"
     'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\nmode = "keep"',
     'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\nfinal = "b.mt"',
     'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "F1"\nscript = "a.mt"\nmode = "keep"\nfinal = "../b.mt"',
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "F1"\nscript = "a.mt"\nfollow = true',
+    'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nfollow = true\nscript = "a.mt"',
+    'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nfollow = "yes"',
+    'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nfollow = true\nvars = {SPEED = "30"}',
+    'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nfollow = true\nyaw_var = "H"',
+    'spec_version = 1\n[[binding]]\nevent = "camera_orbit"',
+    'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nfollow = true\n[[binding]]\nevent = "camera_orbit"\nscript = "b.mt"',
 ])
 def test_rejects_bad_documents(document):
     with pytest.raises(BindingError):
         parse_bindings(document)
+
+
+def test_parse_camera_follow_rule_without_script():
+    rules = parse_bindings("""
+spec_version = 1
+
+[[binding]]
+event = "camera_orbit"
+follow = true
+throttle_ms = 40
+deadzone_deg = 0.5
+""")
+    rule = rules[0]
+    assert rule.event == "camera_orbit" and rule.follow is True
+    assert rule.script == "" and rule.vars == {}
+    assert (rule.throttle_ms, rule.deadzone_deg) == (40, 0.5)
+    assert rule.as_dict()["follow"] is True
+
+
+def test_camera_follow_does_not_resolve_a_script_file(tmp_path):
+    rule = parse_bindings('spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nfollow = true',
+                          scripts_dir=tmp_path)[0]
+    assert rule.follow and rule.script == ""
 
 
 def test_parse_keep_mode_with_final_action():

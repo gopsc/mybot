@@ -56,10 +56,19 @@ def _props(spec):
     '[[events]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "../escape.mt"\n',
     '[[events]]\nevent = "click"\nscript = "action.mt"\n',
     '[[events]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "action.mt"\nexec = "no"\n',
+    '[[events]]\nevent = "camera_orbit"\nfollow = true\nscript = "action.mt"\n',
 ])
 def test_model_rejects_invalid_event_rules(body):
     with pytest.raises(WorldSpecError, match=r"model\.events"):
         parse_world_spec(_with(body))
+
+
+def test_model_events_accept_camera_follow_rule():
+    spec = parse_world_spec(_with('[[events]]\nevent = "camera_orbit"\nfollow = true\n'
+                                  'throttle_ms = 40\ndeadzone_deg = 0.5\n'))
+    rule = spec.events[0]
+    assert rule.event == "camera_orbit" and rule.follow is True
+    assert rule.script == "" and rule.throttle_ms == 40 and rule.deadzone_deg == 0.5
 
 
 def test_scene_cannot_declare_model_events():

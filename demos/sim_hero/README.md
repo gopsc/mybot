@@ -38,12 +38,17 @@
     取消循环并由 `stand.mt` 清零转向保持；
   - `motion.stop` / `steer.stop` 可分别一键清零速度/偏航保持；`stand.mt` 会把
     前进、侧向和偏航全部归零。
+- **镜头跟随绑定**：`hero.toml` 声明一条 `event = "camera_orbit"`、
+  `follow = true` 的绑定（`throttle_ms = 40`、`deadzone_deg = 0.5`）。拖动 GUI 的
+  3D 视角时，人物会自动转向镜头方向（世界 `yaw = -CAM_YAW`，镜头在 0° 时 +Z 正面
+  朝向镜头）；该转向由模拟世界直接应用，不占动作脚本运行槽，因此无论正在行走、
+  后退、转向还是持矛突刺，人物都会继续随镜头旋转。
 
 ## 文件
 
 | 文件 | 作用 |
 | --- | --- |
-| `hero.toml` | 游侠模型：6 路 SCSCL 腿关节 + 6 个视觉内部关节、`motion` 器件、分层服饰与长矛视觉；无物理求解参数 |
+| `hero.toml` | 游侠模型：6 路 SCSCL 腿关节 + 6 个视觉内部关节、`motion` 器件、镜头跟随事件绑定、分层服饰与长矛视觉；无物理求解参数 |
 | `hero_sim.sql` | 仿真结构：`sim://hero` UART + 6 路 SCSCL、同一总线上的 `I2C` + `Motion` + `Steer` 表、`Timer beat` |
 | `scripts/walk.mt` | `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态，每行 `motion.forward = 0.6`）；按住 `w` 持续向前移动，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
 | `scripts/backward.mt` | 与 `walk.mt` 类似的后退循环：每行 `motion.forward = -0.6`；按住 `s` 持续后退，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
@@ -79,6 +84,6 @@ python -m pymybot gui --source filesystem \
   --module-path tests/fixtures/basic
 ```
 
-事件绑定仍为：`w` 前进、`a`/`d` 左右转、`j` 持矛攻击、`Space` 回中站立。
+事件绑定为：`w` 前进、`s` 后退、`a`/`d` 左右转、`j` 持矛攻击、`Space` 回中站立；拖动 3D 视角会通过 `camera_orbit` 的 `follow = true` 绑定让游侠自动转向镜头方向。
 旧版含 `[physics.biped]` / `backend = "mujoco"` 的模型或场景会被世界校验器
 明确拒绝；请使用本目录更新后的文件。
