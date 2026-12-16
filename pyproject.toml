@@ -35,7 +35,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-mujoco = ["mujoco>=3.3,<4"]
+mujoco = ["mujoco>=3.3,<5"]
 compiler = ["llvmlite>=0.46,<0.51"]
 formal = ["z3-solver>=4.13,<6"]
 gui = ["PySide6>=6.10,<7"]
