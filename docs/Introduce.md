@@ -245,6 +245,14 @@ move = { forward = 0.6 }
 vars = { SPEED = "30" }
 
 [[events]]
+event = "combo"
+keys = ["w", "a"]
+script = "hero/walk-fl.mt"
+mode = "keep"
+final = "hero/stand.mt"
+move = { forward = 0.4, right = -0.2 }
+
+[[events]]
 event = "mouse"
 button = "right"
 script = "hero/attack.mt"
@@ -266,6 +274,7 @@ pitch_var = "V"
 - 按住一个按键或鼠标按钮只触发一次：系统的自动重复按键会被吞掉，不会每次重复都起一次运行。这是默认的 `mode = "press"`。
 - 需要连续动作时写 `mode = "keep"`：按住按键或鼠标按钮不放会反复执行 `script`，但**只有上一次动作结束后**才会起下一次，慢动作不会堆积；`script` 也可以是像游侠 `walk.mt` 那样 `@while(1==1)` 的持续循环脚本。**松开按键/按钮会立即取消当前正在运行的 `script`**，取消返回后立刻执行一次 `final`（若松开时本来空闲则立即执行）。`final` 必须和 `mode = "keep"` 一起用（配置字段名是 `final`，即松开后的 finish 脚本）。
 - `mode = "keep"` 规则可以再写 `move = { forward = 0.6 }`（可选 `right`、`yaw_rate`，单位 m/s、deg/s，正值 `yaw_rate` 左转）。位移由模拟器系统直接通过 `gui.move` 保持，同时按下的多个绑定会把向量相加；松开、窗口失焦、重新加载或动画脚本失败时立即清零。此时 `script` 只负责视觉动作，不需要再写 `motion.*` / `steer.*` 寄存器；仅移动不播放动作的规则可以省略 `script`。`move` 只允许配合 `mode = "keep"`，不可用于 `camera_orbit` 规则。
+- `event = "combo"` 规则用 `keys = ["w", "a"]` 声明 2–5 个不重复的单键组合，必须写 `mode = "keep"`。组合键全部按住时优先于成员键各自的普通规则，统一接管它们的 `move` 向量和专属 `script`（多个组合同时满足时由最近按下的键形成的组合优先）；松开其中一个键会立即取消组合脚本并把控制权交还给仍按住的普通键规则，只有没有普通键规则可接管时才执行组合的 `final`。`script`/`vars`/`final`/`move` 字段含义与普通按键规则相同。
 - 按住期间窗口失去焦点（例如 Alt+Tab 切走）会清除按住状态并取消正在运行的 `keep` 主脚本，但不执行 `final`——Qt 不会补发跨焦点的松开事件，避免在操作者背后启动动作。
 - 脚本触发前提是模拟机器人已激活且未开启实体硬件；它不会与 Agent 回合或编辑器脚本并发。忙时不排队，按键触发直接丢弃，同一个脚本只记一行日志。`follow = true` 的视角跟随直接更新当前模拟机身，不占脚本运行槽，因此其他动作运行期间也生效。
 - 切换实例会清除旧实例的长按状态和待执行的 `final`，并取消旧实例上由 `keep` 触发的在途主脚本；已经派发的 `final` 或普通 `press` 动作仍在原实例完成，视角事件从切换时的角度重新计算。选中没有结构的物品不会回退到主实例。

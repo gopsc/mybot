@@ -93,6 +93,44 @@ vars = {SPEED = "30"}
     assert walk.vars == {"SPEED": "30"}
 
 
+def test_parse_combo_rule_with_own_script_and_move(tmp_path):
+    (tmp_path / "walk-fl.mt").write_text("@Action\nx;1;@\n", encoding="utf-8")
+    rule = parse_bindings("""
+spec_version = 1
+[[binding]]
+event = "combo"
+keys = ["w", "a"]
+script = "walk-fl.mt"
+mode = "keep"
+final = "walk-fl.mt"
+move = { forward = 0.6, right = -0.3 }
+""", scripts_dir=tmp_path)[0]
+    assert rule.event == "combo" and rule.keys == ("w", "a")
+    assert rule.script == "walk-fl.mt" and rule.final == "walk-fl.mt"
+    assert rule.mode == "keep"
+    assert rule.move == {"forward": 0.6, "right": -0.3}
+    assert rule.as_dict()["keys"] == ["w", "a"]
+    assert rule.as_dict()["move"] == {"forward": 0.6, "right": -0.3}
+
+
+@pytest.mark.parametrize("document", [
+    'spec_version = 1\n[[binding]]\nevent = "combo"\nkeys = ["w", "a"]\nscript = "a.mt"',
+    'spec_version = 1\n[[binding]]\nevent = "combo"\nkeys = ["w", "a"]\nscript = "a.mt"\nmode = "press"',
+    'spec_version = 1\n[[binding]]\nevent = "combo"\nkeys = ["w"]\nscript = "a.mt"\nmode = "keep"',
+    'spec_version = 1\n[[binding]]\nevent = "combo"\nkeys = ["w", "w"]\nscript = "a.mt"\nmode = "keep"',
+    'spec_version = 1\n[[binding]]\nevent = "combo"\nkeys = ["w", "Ctrl+a"]\nscript = "a.mt"\nmode = "keep"',
+    'spec_version = 1\n[[binding]]\nevent = "combo"\nkeys = ["w", "a"]\nmode = "keep"',
+    'spec_version = 1\n[[binding]]\nevent = "combo"\nkeys = ["w", "a"]\nscript = "a.mt"\nmode = "keep"\nkey = "w"',
+    'spec_version = 1\n[[binding]]\nevent = "combo"\nkeys = ["w", "a"]\nscript = "a.mt"\nmode = "keep"\nbutton = "left"',
+    'spec_version = 1\n[[binding]]\nevent = "combo"\nkeys = ["w", "a"]\nscript = "a.mt"\nmode = "keep"\n'
+    '[[binding]]\nevent = "combo"\nkeys = ["a", "w"]\nscript = "b.mt"\nmode = "keep"',
+    'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\nkeys = ["w", "a"]',
+])
+def test_rejects_bad_combo_rules(document):
+    with pytest.raises(BindingError):
+        parse_bindings(document)
+
+
 def test_parse_keep_movement_rule_with_and_without_animation_script(tmp_path):
     (tmp_path / "walk.mt").write_text("@Action\nx;1;@\n", encoding="utf-8")
     rules = parse_bindings("""

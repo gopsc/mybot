@@ -736,6 +736,46 @@ def test_hero_camera_follow_rotates_during_walk_and_turn_holds():
     _run_hero_script(world, device, STAND, dt, motion)
 
 
+def test_hero_diagonal_combo_events_have_dedicated_visual_scripts():
+    spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
+    combos = {frozenset(rule.keys): rule for rule in spec.events if rule.event == "combo"}
+    assert set(combos) == {frozenset({"w", "a"}), frozenset({"w", "d"}),
+                           frozenset({"s", "a"}), frozenset({"s", "d"})}
+    expected = [
+        (("w", "a"), "hero/walk-fl.mt", {"forward": 0.4, "right": -0.2}, "left"),
+        (("w", "d"), "hero/walk-fr.mt", {"forward": 0.4, "right": 0.2}, "right"),
+        (("s", "a"), "hero/walk-bl.mt", {"forward": -0.4, "right": -0.2}, "left"),
+        (("s", "d"), "hero/walk-br.mt", {"forward": -0.4, "right": 0.2}, "right"),
+    ]
+    signatures = set()
+    for keys, script, move, lead in expected:
+        rule = combos[frozenset(keys)]
+        assert rule.script == script and rule.mode == "keep"
+        assert rule.final == "hero/stand.mt"
+        assert rule.move == move
+        # The 2:1 diagonal vector is scaled below the straight 0.6 m/s walk.
+        assert math.hypot(move["forward"], move["right"]) < 0.6
+        text = (ROOT / "demos" / "sim_hero" / "scripts" / Path(script).name).read_text(
+            encoding="utf-8")
+        assert "motion." not in text and "steer." not in text
+        matrix = _loop_matrix(text)
+        assert len(matrix.data) == 16
+        assert matrix.header[-1] == "beat.delay"
+        assert all(not head.startswith(("motion.", "steer.")) for head in matrix.header)
+        first = matrix.data[0]
+        if lead == "left":
+            assert first[1] != "512" and first[2] != "512"
+            assert first[4] == "512" and first[5] == "512"
+        else:
+            assert first[4] != "512" and first[5] != "512"
+            assert first[1] == "512" and first[2] == "512"
+        # Only one knee lifts at a time in the diagonal alternating gait.
+        for row in matrix.data:
+            assert not (row[1] != "512" and row[4] != "512")
+        signatures.add(tuple(tuple(row) for row in matrix.data))
+    assert len(signatures) == 4
+
+
 def test_hero_walk_and_turn_events_are_keep_with_stand_finish():
     spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
     rules = {rule.key: rule for rule in spec.events if rule.event == "key"}

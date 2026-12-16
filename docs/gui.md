@@ -139,6 +139,14 @@ move = { forward = 0.6 }
 vars = { SPEED = "30" }
 
 [[events]]
+event = "combo"
+keys = ["w", "a"]
+script = "hero/walk-fl.mt"
+mode = "keep"
+final = "hero/stand.mt"
+move = { forward = 0.4, right = -0.2 }
+
+[[events]]
 event = "mouse"
 button = "right"
 script = "hero/attack.mt"
@@ -197,6 +205,14 @@ pitch_var = "V"
   never writes motion registers itself; `script` may be omitted for a
   movement-only rule. `move` requires `mode = "keep"` and is rejected on
   camera rules.
+- `event = "combo"` binds `keys = ["w", "a"]` (2–5 distinct unmodified keys)
+  that must be held together; `mode = "keep"` is required. While a combo
+  matches it overrides the individual key rules for its member keys and owns
+  their movement vector and dedicated script (the most recently completed
+  combo wins when several match). Releasing one key cancels the combo script
+  and hands control back to the remaining key rule immediately; the combo's
+  `final` only runs when no individual key rule remains. `script`/`vars`/
+  `final`/`move` behave as on key rules.
 - A hold that outlives the window's focus is dropped and its in-flight keep run
   is cancelled without running `final`: Qt never delivers the release for a key
   held across an alt-tab, and starting a motion script behind the operator's

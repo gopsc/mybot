@@ -648,6 +648,158 @@ def test_script_failure_stops_held_system_motion(app, tmp_path, monkeypatch):
     controller.completed(token)  # already completed; ignored
 
 
+def combo_config(tmp_path):
+    for name in ("w.mt", "a.mt", "combo.mt", "final.mt"):
+        (tmp_path / name).write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    (tmp_path / "bindings.toml").write_text('''
+spec_version = 1
+[[binding]]
+event = "key"
+key = "w"
+script = "w.mt"
+mode = "keep"
+final = "final.mt"
+move = { forward = 0.6 }
+
+[[binding]]
+event = "key"
+key = "a"
+script = "a.mt"
+mode = "keep"
+final = "final.mt"
+move = { right = -0.3 }
+
+[[binding]]
+event = "combo"
+keys = ["w", "a"]
+script = "combo.mt"
+mode = "keep"
+final = "final.mt"
+move = { forward = 0.6, right = -0.3 }
+''', encoding="utf-8")
+    return tmp_path / "bindings.toml"
+
+
+def combo_label(rule):
+    if rule.event == "combo":
+        return "+".join(rule.keys)
+    return rule.key
+
+
+def press_w(event, **kw):
+    return key_event(event, Qt.Key.Key_W, Qt.KeyboardModifier.NoModifier, **kw)
+
+
+def press_a(event, **kw):
+    return key_event(event, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier, **kw)
+
+
+def test_combo_binding_overrides_individual_keys_and_returns_on_release(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    cancelled, moves = [], []
+    controller = BindingController(window, FakeScene(), runner, cancel=cancelled.append,
+                                   move=lambda rule, active: moves.append(
+                                       (combo_label(rule), active)) or True)
+    controller.configure(combo_config(tmp_path), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    assert controller.eventFilter(window, press_w(QKeyEvent.Type.KeyPress)) is True
+    assert runner.scripts() == ["w.mt"]
+    assert moves == [("w", True)]
+    first = runner.last_token()
+
+    # Pressing the second key switches to the combo event at once: the move
+    # vector changes before the old animation has finished cancelling.
+    assert controller.eventFilter(window, press_a(QKeyEvent.Type.KeyPress)) is True
+    assert moves == [("w", True), ("w", False), ("w+a", True)]
+    assert runner.scripts() == ["w.mt"]
+    assert cancelled == [first]
+    controller.completed(first)
+    assert runner.scripts() == ["w.mt", "combo.mt"]
+    combo_token = runner.last_token()
+
+    # Releasing a while w stays down hands control back to the forward event.
+    assert controller.eventFilter(window, press_a(QKeyEvent.Type.KeyRelease)) is True
+    assert moves[-2:] == [("w+a", False), ("w", True)]
+    assert cancelled[-1] == combo_token
+    assert runner.scripts() == ["w.mt", "combo.mt"]  # new script waits for cancel
+    controller.completed(combo_token)
+    assert runner.scripts() == ["w.mt", "combo.mt", "w.mt"]
+    forward = runner.last_token()
+
+    assert controller.eventFilter(window, press_w(QKeyEvent.Type.KeyRelease)) is True
+    assert moves[-1] == ("w", False)
+    controller.completed(forward)
+    assert runner.scripts() == ["w.mt", "combo.mt", "w.mt", "final.mt"]
+    combo_final = runner.last_token()
+    controller.completed(combo_final)
+    controller.shutdown()
+
+
+def test_combo_binding_release_before_transition_completion_runs_final_once(
+        app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    cancelled, moves = [], []
+    controller = BindingController(window, FakeScene(), runner, cancel=cancelled.append,
+                                   move=lambda rule, active: moves.append(
+                                       (combo_label(rule), active)) or True)
+    controller.configure(combo_config(tmp_path), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    controller.eventFilter(window, press_w(QKeyEvent.Type.KeyPress))
+    token = runner.last_token()
+    controller.eventFilter(window, press_a(QKeyEvent.Type.KeyPress))
+    assert moves[-2:] == [("w", False), ("w+a", True)]
+    controller.eventFilter(window, press_a(QKeyEvent.Type.KeyRelease))
+    assert moves[-2:] == [("w+a", False), ("w", True)]
+    controller.eventFilter(window, press_w(QKeyEvent.Type.KeyRelease))
+    assert moves[-1] == ("w", False)
+    # Both transitions happened while the cancelled first script was still in
+    # flight; once it returns only the final pose script starts.
+    controller.completed(token)
+    assert runner.scripts() == ["w.mt", "final.mt"]
+    assert cancelled == [token]
+    controller.completed(runner.last_token())
+    controller.shutdown()
+
+
+def test_focus_loss_clears_combo_keys_without_running_final(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    cancelled, moves = [], []
+    controller = BindingController(window, FakeScene(), runner, cancel=cancelled.append,
+                                   move=lambda rule, active: moves.append(
+                                       (combo_label(rule), active)) or True)
+    controller.configure(combo_config(tmp_path), tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+    controller.eventFilter(window, press_w(QKeyEvent.Type.KeyPress))
+    first = runner.last_token()
+    controller.eventFilter(window, press_a(QKeyEvent.Type.KeyPress))
+    assert moves[-1] == ("w+a", True)
+    assert controller.eventFilter(window, QEvent(QEvent.Type.ApplicationDeactivate)) is False
+    assert moves[-1] == ("w+a", False)
+    assert cancelled == [first]
+    controller.completed(first)
+    assert runner.scripts() == ["w.mt"]
+    # After focus returns the first key starts cleanly again.
+    controller.eventFilter(window, press_w(QKeyEvent.Type.KeyPress))
+    assert runner.scripts() == ["w.mt", "w.mt"]
+    controller.shutdown()
+
+
+def test_panel_shows_combo_rule(app):
+    from pymybot.bindings import parse_bindings
+    rules = parse_bindings('spec_version = 1\n[[binding]]\nevent = "combo"\nkeys = ["w", "a"]\n'
+                           'script = "hero/walk-fl.mt"\nmode = "keep"\nmove = { forward = 0.6, right = -0.3 }')
+    panel = BindingPanel()
+    panel.set_rules(rules)
+    assert _rows(panel) == ["w + a → hero/walk-fl.mt · 系统移动 forward=0.6, right=-0.3 · 按住重复"]
+    assert _kinds(panel) == ["combo"]
+    assert "按键 1 条" in panel.note.text() and "按住 1 条" in panel.note.text()
+
+
 def test_panel_shows_move_rule(app):
     from pymybot.bindings import parse_bindings
     rules = parse_bindings('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\n'

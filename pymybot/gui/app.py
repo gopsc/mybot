@@ -797,6 +797,8 @@ class App(QMainWindow):
             return f"key:{rule.key}"
         if rule.event == "mouse":
             return f"mouse:{rule.button}"
+        if rule.event == "combo":
+            return "combo:" + "+".join(getattr(rule, "keys", ()) or ())
         return f"{rule.event}:{rule.script or 'move'}"
 
     def _move_binding(self, rule, active):

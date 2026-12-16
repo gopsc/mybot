@@ -65,6 +65,8 @@ class _Hold:
     cancelled: bool = False
     want_final: bool = False
     moving: bool = False
+    pending_script: str = ""
+    pending_final: bool = False
 
 
 def _typing(widget):
@@ -154,6 +156,12 @@ class BindingController(QObject):
         self._buttons = {}
         self._mouse_down = set()
         self._holds = {}
+        self._combo_rules = ()
+        self._combo_holds = {}
+        self._combo_keys = set()
+        self._pressed_keys = []
+        self._active_combo_id = None
+        self._active_combo_hold = None
         self._inflight = {}
         self._camera = None
         self._camera_baseline = None
@@ -194,14 +202,31 @@ class BindingController(QObject):
         sequence = _shortcut_text(event)
         if not sequence:
             return False
-        if event.type() == QEvent.Type.KeyRelease:
-            return self._release(sequence, auto_repeat=event.isAutoRepeat())
+        combo_key = bool(self._combo_rules) and sequence in self._combo_keys
         rule = self._keys.get(sequence)
-        if (rule is None or QApplication.activeModalWidget() is not None
+        if event.type() == QEvent.Type.KeyRelease:
+            if combo_key:
+                if event.isAutoRepeat():
+                    return True
+                if sequence in self._pressed_keys:
+                    self._pressed_keys.remove(sequence)
+                    self._sync_combo_keys()
+                    return True
+                return False
+            return self._release(sequence, auto_repeat=event.isAutoRepeat())
+        if ((rule is None and not combo_key)
+                or QApplication.activeModalWidget() is not None
                 or _typing(QApplication.focusWidget())):
             return False  # let the dialog or text control handle it
         if event.isAutoRepeat():
             return True  # the run's own completion drives a keep rule, not the OS
+        if combo_key:
+            if sequence not in self._pressed_keys:
+                self._pressed_keys.append(sequence)
+                if rule is not None and rule.mode != "keep":
+                    self._press(sequence, rule)
+            self._sync_combo_keys()
+            return True
         self._press(sequence, rule)
         return True  # consume the shortcut so it does not reach the widget
 
@@ -269,6 +294,139 @@ class BindingController(QObject):
             except Exception:
                 pass
 
+    def _all_holds(self):
+        return (*self._holds.values(), *self._combo_holds.values())
+
+    def _queue_script(self, hold, script, *, final=False):
+        """Start a run now, or wait until the current in-flight run returns.
+
+        Combo transitions cancel the previous animation and immediately hand
+        movement to the next event; the server only accepts one action script
+        at a time, so the new animation starts from ``completed``.
+        """
+        if not script:
+            return False
+        if self._inflight:
+            hold.pending_script = script
+            hold.pending_final = final
+            return True
+        return self._start(hold, script, final=final)
+
+    def _flush_pending(self):
+        if self._inflight:
+            return
+        for hold in self._all_holds():
+            script = hold.pending_script
+            if not script:
+                continue
+            final = hold.pending_final
+            if not final and not hold.held:
+                hold.pending_script = ""
+                hold.pending_final = False
+                continue
+            hold.pending_script = ""
+            hold.pending_final = False
+            if self._start(hold, script, final=final) and self._inflight:
+                return
+
+    def _activate_hold(self, hold, rule):
+        """Activate one hold (individual key or combo) and its system move."""
+        if hold.held:
+            return True
+        hold.held = True
+        hold.want_final = False
+        if rule.script and not hold.running and not hold.pending_script:
+            if not self._queue_script(hold, rule.script):
+                hold.held = False
+                return False
+        if rule.move:
+            self._activate_move(hold, rule)
+        return True
+
+    def _suspend_hold(self, hold):
+        """Suppress an individual hold while a combo owns its key(s)."""
+        hold.held = False
+        hold.want_final = False
+        hold.pending_script = ""
+        hold.pending_final = False
+        self._stop_move(hold)
+        if hold.running and not hold.running_final:
+            self._cancel_hold(hold)
+
+    def _deactivate_combo(self, hold, *, run_final):
+        hold.held = False
+        self._stop_move(hold)
+        if run_final and hold.rule.final:
+            if hold.running:
+                if hold.running_final:
+                    hold.want_final = False
+                else:
+                    hold.want_final = True
+                    self._cancel_hold(hold)
+            else:
+                hold.pending_script = ""
+                hold.pending_final = False
+                self._queue_script(hold, hold.rule.final, final=True)
+        else:
+            hold.want_final = False
+            hold.pending_script = ""
+            hold.pending_final = False
+            if hold.running and not hold.running_final:
+                self._cancel_hold(hold)
+
+    def _match_combo(self):
+        best = None
+        for index, (keys, rule) in enumerate(self._combo_rules):
+            if all(key in self._pressed_keys for key in keys):
+                latest = max(self._pressed_keys.index(key) for key in keys)
+                score = (len(keys), latest, -index)
+                if best is None or score > best[0]:
+                    best = (score, index, keys, rule)
+        return best
+
+    def _sync_combo_keys(self):
+        if not self._combo_rules:
+            return
+        matched = self._match_combo()
+        matched_id = matched[1] if matched else None
+        matched_hold = self._combo_holds.get(matched_id) if matched is not None else None
+        if matched_id != self._active_combo_id:
+            previous = self._active_combo_hold
+            if previous is not None:
+                remaining = any(seq in self._keys for seq in self._pressed_keys)
+                transition = matched_hold is not None or remaining
+                self._deactivate_combo(previous, run_final=not transition)
+            self._active_combo_id = matched_id
+            self._active_combo_hold = matched_hold
+            if matched_hold is not None:
+                for seq, rule in self._keys.items():
+                    if seq in self._combo_keys and seq in self._holds:
+                        hold = self._holds[seq]
+                        if hold.held:
+                            self._suspend_hold(hold)
+                if not self._activate_hold(matched_hold, matched_hold.rule):
+                    self._active_combo_id = None
+                    self._active_combo_hold = None
+        suppress = (self._active_combo_hold is not None
+                    and self._active_combo_hold.held)
+        desired = (set() if suppress else
+                   {seq for seq in self._pressed_keys
+                    if seq in self._keys and self._keys[seq].mode == "keep"})
+        for seq in self._combo_keys:
+            rule = self._keys.get(seq)
+            if rule is None or seq not in self._holds:
+                continue
+            hold = self._holds[seq]
+            if seq in desired:
+                if not hold.held:
+                    self._activate_hold(hold, rule)
+            elif hold.held:
+                if seq in self._pressed_keys:
+                    self._suspend_hold(hold)
+                else:
+                    self._release(seq)
+        self._flush_pending()
+
     def _press(self, sequence, rule):
         """Start a press-mode rule, or arm the hold of a keep-mode rule."""
         if rule.mode != "keep":
@@ -312,6 +470,9 @@ class BindingController(QObject):
             return True  # Qt can send a synthetic release before a repeated press.
         was_held, hold.held = hold.held, False
         self._stop_move(hold)
+        if hold.pending_script and not hold.running:
+            hold.pending_script = ""
+            hold.pending_final = False
         if hold.running:
             if was_held and not hold.running_final:
                 self._cancel_hold(hold)
@@ -321,7 +482,7 @@ class BindingController(QObject):
             else:
                 hold.want_final = False
         elif hold.rule.final:
-            self._start(hold, hold.rule.final, final=True)
+            self._queue_script(hold, hold.rule.final, final=True)
         else:
             hold.want_final = False
         return True
@@ -372,22 +533,35 @@ class BindingController(QObject):
         if failed and not cancelled:
             hold.held = False
             hold.want_final = False
+            hold.pending_script = ""
+            hold.pending_final = False
             self._stop_move(hold)
+            if self._active_combo_hold is hold:
+                self._active_combo_id = None
+                self._active_combo_hold = None
+            self._flush_pending()
             return
         if hold.held:
             hold.want_final = False
-            self._start(hold, hold.rule.script)  # still held: next repetition
+            if hold.rule.script:
+                self._queue_script(hold, hold.rule.script)
         elif hold.want_final:
             hold.want_final = False
-            self._start(hold, hold.rule.final, final=True)
+            self._queue_script(hold, hold.rule.final, final=True)
+        self._flush_pending()
 
     def _release_all(self):
         """Drop every hold on focus loss, cancelling continuous runs."""
         self._mouse_down.clear()
-        for hold in self._holds.values():
-            if hold.held or hold.want_final or hold.moving:
+        self._pressed_keys.clear()
+        self._active_combo_id = None
+        self._active_combo_hold = None
+        for hold in self._all_holds():
+            if hold.held or hold.want_final or hold.moving or hold.pending_script:
                 hold.held = False
                 hold.want_final = False
+                hold.pending_script = ""
+                hold.pending_final = False
                 self._stop_move(hold)
                 if hold.running and not hold.running_final:
                     self._cancel_hold(hold)
@@ -397,9 +571,11 @@ class BindingController(QObject):
         # Keep-mode runs may be continuous loops; do not orphan them when the
         # rules or target instance are replaced.
         seen = set()
-        for hold in (*self._holds.values(), *self._inflight.values()):
+        for hold in (*self._all_holds(), *self._inflight.values()):
             if id(hold) not in seen:
                 seen.add(id(hold))
+                hold.pending_script = ""
+                hold.pending_final = False
                 self._stop_move(hold)
         for token, hold in list(self._inflight.items()):
             if not hold.running_final:
@@ -416,6 +592,12 @@ class BindingController(QObject):
         self._buttons = {}
         self._mouse_down.clear()
         self._holds = {}
+        self._combo_rules = ()
+        self._combo_holds = {}
+        self._combo_keys = set()
+        self._pressed_keys = []
+        self._active_combo_id = None
+        self._active_combo_hold = None
         self._inflight = {}
         self.rules = ()
         self.path = None
@@ -446,6 +628,7 @@ class BindingController(QObject):
         reserved = self._reserved_sequences()
         self._skipped = list(skipped)
         installed, keys, buttons, holds, camera = [], {}, {}, {}, None
+        combo_rules, combo_holds, seen_combos = [], {}, set()
         for rule in rules:
             if rule.event == "key":
                 sequence = QKeySequence(rule.key).toString(QKeySequence.SequenceFormat.PortableText)
@@ -463,6 +646,24 @@ class BindingController(QObject):
                 buttons[rule.button] = rule
                 if rule.mode == "keep":
                     holds[sequence] = _Hold(rule=rule)
+            elif rule.event == "combo":
+                normalized = []
+                valid = 2 <= len(rule.keys) <= 5
+                for raw in rule.keys:
+                    sequence = (QKeySequence(raw).toString(QKeySequence.SequenceFormat.PortableText)
+                                if isinstance(raw, str) else "")
+                    if not sequence or "+" in sequence or sequence in reserved or sequence in normalized:
+                        valid = False
+                        break
+                    normalized.append(sequence)
+                combo_set = tuple(sorted(normalized))
+                if not valid or combo_set in seen_combos:
+                    self._skipped.append(f"combo {'+'.join(rule.keys)}: already used or invalid")
+                    continue
+                seen_combos.add(combo_set)
+                combo_id = len(combo_rules)
+                combo_rules.append((tuple(normalized), rule))
+                combo_holds[combo_id] = _Hold(rule=rule)
             elif camera is None:
                 camera = rule
             else:
@@ -473,13 +674,17 @@ class BindingController(QObject):
         self._keys = keys
         self._buttons = buttons
         self._holds = holds
+        self._combo_rules = tuple(combo_rules)
+        self._combo_holds = combo_holds
+        self._combo_keys = {key for keyset, _rule in combo_rules for key in keyset}
         self._camera = camera
         for reason in self._skipped:
             self._note(f"已跳过绑定：{reason}")
-        if keys or buttons or camera is not None:
+        if keys or buttons or combo_rules or camera is not None:
             mouse = f"鼠标 {len(buttons)} 条、" if buttons else ""
-            self._note(f"事件绑定已加载：按键 {len(keys)} 条、{mouse}相机 {1 if camera else 0} 条")
-        if keys or buttons:
+            combos = f"组合 {len(combo_rules)} 条、" if combo_rules else ""
+            self._note(f"事件绑定已加载：按键 {len(keys)} 条、{mouse}{combos}相机 {1 if camera else 0} 条")
+        if keys or buttons or combo_rules:
             app = QApplication.instance()
             if app is not None:
                 app.installEventFilter(self)
@@ -621,6 +826,11 @@ class BindingPanel(QGroupBox):
                 cameras += 1
                 item = QListWidgetItem(f"{_CAMERA_LABEL} → {_target_text(rule)}")
                 item.setData(ROLE_KIND, "camera")
+            elif rule.event == "combo":
+                keys += 1
+                holds += 1
+                item = QListWidgetItem(f"{' + '.join(rule.keys)} → {_target_text(rule)}")
+                item.setData(ROLE_KIND, "combo")
             elif rule.event == "mouse":
                 buttons += 1
                 if rule.mode == "keep":

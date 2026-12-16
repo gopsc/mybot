@@ -28,6 +28,14 @@
     回到站姿；
   - `a` / `d`：`move = { right = -0.3 }` / `{ right = 0.3 }` + `left-move.mt` /
     `right-move.mt`（20 行 × 60 ms 交替抬膝，左移先抬左膝、右移先抬右膝）；
+  - **斜向组合事件**：同时按住一个上下键和一个左右键触发 `event = "combo"`
+    独立事件，优先接管成员键的位移与专属动画：
+    - `w + a` → `walk-fl.mt`、`move = { forward = 0.4, right = -0.2 }`
+    - `w + d` → `walk-fr.mt`、`move = { forward = 0.4, right = 0.2 }`
+    - `s + a` → `walk-bl.mt`、`move = { forward = -0.4, right = -0.2 }`
+    - `s + d` → `walk-br.mt`、`move = { forward = -0.4, right = 0.2 }`
+    斜向脚本为 16 行 × 90 ms 的独立交替斜步（领步腿先抬膝并配左右髋偏置）；
+    松开其中一个键立即切回仍按住的单键动作，松开组合内最后一个键才回站姿；
   - `left-turn.mt` / `right-turn.mt` 保留为 20 行 × 60 ms 纯视觉循环；绑定转向时在
     事件里配 `move = { yaw_rate = 100 }` / `{ yaw_rate = -100 }`（正值左转，受
     `max_yaw_rate = 120` 限制），当前 `a`/`d` 已改绑侧移；
@@ -53,6 +61,10 @@
 | `scripts/backward.mt` | 与 `walk.mt` 类似的后退纯视觉循环；配合 `s` 事件的 `move = { forward = -0.6 }` |
 | `scripts/left-move.mt` | `@while(1==1)` 左移纯视觉循环：20 行 × 60 ms 左右腿交替抬膝（左腿先抬）；配合 `a` 事件的 `move = { right = -0.3 }` |
 | `scripts/right-move.mt` | `@while(1==1)` 右移纯视觉循环（右腿先抬）；配合 `d` 事件的 `move = { right = 0.3 }` |
+| `scripts/walk-fl.mt` | 斜向前左独立视觉循环（`w+a` combo，16 行 × 90 ms，左腿领步） |
+| `scripts/walk-fr.mt` | 斜向前右独立视觉循环（`w+d` combo，16 行 × 90 ms，右腿领步） |
+| `scripts/walk-bl.mt` | 斜向后左独立视觉循环（`s+a` combo，16 行 × 90 ms，左腿领步） |
+| `scripts/walk-br.mt` | 斜向后右独立视觉循环（`s+d` combo，16 行 × 90 ms，右腿领步） |
 | `scripts/left-turn.mt` | 保留的左转纯视觉循环：20 行 × 60 ms 交替抬膝；绑定转向时配 `move = { yaw_rate = 100 }`（当前未绑定按键） |
 | `scripts/right-turn.mt` | 保留的右转纯视觉循环：20 行 × 60 ms 交替抬膝；绑定转向时配 `move = { yaw_rate = -100 }`（当前未绑定按键） |
 | `scripts/attack.mt` | 持矛突刺纯视觉动作（3D 场景内点击鼠标右键），不改机身位姿 |
@@ -85,6 +97,6 @@ python -m pymybot gui --source filesystem \
   --module-path tests/fixtures/basic
 ```
 
-事件绑定为：`w` 前进、`s` 后退、`a`/`d` 左右侧移、3D 场景内点击鼠标右键持矛攻击、`Space` 回中站立；拖动 3D 视角会通过 `camera_orbit` 的 `follow = true` 绑定让游侠对齐镜头观察方向（镜头保持在身后）。
+事件绑定为：`w` 前进、`s` 后退、`a`/`d` 左右侧移、`w+a`/`w+d`/`s+a`/`s+d` 四向斜走组合事件、3D 场景内点击鼠标右键持矛攻击、`Space` 回中站立；拖动 3D 视角会通过 `camera_orbit` 的 `follow = true` 绑定让游侠对齐镜头观察方向（镜头保持在身后）。
 旧版含 `[physics.biped]` / `backend = "mujoco"` 的模型或场景会被世界校验器
 明确拒绝；请使用本目录更新后的文件。

@@ -19,6 +19,12 @@ while the key/button is held and clears it on release, focus loss or reload;
 the optional script then only plays the visual action (for example a gait
 loop) and never has to write motion registers itself.
 
+A ``combo`` rule names two or more plain keys that must be held together. The
+most recently completed (then most specific) active combo wins over the
+individual key rules for its member keys, so a diagonal walk can own both its
+movement vector and its dedicated animation script; releasing one key hands
+control back to the remaining key rule.
+
 A ``camera_orbit`` rule either runs a script with the live camera yaw/pitch
 injected, or sets ``follow = true`` to align the simulated body with the
 camera view directly (without a script), keeping the camera behind it. The
@@ -48,6 +54,9 @@ KEY_MODES = ("press", "keep")
 MOUSE_BUTTONS = ("left", "middle", "right")
 #: Logical the simulator world accepts from a ``move`` table (abs axes bounds).
 MOVE_AXES = {"forward": 100.0, "right": 100.0, "yaw_rate": 3600.0}
+#: A combo holds 2..5 distinct unmodified keys together.
+COMBO_MIN_KEYS = 2
+COMBO_MAX_KEYS = 5
 
 _KEY_PART = re.compile(r"(?:Ctrl|Control|Shift|Alt|Meta|[A-Za-z0-9]|F(?:[1-9]|1[0-9]|2[0-9]|3[0-5])|"
                        r"Return|Enter|Space|Tab|Esc|Escape|Backspace|Delete|Del|Insert|Home|End|"
@@ -73,10 +82,11 @@ class BindingRule:
     follow: bool = False
     button: str = ""
     move: dict[str, float] = field(default_factory=dict)
+    keys: tuple[str, ...] = ()
 
     def as_dict(self):
         return {"event": self.event, "script": self.script, "key": self.key,
-                "button": self.button, "vars": dict(self.vars),
+                "button": self.button, "keys": list(self.keys), "vars": dict(self.vars),
                 "throttle_ms": self.throttle_ms, "deadzone_deg": self.deadzone_deg,
                 "yaw_var": self.yaw_var, "pitch_var": self.pitch_var,
                 "mode": self.mode, "final": self.final, "follow": self.follow,
@@ -184,6 +194,20 @@ def _move(value, where):
     return checked
 
 
+def _combo_keys(value, where):
+    if not isinstance(value, list) or not COMBO_MIN_KEYS <= len(value) <= COMBO_MAX_KEYS:
+        raise BindingError(f"{where} must be a list of {COMBO_MIN_KEYS}..{COMBO_MAX_KEYS} keys")
+    keys = []
+    for index, raw in enumerate(value, 1):
+        key = _key(raw, f"{where}[{index}]")
+        if "+" in key:
+            raise BindingError(f"{where}[{index}] must be a single unmodified key: {key!r}")
+        if key in keys:
+            raise BindingError(f"{where} repeats key {key!r}")
+        keys.append(key)
+    return tuple(keys)
+
+
 def parse_bindings(text, *, scripts_dir=None):
     """Parse and validate a bindings.toml document.
 
@@ -221,16 +245,42 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
     rules = []
     seen_keys = set()
     seen_buttons = set()
+    seen_combos = set()
     seen_camera = 0
     for index, item in enumerate(raw, 1):
         where = f"{label}[{index}]"
         item = _table(item, where)
-        _reject_unknown(item, ("event", "key", "button", "script", "vars", "throttle_ms",
+        _reject_unknown(item, ("event", "key", "keys", "button", "script", "vars", "throttle_ms",
                                "deadzone_deg", "yaw_var", "pitch_var", "mode",
                                "final", "follow", "move"), where)
         event = item.get("event")
-        if event not in ("key", "mouse", "camera_orbit"):
-            raise BindingError(f"{where}.event must be 'key', 'mouse' or 'camera_orbit'")
+        if event not in ("key", "mouse", "combo", "camera_orbit"):
+            raise BindingError(f"{where}.event must be 'key', 'mouse', 'combo' or 'camera_orbit'")
+        if event == "combo":
+            if ("button" in item or "key" in item or "throttle_ms" in item
+                    or "deadzone_deg" in item or "yaw_var" in item or "pitch_var" in item
+                    or "follow" in item):
+                raise BindingError(f"{where}: combo bindings take keys only, not key/button/camera fields")
+            keys = _combo_keys(item.get("keys"), f"{where}.keys")
+            normalized = tuple(sorted(keys))
+            if normalized in seen_combos:
+                raise BindingError(f"{where}.keys duplicates another combo binding")
+            seen_combos.add(normalized)
+            mode = item.get("mode", "press")
+            if mode != "keep":
+                raise BindingError(f"{where}: combo requires mode = 'keep'")
+            move = _move(item["move"], f"{where}.move") if "move" in item else {}
+            if "script" in item:
+                script = _script(item["script"], f"{where}.script", scripts_dir)
+            elif move:
+                script = ""
+            else:
+                raise BindingError(f"{where} requires 'script' or 'move'")
+            static = _vars(item.get("vars", {}), f"{where}.vars")
+            final = _script(item["final"], f"{where}.final", scripts_dir) if "final" in item else ""
+            rules.append(BindingRule(event=event, script=script, keys=keys,
+                                     vars=static, mode=mode, final=final, move=move))
+            continue
         if event in ("key", "mouse"):
             if ("throttle_ms" in item or "deadzone_deg" in item or "yaw_var" in item
                     or "pitch_var" in item or "follow" in item):
@@ -239,6 +289,8 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
             if event == "key":
                 if "button" in item:
                     raise BindingError(f"{where}: button is not allowed on key bindings")
+                if "keys" in item:
+                    raise BindingError(f"{where}: keys is only allowed on combo bindings")
                 key = _key(item.get("key"), f"{where}.key")
                 if key in seen_keys:
                     raise BindingError(f"{where}.key duplicates another key binding: {key}")
@@ -246,6 +298,8 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
             else:
                 if "key" in item:
                     raise BindingError(f"{where}: key is not allowed on mouse bindings")
+                if "keys" in item:
+                    raise BindingError(f"{where}: keys is only allowed on combo bindings")
                 button = _button(item.get("button"), f"{where}.button")
                 if button in seen_buttons:
                     raise BindingError(f"{where}.button duplicates another mouse binding: {button}")
@@ -273,6 +327,8 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
             continue
         if "key" in item:
             raise BindingError(f"{where}: key is not allowed on camera_orbit bindings")
+        if "keys" in item:
+            raise BindingError(f"{where}: keys is not allowed on camera_orbit bindings")
         if "button" in item:
             raise BindingError(f"{where}: button is not allowed on camera_orbit bindings")
         if "mode" in item or "final" in item:

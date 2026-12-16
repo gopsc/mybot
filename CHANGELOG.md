@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed (game branch: presentation-only simulator)
 
+- **Diagonal combo bindings and dedicated gait actions.** `[[events]]` adds
+  `event = "combo"` with `keys = [..]` for two or more held keys. A matching
+  combo overrides its member key rules and owns their `move` vector plus its
+  own animation script; releasing one key hands control back to the remaining
+  key rule, and only an empty transition runs the combo's `final`. Hero
+  `w+a` / `w+d` / `s+a` / `s+d` now trigger dedicated 16-row diagonal scripts
+  `walk-fl.mt` / `walk-fr.mt` / `walk-bl.mt` / `walk-br.mt` with combined
+  `move` vectors.
 - **Event bindings own movement; scripts only animate.** `mode = "keep"`
   key/mouse rules accept `move = { forward, right, yaw_rate }`; the GUI sends
   `gui.move` so the simulator world holds the summed logical velocity while

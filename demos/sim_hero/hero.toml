@@ -295,6 +295,39 @@ mode = "keep"
 final = "hero/stand.mt"
 move = { right = 0.3 }
 
+# 同时按住一个上下键和一个左右键时，组合事件优先接管位移与动画。
+[[events]]
+event = "combo"
+keys = ["w", "a"]
+script = "hero/walk-fl.mt"
+mode = "keep"
+final = "hero/stand.mt"
+move = { forward = 0.4, right = -0.2 }
+
+[[events]]
+event = "combo"
+keys = ["w", "d"]
+script = "hero/walk-fr.mt"
+mode = "keep"
+final = "hero/stand.mt"
+move = { forward = 0.4, right = 0.2 }
+
+[[events]]
+event = "combo"
+keys = ["s", "a"]
+script = "hero/walk-bl.mt"
+mode = "keep"
+final = "hero/stand.mt"
+move = { forward = -0.4, right = -0.2 }
+
+[[events]]
+event = "combo"
+keys = ["s", "d"]
+script = "hero/walk-br.mt"
+mode = "keep"
+final = "hero/stand.mt"
+move = { forward = -0.4, right = 0.2 }
+
 [[events]]
 event = "mouse"
 button = "right"
