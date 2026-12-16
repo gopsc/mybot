@@ -268,11 +268,14 @@ right_wrap_1 = { parent = "right_elbow", primitive = "cylinder", position = [0, 
 right_wrap_2 = { parent = "right_elbow", primitive = "cylinder", position = [0, -0.197, 0], scale = [0.72, 0.33, 0.74], color = "#716153" }
 right_hand = { parent = "right_elbow", primitive = "sphere", position = [0, -0.255, 0], scale = [0.67, 1.16, 0.74], color = "#a77f65" }
 spear_pivot = { parent = "strike_pivot", position = [0.06, -0.069, 0.16] }
-spear_shaft = { parent = "spear_pivot", primitive = "cylinder", position = [0.0, 0.0, 0.0], scale = [0.075, 17.6, 0.075], color = "#554334" }
-spear_grip = { parent = "spear_pivot", primitive = "cylinder", position = [0.0, -0.135, 0.019], scale = [0.12, 2.55, 0.12], color = "#80684d" }
-spear_neck = { parent = "spear_pivot", primitive = "cylinder", position = [0.0, 0.755, 0.0], scale = [0.15, 0.55, 0.15], color = "#69635b" }
-spear_head = { parent = "spear_pivot", primitive = "sphere", position = [0.0, 0.945, 0.0], scale = [0.28, 2.12, 0.14], color = "#77766f" }
-spear_edge = { parent = "spear_pivot", primitive = "cube", position = [0.0, 0.975, 0.071], scale = [0.045, 1.82, 0.025], color = "#b0aca0" }
+# Thicker shaft with a longer, broader spearhead at the top. The shaft center
+# is raised by 0.07 m so its butt keeps the same ground clearance (0.305 m at
+# rest) while the tip reaches higher.
+spear_shaft = { parent = "spear_pivot", primitive = "cylinder", position = [0.0, 0.07, 0.0], scale = [0.20, 19.0, 0.20], color = "#554334" }
+spear_grip = { parent = "spear_pivot", primitive = "cylinder", position = [0.0, -0.135, 0.0], scale = [0.30, 2.55, 0.30], color = "#80684d" }
+spear_neck = { parent = "spear_pivot", primitive = "cylinder", position = [0.0, 0.91, 0.0], scale = [0.32, 0.85, 0.32], color = "#69635b" }
+spear_head = { parent = "spear_pivot", primitive = "sphere", position = [0.0, 1.17, 0.0], scale = [0.52, 3.4, 0.26], color = "#77766f" }
+spear_edge = { parent = "spear_pivot", primitive = "cube", position = [0.0, 1.18, 0.0125], scale = [0.07, 2.9, 0.035], color = "#b0aca0" }
 
 [[events]]
 event = "key"

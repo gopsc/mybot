@@ -46,7 +46,9 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   visual offset), so the leveled spear passes beside the body instead of
   through the torso; the sleeves stay on the chest as shoulder pieces. Both
   hands remain on the spear shaft and walk/turn scripts never trigger the
-  attack.
+  attack. The hero spear is also thicker (shaft diameter 7.5 -> 20 mm, thicker
+  grip/neck/head) with a longer spearhead (tip ~0.29 m higher) while the shaft
+  center is raised to keep the same butt ground clearance.
 
 - Simulator UART `sim://` backend and `SCSCL` bus-servo endpoint (`[[devices]] type = "scscl"`):
   structure SQL `UART` + `SCSCL` tables derive the device and station-id bindings, HAL routes
