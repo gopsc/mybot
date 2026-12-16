@@ -13,9 +13,9 @@ role = "npc"
 [aura]
 delay = 10.0
 duration = 4.0
-radius = 0.8
+radius = 1.4
 color = "amber"
-intensity = 2.2
+intensity = 3.2
 
 [[events]]
 event = "key"

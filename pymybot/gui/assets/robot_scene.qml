@@ -155,7 +155,7 @@ View3D {
     function auraGlow(id, list) {
         var a = view.auraInfo(id, list)
         if (!a) return Qt.vector3d(0, 0, 0)
-        var k = Math.min(2.5, Math.max(0, a.intensity)) * a.amount
+        var k = Math.min(4.0, Math.max(0, a.intensity)) * a.amount
         return Qt.vector3d(a.r * k, a.g * k, a.b * k)
     }
     function worldPoint(p) { return Qt.vector3d(1000*p[0], 1000*p[1], 1000*p[2]) }
@@ -874,7 +874,7 @@ View3D {
                 objectName: "auraLight-" + auraRoot.auraId
                 position: Qt.vector3d(0, auraRoot.auraY * 1000, 0)
                 color: auraRoot.auraColor
-                brightness: Math.max(0, auraRoot.intensity * auraRoot.sourceLevel * 2.5)
+                brightness: Math.max(0, auraRoot.intensity * auraRoot.sourceLevel * 3.0)
                 constantFade: 1.0
                 linearFade: 0.0
                 // Scene units are millimetres and Qt scales quadraticFade by

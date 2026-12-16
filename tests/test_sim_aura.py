@@ -41,8 +41,8 @@ def test_aura_spec_defaults_and_fuxi_model_config():
     assert (defaults.delay, defaults.duration, defaults.radius,
             defaults.color, defaults.intensity) == (10.0, 4.0, 0.8, "amber", 2.0)
     spec = load_world_spec(DEMO / "sim_fuxi" / "fuxi.toml")
-    assert spec.aura == AuraSpec(delay=10.0, duration=4.0, radius=0.8,
-                                 color="amber", intensity=2.2)
+    assert spec.aura == AuraSpec(delay=10.0, duration=4.0, radius=1.4,
+                                 color="amber", intensity=3.2)
 
 
 @pytest.mark.parametrize(("body", "field"), [
@@ -88,8 +88,8 @@ yaw_deg = 90
     assert aura["x"] == pytest.approx(1.2)
     assert aura["z"] == pytest.approx(-0.5)
     assert aura["y"] == pytest.approx(0.845, abs=0.05)
-    assert aura["radius"] == pytest.approx(0.8)
-    assert aura["intensity"] == pytest.approx(2.2)
+    assert aura["radius"] == pytest.approx(1.4)
+    assert aura["intensity"] == pytest.approx(3.2)
     assert aura["progress"] == pytest.approx(0.0025, abs=0.003)
     assert aura["color"] == "#ffbe5a"
     assert (aura["r"], aura["g"], aura["b"]) == pytest.approx(
@@ -144,8 +144,8 @@ aura = { delay = 0.0, duration = 100.0, intensity = 0.0 }
     active = {item["id"]: item for item in world.snapshot()["auras"]}
     assert set(active) == {"fuxi-default", "fuxi-early"}
     default = active["fuxi-default"]
-    assert default["radius"] == pytest.approx(0.8)
-    assert default["intensity"] == pytest.approx(2.2)
+    assert default["radius"] == pytest.approx(1.4)
+    assert default["intensity"] == pytest.approx(3.2)
     assert default["color"] == "#ffbe5a"
     assert default["progress"] == pytest.approx(0.125)
     assert active["fuxi-early"]["progress"] == pytest.approx(0.17)
