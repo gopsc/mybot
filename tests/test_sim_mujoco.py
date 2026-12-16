@@ -604,6 +604,77 @@ def test_collision_demo_fuxi_shell_blocks_spider_without_freezing_motion():
     assert state["instance_joints"]["fuxi"][0] == pytest.approx(135)
 
 
+def test_structured_legged_instance_gets_a_collision_proxy():
+    pytest.importorskip("mujoco")
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    scene = '''spec_version = 1
+name = "hero-spider-collision"
+primary = "hero"
+[physics]
+backend = "mujoco"
+friction = 4.0
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.88, 0.0]
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_scene.sql"
+position = [0.0, 0.0, -0.75]
+'''
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (demo / path).read_bytes(),
+        structure_resolver=lambda path: (demo / path).resolve())
+    structure = (demo / "sim_hero/hero_sim.sql").read_text(encoding="utf-8")
+    world = build_rig_from_spec(spec, structure=structure).world
+    engine = world._engine
+    model, data = engine.model, engine.data
+    assert set(engine.proxy_links) == {"spider"}
+    assert len(engine.proxy_links["spider"]) == 9  # chassis + 4 legs x (hip, thigh)
+    assert engine.proxy_bodies
+    proxy_geoms = {i for i, body in enumerate(model.geom_bodyid)
+                   if int(body) in engine.proxy_bodies}
+    assert proxy_geoms
+    for geom in proxy_geoms:
+        assert int(model.geom_contype[geom]) == 8
+        assert int(model.geom_conaffinity[geom]) == 6
+    assert not (set(engine.primary_geoms) & proxy_geoms)
+
+    world.step(1 / 60)
+    chassis = model.body("proxy_0_chassis").id
+    chassis_pos = data.xpos[chassis].copy()
+    # A hero foot is 0.8 m long (+0.02 m forward offset); 0.40 m from the
+    # chassis centre overlaps the 0.20 m chassis box and must produce contacts.
+    data.qpos[0:3] = [chassis_pos[0], 0.88, chassis_pos[2] + 0.40]
+    data.qpos[3:7] = [1, 0, 0, 0]
+    data.qvel[:] = 0
+    engine.mj.mj_forward(model, data)
+    touching = False
+    for contact in data.contact:
+        a, b = int(contact.geom[0]), int(contact.geom[1])
+        if (a in proxy_geoms) != (b in proxy_geoms):
+            touching = True
+            break
+    assert touching
+    for _ in range(30):
+        world.step(1 / 60)
+    pose = world.snapshot()["pose"]
+    assert pose["z"] > chassis_pos[2] + 0.25
+    assert pose["y"] > 0.80
+    assert world.contact
+
+    thigh = model.body("proxy_0_thigh0").id
+    before = data.xpos[thigh].copy()
+    child = world.instance_worlds["spider"]
+    child.set_joint(0, 60.0)
+    for _ in range(30):
+        child.step(1 / 60)
+    world.step(1 / 60)
+    after = data.xpos[thigh]
+    assert sum(abs(float(after[i] - before[i])) for i in range(3)) > 0.01
+
+
 def test_spider_camera_sees_scaled_passive_fuxi():
     import io
     import os

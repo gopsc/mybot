@@ -14,6 +14,145 @@ def _vec(*values):
     return " ".join(map(str, values))
 
 
+# Structured instances own a separate child SimWorld, so the parent solver
+# cannot see their bodies. A hidden kinematic proxy (one mocap body per link)
+# mirrors their leg geometry into the parent model so the primary robot and
+# rigid objects can collide with them. The proxy bit is distinct from the
+# floor/robot/rigid bits and its affinity excludes itself and the floor.
+_PROXY_BIT = 8
+
+
+def _quat_axis(axis, angle):
+    half = angle / 2.0
+    s, c = math.sin(half), math.cos(half)
+    return (c, axis[0] * s, axis[1] * s, axis[2] * s)
+
+
+def _quat_mul(left, right):
+    lw, lx, ly, lz = left
+    rw, rx, ry, rz = right
+    return (lw * rw - lx * rx - ly * ry - lz * rz,
+            lw * rx + rw * lx + ly * rz - lz * ry,
+            lw * ry + rw * ly + lz * rx - lx * rz,
+            lw * rz + rw * lz + lx * ry - ly * rx)
+
+
+def _quat_rotate(q, vector):
+    w, x, y, z = q
+    vx, vy, vz = vector
+    tx = 2.0 * (y * vz - z * vy)
+    ty = 2.0 * (z * vx - x * vz)
+    tz = 2.0 * (x * vy - y * vx)
+    return (vx + w * tx + y * tz - z * ty,
+            vy + w * ty + z * tx - x * tz,
+            vz + w * tz + x * ty - y * tx)
+
+
+def _pose_quat(yaw, pitch, roll):
+    """Body rotation using the same ZXY/Y-up convention as the primary model."""
+    qy = _quat_axis((0.0, 1.0, 0.0), -yaw)
+    qx = _quat_axis((1.0, 0.0, 0.0), pitch)
+    qz = _quat_axis((0.0, 0.0, 1.0), roll)
+    return _quat_mul(_quat_mul(qy, qx), qz)
+
+
+def _hinge_angle(value, joint):
+    raw = 180.0 - value if joint.mirror else value
+    return math.radians(raw - joint.offset - joint.neutral)
+
+
+def _proxy_transforms(shape, joints, pose, scale):
+    """World transforms for a legged structured child's chassis and leg links."""
+    x, y, z, yaw, roll, pitch = pose
+    p = shape.physics
+    s = float(scale)
+    body_pos = (x, y, z)
+    q_body = _pose_quat(yaw, pitch, roll)
+    result = [(body_pos, q_body)]
+    splay = math.radians(p.splay)
+    hip_arm = p.hip_arm * s
+    drop = (p.stand_height - p.limb * math.cos(splay) - p.thigh_radius) * s
+    for leg in shape.legs:
+        hip_joint = shape.joint_by_id(leg.joints[0])
+        thigh_joint = shape.joint_by_id(leg.joints[1])
+        hip_value = joints[hip_joint.index] if hip_joint.index < len(joints) else _driven_value(hip_joint)
+        thigh_value = joints[thigh_joint.index] if thigh_joint.index < len(joints) else _driven_value(thigh_joint)
+        beta = math.radians(leg.yaw)
+        xdir, zdir = math.cos(beta), -math.sin(beta)
+        local = _quat_rotate(q_body, (leg.hip_x * s, 0.0, leg.hip_z * s))
+        hip_pos = (body_pos[0] + local[0], body_pos[1] + local[1], body_pos[2] + local[2])
+        axis = -1.0 if hip_joint.mirror else 1.0
+        q_hip = _quat_mul(q_body, _quat_axis((0.0, axis, 0.0), _hinge_angle(hip_value, hip_joint)))
+        end_local = (hip_arm * xdir, -drop, hip_arm * zdir)
+        end_world = _quat_rotate(q_hip, end_local)
+        thigh_pos = (hip_pos[0] + end_world[0], hip_pos[1] + end_world[1], hip_pos[2] + end_world[2])
+        q_thigh = _quat_mul(q_hip, _quat_axis((-zdir, 0.0, xdir), _hinge_angle(thigh_value, thigh_joint)))
+        result.extend(((hip_pos, q_hip), (thigh_pos, q_thigh)))
+    return result
+
+
+def _driven_value(joint):
+    from .sim import _driven
+    return _driven(joint.neutral, joint)
+
+
+def _add_structured_proxies(world, bodies):
+    """Add mocap collision proxies for structured legged instances."""
+    metas = []
+    for i, item in enumerate(world.instances):
+        source = item.source_spec
+        if item.structure is None or item.rigid_body is not None or source is None:
+            continue
+        shape = source.shape
+        if not shape.legs or shape.physics.biped is not None:
+            continue
+        p = shape.physics
+        s = float(item.scale)
+        state = source.state or {}
+        from .sim import _driven
+        joints = [0.0] * (max((j.index for j in shape.joints), default=-1) + 1)
+        for joint in shape.joints:
+            joints[joint.index] = _driven(joint.neutral, joint)
+        pose = (float(item.position[0]),
+                float(state.get("y", 0.0)) + float(item.position[1]),
+                float(item.position[2]),
+                -math.radians(item.yaw_deg),
+                float(state.get("roll", 0.0)),
+                float(state.get("pitch", 0.0)))
+        names = [f"proxy_{i}_chassis"]
+        for n in range(len(shape.legs)):
+            names.extend((f"proxy_{i}_hip{n}", f"proxy_{i}_thigh{n}"))
+        transforms = _proxy_transforms(shape, joints, pose, s)
+        splay = math.radians(p.splay)
+        for k, (name, (pos, quat)) in enumerate(zip(names, transforms)):
+            node = ET.SubElement(bodies, "body", name=name, mocap="true",
+                                 pos=_vec(*pos), quat=_vec(*quat))
+            common = {"name": name, "contype": str(_PROXY_BIT), "conaffinity": "6",
+                      "group": "3", "solref": "0.008 1",
+                      "friction": _vec(world.friction, 0.005, 0.0001)}
+            if k == 0:
+                ET.SubElement(node, "geom", type="box",
+                              size=_vec(*(v / 2 * s for v in p.chassis_size)), **common)
+                continue
+            leg_index = (k - 1) // 2
+            leg = shape.legs[leg_index]
+            beta = math.radians(leg.yaw)
+            xdir, zdir = math.cos(beta), -math.sin(beta)
+            if (k - 1) % 2 == 0:
+                drop = (p.stand_height - p.limb * math.cos(splay) - p.thigh_radius) * s
+                end = _vec(p.hip_arm * s * xdir, -drop, p.hip_arm * s * zdir)
+                ET.SubElement(node, "geom", type="capsule", size=str(p.hip_radius * s),
+                              fromto="0 0 0 " + end, **common)
+            else:
+                reach = p.limb * s * math.sin(splay)
+                tip = _vec(reach * xdir, -p.limb * s * math.cos(splay), reach * zdir)
+                ET.SubElement(node, "geom", type="capsule", size=str(p.thigh_radius * s),
+                              fromto="0 0 0 " + tip, **common)
+        metas.append({"instance": item.id, "names": names,
+                      "shape": shape, "scale": s})
+    return metas
+
+
 def _collider(body, spec, *, scale=1.0):
     shape, size = spec["shape"], [v * scale for v in spec["size"]]
     attrs = {}
@@ -377,11 +516,12 @@ def _model(world):
                 ET.SubElement(node, "freejoint")
             _collider(node, spec, scale=item.scale)
             instances[item.id] = name
+        proxies = _add_structured_proxies(world, bodies)
         if pixels:
             _visual_meshes(world, assets, base, pixels)
         axes_list = [world.shape.joint_by_id(joint_id)
                      for leg in world.shape.legs for joint_id in leg.joints]
-        return ET.tostring(root, encoding="unicode"), axes_list, instances, files
+        return ET.tostring(root, encoding="unicode"), axes_list, instances, files, proxies
     ET.SubElement(bodies, "geom", type="plane", material="tile", size="0 0 0.1", zaxis="0 1 0",
                   contype="1", conaffinity="0", solref="0.008 1",
                   friction=_vec(world.friction, 0.005, 0.0001))
@@ -459,9 +599,10 @@ def _model(world):
             ET.SubElement(node, "freejoint")
         _collider(node, spec, scale=item.scale)
         instances[item.id] = name
+    proxies = _add_structured_proxies(world, bodies)
     if pixels:
         _visual_meshes(world, assets, body, pixels)
-    return ET.tostring(root, encoding="unicode"), list(axes.values()), instances, files
+    return ET.tostring(root, encoding="unicode"), list(axes.values()), instances, files, proxies
 
 
 class MujocoBackend:
@@ -472,15 +613,29 @@ class MujocoBackend:
             raise WorldSpecError("MuJoCo unavailable; install pymybot[mujoco]") from exc
         self.mj = mj
         try:
-            xml, self.axes, instances, files = _model(world)
+            xml, self.axes, instances, files, proxies = _model(world)
             self.model = mj.MjModel.from_xml_string(xml, files)
             self.data = mj.MjData(self.model)
         except (ValueError, OSError) as exc:
             raise WorldSpecError(f"mujoco model: {exc}") from exc
         self.instances = {key: self.model.body(name).id for key, name in instances.items()}
         self.instance_names = {body: name for name, body in self.instances.items()}
+        self.proxy_links = {}
+        self.proxy_specs = {}
+        proxy_bodies = set()
+        for meta in proxies:
+            links = []
+            for name in meta["names"]:
+                body = int(self.model.body(name).id)
+                proxy_bodies.add(body)
+                links.append(int(self.model.body_mocapid[body]))
+            self.proxy_links[meta["instance"]] = links
+            self.proxy_specs[meta["instance"]] = (meta["shape"], meta["scale"])
+        self.proxy_bodies = proxy_bodies
+        instance_bodies = set(int(body) for body in self.instances.values())
         self.primary_geoms = {i for i, body in enumerate(self.model.geom_bodyid)
-                              if body and body not in self.instances.values()}
+                              if body and int(body) not in instance_bodies
+                              and int(body) not in proxy_bodies}
         self.biped = world.shape.physics.biped is not None
         if self.biped:
             self._init_biped(world)
@@ -719,6 +874,23 @@ class MujocoBackend:
         return {key: {"position": self.data.xpos[i].tolist(), "quat": self.data.xquat[i].tolist()}
                 for key, i in self.instances.items()}
 
+    def _update_proxies(self, world):
+        """Keep structured-instance collision mirrors aligned with child worlds."""
+        if not self.proxy_links:
+            return
+        for ident, links in self.proxy_links.items():
+            child = world.instance_worlds.get(ident)
+            if child is None:
+                continue
+            shape, scale = self.proxy_specs[ident]
+            pose = (child.x, child.y, child.z, child.yaw, child.roll, child.pitch)
+            transforms = _proxy_transforms(shape, child.joints, pose, scale)
+            if len(transforms) != len(links):
+                continue
+            for mocapid, (pos, quat) in zip(links, transforms):
+                self.data.mocap_pos[mocapid] = list(pos)
+                self.data.mocap_quat[mocapid] = list(quat)
+
     def _step_biped(self, world, dt):
         p = world.shape.physics
         cfg = p.biped
@@ -727,6 +899,7 @@ class MujocoBackend:
         count = max(1, math.ceil(dt / target_span))
         span = dt / count
         m, d = self.model, self.data
+        self._update_proxies(world)
         m.opt.timestep = span
         names = ("L_hip", "L_knee", "L_ankle", "R_hip", "R_knee", "R_ankle")
         row_period = self.biped_row_period
@@ -980,6 +1153,7 @@ class MujocoBackend:
             return
         count = max(1, math.ceil(dt * self.hz))
         span = dt / count
+        self._update_proxies(world)
         self.model.opt.timestep = span
         d = self.data
         rates = [math.radians(world.joint_max_rate(joint.index) * span)
