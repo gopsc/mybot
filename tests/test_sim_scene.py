@@ -295,48 +295,41 @@ def test_the_scene_carries_the_link_lengths():
         assert leg["armLength"] == round(physics.hip_arm * 1000.0, 1)
         assert leg["limbLength"] == round(physics.limb * 1000.0, 1)
         assert leg["y"] == round(physics.stand_height * 1000.0, 1)
+        assert leg["splay"] == physics.splay
+        assert leg["clawLength"] == 26.0
+        assert leg["dropLength"] > leg["limbLength"]
 
 
-def test_the_rendered_leg_reaches_as_far_as_the_simulated_one():
-    """The foot the view draws must land where the physics puts it.
+def test_the_rendered_leg_stands_on_the_floor():
+    """The procedural 3D leg must land its neutral toes on Y=0.
 
-    The view used to carry its own link lengths (an 80 mm arm and an 85 mm
-    shin), so its feet sat 15 mm above the floor and 110 mm short of where the
-    simulation had them. Compare the two chains directly.
+    The QML leg hangs from ``conf.y`` (stand height), drops its hip pivot
+    12 mm (scaled) below that, then draws ``shin = dropLength - clawLength``
+    tilted by ``conf.splay`` with two claw jaws split by the claw servo.
+    Replay that chain and check the lowest toe box corner touches the floor;
+    using the shorter physics ``limb`` directly left the spider hovering
+    ~40 mm above the grid.
     """
     import math
 
     rig = build_rig("spider")
-    world = rig.world
     scene = rig.snapshot()["scene"]
+    scale = scene.get("scale", 1.0)
+    for leg in scene["legs"]:
+        tilt = math.radians(leg["splay"])
+        opening = math.radians(leg["clawNeutral"] / 2.0)
+        claw = leg["clawLength"]
+        half_width = 3.5 * scale  # QML claw box is 7*scale mm wide
+        shin = max(8.0 * scale, leg["dropLength"] - claw)
+        hip_y = leg["y"] - 12.0 * scale
 
-    def rendered_foot(leg):
-        """Foot offset from the leg root, in mm, following the QML chain.
+        def jaw_drop(angle):
+            theta = tilt + angle
+            return claw * math.cos(theta) + half_width * abs(math.sin(theta))
 
-        The shin runs from the thigh pivot to the foot node, and the claws end
-        it, so shin + claw must equal the limb length -- not limb plus a claw.
-        """
-        yaw = math.radians(leg["yaw"])
-        claw = 26.0
-        shin = max(8.0, leg["limbLength"] - claw)
-        tilt = math.radians(10.0)          # QML: 10 + thighDelta (0 at neutral)
-        down = -(shin + claw)
-        px = leg["armLength"] - down * math.sin(tilt)
-        py = down * math.cos(tilt)
-        return (px * math.cos(yaw), -px * math.sin(yaw), py)
-
-    for index, spec in enumerate(world.shape.legs):
-        leg = scene["legs"][index]
-        rx, rz, ry = rendered_foot(leg)
-        # What the simulation says, relative to the same leg root.
-        fx, fz = world._foot(index)
-        sx = (fx - spec.hip_x) * 1000.0
-        sz = (fz - spec.hip_z) * 1000.0
-        # The horizontal reach must match; the vertical is the limb drop.
-        assert math.hypot(rx, rz) == pytest.approx(math.hypot(sx, sz), abs=4.0)
-        # The foot must hang below the root by the limb length less the lean.
-        assert -ry == pytest.approx(
-            leg["limbLength"] * math.cos(math.radians(10.0)), abs=1.0)
+        lowest = (hip_y - shin * math.cos(tilt)
+                  - max(jaw_drop(-opening), jaw_drop(opening)))
+        assert lowest == pytest.approx(0.0, abs=0.2)
 
 
 def test_scaled_primary_legs_and_scene_values_follow_the_scale():
@@ -368,9 +361,34 @@ scale = 0.5
     assert leg["armLength"] == pytest.approx(40.0)
     assert leg["limbLength"] == pytest.approx(34.0)
     assert leg["clawLength"] == pytest.approx(13.0)
+    assert leg["dropLength"] == pytest.approx(54.6)
+    assert leg["splay"] == pytest.approx(10.0)
     assert leg["hipDiameter"] == pytest.approx(13.0)
     assert snapshot["scene"]["parts"]["body"]["position"] == pytest.approx((0.0, 0.075, 0.0))
     assert snapshot["scene"]["parts"]["body"]["scale"] == pytest.approx((0.8, 0.3, 1.0))
+
+
+def test_structured_legged_instance_rests_on_the_floor_for_both_y_conventions():
+    """A structured spider instance placed at y=0 or at its standing height
+    (0.12, as legacy scenes did) both rest on the floor after the physics
+    engine was removed; above the standing height raises it by the excess."""
+    from pymybot.world_spec import parse_world_spec
+
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    original = (demo / "hero_world.toml").read_text(encoding="utf-8")
+
+    def pose_y(y):
+        text = original.replace("position = [-0.85, 0.0, 0.18]",
+                                f"position = [-0.85, {y}, 0.18]")
+        spec = parse_world_spec(
+            text, model_resolver=lambda path: (demo / path).read_bytes(),
+            structure_resolver=lambda path: demo / path)
+        rig = build_rig_from_spec(spec)
+        return rig.world.snapshot()["instance_world_poses"]["spider"]["position"][1]
+
+    assert pose_y("0.0") == pytest.approx(0.0)
+    assert pose_y("0.12") == pytest.approx(0.0)
+    assert pose_y("0.20") == pytest.approx(0.08)
 
 
 def test_scaled_primary_fuxi_scales_articulated_parts():
@@ -464,6 +482,8 @@ def test_each_leg_points_away_from_the_body():
            / "robot_scene.qml").read_text(encoding="utf-8")
     assert "conf.armLength" in qml
     assert "conf.limbLength" in qml
+    assert "conf.dropLength" in qml
+    assert "conf.splay" in qml
     assert "armLength / 100" in qml
     assert "shinLength / 100" in qml
     # The old illustrative geometry: a 72-unit shin and a fixed pivot offset.

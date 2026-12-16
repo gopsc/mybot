@@ -474,10 +474,9 @@ View3D {
                 // Link lengths in millimetres, from the world. A Cube or
                 // Cylinder is 100 units tall, so a length maps to scale/100.
                 property real armLength: conf.armLength
-                // The whole vertical span from the hip axis to the claw tip.
-                // stand_height - dropLength is where the feet meet the ground,
-                // so scaling the limb by this keeps the robot standing on the
-                // floor instead of hanging above it.
+                // The whole span from the hip pivot to the claw tip, fitted by
+                // the world so the neutral toes rest on the floor. Older
+                // snapshots without it fall back to the physical limb length.
                 property real dropLength: conf.dropLength !== undefined
                                           ? conf.dropLength : conf.limbLength
                 // The claws are a fixed visual size; the shin takes the rest.
@@ -486,6 +485,9 @@ View3D {
                 property real clawLength: conf.clawLength !== undefined
                                           ? conf.clawLength : 26 * view.primaryScale
                 property real shinLength: Math.max(8 * view.primaryScale, dropLength - clawLength)
+                // The neutral thigh lean (world physics.splay). It shortens
+                // the vertical reach of both the shin and the claws.
+                property real thighTilt: conf.splay !== undefined ? conf.splay : 10
 
                 // hip servo body, fixed to the chassis, shaft along X
                 Model {
@@ -542,7 +544,7 @@ View3D {
                             // Measured from this leg's own neutral (the spec's
                             // thighNeutral), so forward-mounted legs whose rest is
                             // 0 deg stand the same way as reversed ones at 180.
-                            eulerRotation.z: 10 + view.thighDelta(conf.id)
+                            eulerRotation.z: thighTilt + view.thighDelta(conf.id)
 
                             SurfaceModel {
                                 shape: "cylinder"

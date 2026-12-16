@@ -105,6 +105,11 @@ LIMB = 0.068         # thigh pivot -> claw tip
 SPLAY = 10.0         # degrees the neutral limb leans outward
 BODY_DROP = 0.10     # hip axis -> claw tip when the leg hangs straight
 STANCE_TOLERANCE = 0.003   # kept for legacy spec parity; has no physical effect
+# Procedural 3D leg mounting (matches robot_scene.qml): the hip pivot hangs
+# below the leg root and each claw jaw is a box 26 mm long and 7 mm wide.
+LEG_HIP_OFFSET = 0.012
+LEG_CLAW_LENGTH = 0.026
+LEG_CLAW_HALF_WIDTH = 0.0035
 
 # The built-in worlds are data, assembled from the constants the demo rig has
 # always used. A world spec file produces the same objects, so the simulator
@@ -713,24 +718,49 @@ class SimWorld:
         """
         view = self.view or ViewSpec()
         physics = self.shape.physics
+        scale = self.scale
+        stand_mm = physics.stand_height * 1000.0
+        hip_drop = LEG_HIP_OFFSET * scale * 1000.0
+        claw_length = LEG_CLAW_LENGTH * scale * 1000.0
+        half_width = LEG_CLAW_HALF_WIDTH * scale * 1000.0
+        tilt = physics.splay
         legs = []
         for index, leg in enumerate(self.shape.legs):
             hip = self.shape.joint_by_id(leg.joints[0])
             thigh = self.shape.joint_by_id(leg.joints[1])
             claw = self.shape.joint_by_id(leg.joints[2])
+            # Fit the shin so the neutral claw box corners rest on Y=0. The
+            # scene sends ``y`` as the leg root (stand height); the QML leg
+            # pivot hangs LEG_HIP_OFFSET below it and the jaws split the claw
+            # servo angle in half. Without this the rendered limb borrows the
+            # physics ``limb`` length (68 mm), which is shorter than the body
+            # height (120 mm) and leaves the whole spider hovering above the
+            # floor.
+            opening = claw.neutral / 2.0
+            claw_reach = max(
+                math.cos(math.radians(tilt + angle)) * claw_length
+                + abs(math.sin(math.radians(tilt + angle))) * half_width
+                for angle in (-opening, opening)
+            )
+            shin = max(8.0 * scale,
+                       (stand_mm - hip_drop - claw_reach)
+                       / max(0.1, math.cos(math.radians(tilt))))
             legs.append({
                 "id": leg.id,
                 # +x is right, +z is back: the scene mirrors x so the robot
                 # faces the viewer the way the camera sees it.
                 "x": round(leg.hip_x * 1000.0, 1),
                 "z": round(leg.hip_z * 1000.0, 1),
-                "y": round(physics.stand_height * 1000.0, 1),
+                "y": round(stand_mm, 1),
                 "yaw": round(leg.yaw, 1),
                 # Link lengths, so the rendered limb reaches as far as the
                 # simulated one. Without these the view draws its own idea of a
                 # leg and the feet land somewhere the physics never puts them.
                 "armLength": round(physics.hip_arm * 1000.0, 1),
                 "limbLength": round(physics.limb * 1000.0, 1),
+                "dropLength": round(shin + claw_length, 1),
+                "splay": float(tilt),
+                "clawLength": round(claw_length, 1),
                 "hipNeutral": hip.neutral,
                 "hipMirror": bool(hip.mirror),
                 "thighNeutral": thigh.neutral,
@@ -741,8 +771,6 @@ class SimWorld:
             # Preserve legacy snapshots for models with the default link radii.
             if (physics.hip_radius, physics.thigh_radius) != (PhysicsSpec.hip_radius, PhysicsSpec.thigh_radius):
                 legs[-1].update(hipDiameter=physics.hip_radius * 2000, thighDiameter=physics.thigh_radius * 2000)
-            if self.scale != 1.0:
-                legs[-1]["clawLength"] = round(0.026 * self.scale * 1000.0, 1)
         props = [{"id": prop.id, "kind": prop.kind,
                   "position": [round(prop.position[0] * 1000.0, 1),
                                round(prop.position[1] * 1000.0, 1),
@@ -1565,9 +1593,22 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
                 structures[item.structure] = read_file(item.structure, cap=64 * 1024)
             text = structures[item.structure]
             child_state = dict(item.source_spec.state)
+            position_y = float(item.position[1])
+            if item.source_spec.shape.legs:
+                # A structured legged actor's visual root is drawn at
+                # pose.y - stand_height (its parts are authored from local
+                # Y=0). Scenes historically place the spider with either 0 or
+                # its standing height in position.y; the old physics settled
+                # the body onto its support, but this branch is
+                # presentation-only. Treat position.y as the initial body
+                # height, never below stand_height, so both conventions rest
+                # on the floor instead of hovering by one body height.
+                stand = float(item.source_spec.shape.physics.stand_height)
+                child_state["y"] = max(stand, position_y)
+            else:
+                child_state["y"] = float(item.source_spec.state.get("y", 0.0)) + position_y
             child_state.update({
                 "x": item.position[0],
-                "y": float(item.source_spec.state.get("y", 0.0)) + float(item.position[1]),
                 "z": item.position[2],
                 "yaw": -math.radians(item.yaw_deg),
             })
