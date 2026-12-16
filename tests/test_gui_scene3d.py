@@ -937,7 +937,13 @@ def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
         glow = root.findChild(QObject, "auraGlow-primary")
         pool = root.findChild(QObject, "auraPool-primary")
         ring = root.findChild(QObject, "auraRing-primary")
-        assert light.property("brightness") == pytest.approx(aura["intensity"] * 1.6)
+        assert light.property("brightness") == pytest.approx(aura["intensity"] * 2.5)
+        assert light.property("color").name() == aura["color"]
+        assert light.property("constantFade") == pytest.approx(1.0)
+        assert light.property("linearFade") == pytest.approx(0.0)
+        assert light.property("quadraticFade") == pytest.approx(
+            0.04 / aura["radius"] ** 2)
+        assert not light.property("castsShadow")
         assert glow.property("visible")
         assert glow.property("scale").x() == pytest.approx(
             20 * max(0.06, aura["radius"] * 0.30), rel=1e-3)
@@ -952,7 +958,7 @@ def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
         assert ring_level(aura["progress"]) == pytest.approx(0.0)
         assert not root.findChild(QObject, "auraRing-primary").property("visible")
         assert root.findChild(QObject, "auraLight-primary").property("brightness") == pytest.approx(
-            aura["intensity"] * 1.6)
+            aura["intensity"] * 2.5)
         assert material_of(hand).property("emissiveFactor").x() == pytest.approx(
             aura["r"] * aura["intensity"], rel=1e-3)
 
@@ -962,7 +968,7 @@ def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
         p = aura["progress"]
         assert p == pytest.approx(0.75)
         assert root.findChild(QObject, "auraLight-primary").property("brightness") == pytest.approx(
-            aura["intensity"] * source_level(p) * 1.6, rel=1e-2)
+            aura["intensity"] * source_level(p) * 2.5, rel=1e-2)
         assert material_of(hand).property("emissiveFactor").x() == pytest.approx(
             aura["r"] * aura["intensity"] * body_amount(p), rel=1e-2)
 

@@ -874,10 +874,12 @@ View3D {
                 objectName: "auraLight-" + auraRoot.auraId
                 position: Qt.vector3d(0, auraRoot.auraY * 1000, 0)
                 color: auraRoot.auraColor
-                brightness: Math.max(0, auraRoot.intensity * auraRoot.sourceLevel * 1.6)
+                brightness: Math.max(0, auraRoot.intensity * auraRoot.sourceLevel * 2.5)
                 constantFade: 1.0
                 linearFade: 0.0
-                quadraticFade: 4.0 / Math.max(0.01, auraRoot.radius * auraRoot.radius)
+                // Scene units are millimetres and Qt scales quadraticFade by
+                // 0.0001, so 0.04/r^2 gives ~1/(1+4) at distance=radius (m).
+                quadraticFade: 0.04 / Math.max(0.01, auraRoot.radius * auraRoot.radius)
                 castsShadow: false
             }
             Model {

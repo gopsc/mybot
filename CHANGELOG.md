@@ -8,7 +8,7 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed (game branch: presentation-only simulator)
 
-- **定时视觉光环与身体光晕。** 模型/独立世界/实例新增可选 `[aura]` 配置：`delay`（默认 `10.0` 秒）、`duration`（默认 `4.0` 秒）、`radius`（默认 `0.8` 米）、`color`（默认 `amber`，支持 `#rrggbb`）、`intensity`（默认 `2.0`，`0` 关闭）；`[[instances]]` 用行内 `aura = { ... }` 局部覆盖模型值。`delay <= t < delay + duration` 且 `intensity > 0` 期间，`SimWorld.snapshot()` 顶层追加 `auras` 列表（`id`、`primary`、世界坐标、`radius`、`color`、`r/g/b`、`intensity`、`progress`），位置跟随主实例、结构化子世界或静态实例；`fuxi.toml` 默认配置 10 秒延迟、4 秒持续、0.8 米半径、amber、强度 2.2。3D GUI 按 `progress` 分阶段渲染：伏羲身体先被点亮、地面 16 段光圈快速增长并渐隐，随后身体发光升到全强度、局部 `PointLight` 渐亮并出现半透明发光球成为光源（地面光池保留），最后整体淡出并在结束时清空；`serve.py` 的 `sim.state` 变更 key 纳入 `auras`。光环为纯视觉，不参与碰撞、运动或 AI，Pillow 抓图不渲染。
+- **定时视觉光环与身体光晕。** 模型/独立世界/实例新增可选 `[aura]` 配置：`delay`（默认 `10.0` 秒）、`duration`（默认 `4.0` 秒）、`radius`（默认 `0.8` 米）、`color`（默认 `amber`，支持 `#rrggbb`）、`intensity`（默认 `2.0`，`0` 关闭）；`[[instances]]` 用行内 `aura = { ... }` 局部覆盖模型值。`delay <= t < delay + duration` 且 `intensity > 0` 期间，`SimWorld.snapshot()` 顶层追加 `auras` 列表（`id`、`primary`、世界坐标、`radius`、`color`、`r/g/b`、`intensity`、`progress`），位置跟随主实例、结构化子世界或静态实例；`fuxi.toml` 默认配置 10 秒延迟、4 秒持续、0.8 米半径、amber、强度 2.2。3D GUI 按 `progress` 分阶段渲染：伏羲身体先被点亮、地面 16 段光圈快速增长并渐隐，随后身体发光升到全强度、局部 `PointLight` 渐亮（按毫米场景单位与 `radius` 校正反平方衰减、提高亮度）向四周物体投射漫反射散射光，并出现半透明发光球成为光源（地面光池保留），最后整体淡出并在结束时清空；`serve.py` 的 `sim.state` 变更 key 纳入 `auras`。光环为纯视觉，不参与碰撞、运动或 AI，Pillow 抓图不渲染。
 - **Monster movement plays its walk animation.** For AI-controlled structured
   monsters (`role = "monster"`), the child `Robot` now runs the model's
   forward-key `keep` event script (`key = "w"`, positive `move.forward`) as a
