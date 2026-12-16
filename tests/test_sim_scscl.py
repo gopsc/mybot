@@ -243,9 +243,11 @@ def _run_hero_script(world, device, text, dt, motion=None):
 
 
 def _forward_side(world, start_pose, yaw):
+    # The hero model faces its visual forward (-sin(yaw), cos(yaw)); motion
+    # forward must stay aligned with that facing in every heading.
     dx, dz = world.x - start_pose[0], world.z - start_pose[2]
-    forward = dx * math.cos(yaw) + dz * math.sin(yaw)
-    side = -dx * math.sin(yaw) + dz * math.cos(yaw)
+    forward = -dx * math.sin(yaw) + dz * math.cos(yaw)
+    side = dx * math.cos(yaw) + dz * math.sin(yaw)
     return forward, side
 
 
@@ -308,7 +310,7 @@ def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
-@pytest.mark.parametrize("script,direction", [(TURN_LEFT, 1.0), (TURN_RIGHT, -1.0)])
+@pytest.mark.parametrize("script,direction", [(TURN_LEFT, -1.0), (TURN_RIGHT, 1.0)])
 def test_hero_turn_scripts_are_small_fast_and_recover(scale, script, direction):
     rig = build_rig_from_spec(_hero_scene("hero-turn", scale), structure=SQL)
     world = rig.world
@@ -406,8 +408,14 @@ def test_hero_structure_wires_sim_only_motion_drivers():
                             timeout=10)
         assert outputs and all(row["result"] == "OK" for row in outputs)
         world = robot.sim.world
+        # Hero +Z-forward frame alignment: logical forward maps onto the
+        # simulator +Z axis, and logical left yaw maps to negative world yaw.
         assert world._motion_hold is not None
-        assert world._motion_hold[2] == pytest.approx(math.radians(12.0), abs=0.02)
+        assert world.vx == pytest.approx(0.0, abs=0.02)
+        assert world.vz == pytest.approx(0.4, abs=0.02)
+        assert world._motion_hold[2] == pytest.approx(-math.radians(12.0), abs=0.02)
+        assert robot.registry.require("motion").read()["forward"] == pytest.approx(0.4, abs=0.02)
+        assert robot.registry.require("steer").read()["yaw_rate"] == pytest.approx(12.0, abs=0.05)
     assert robot.state == "Inactive"
 
 

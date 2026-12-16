@@ -899,19 +899,27 @@ class MotionSim:
     travelled and the linear hold then clears itself; speed only controls
     how fast that small step completes. The yaw-rate hold stays active until
     zero is written. A zero value clears that axis. Writes are clamped to
-    the device's ``max_speed`` / ``max_yaw_rate``. No real hardware has this
-    register map; it only exists on ``sim://`` buses.
+    the device's ``max_speed`` / ``max_yaw_rate``.
+
+    ``heading_offset`` (degrees, default 0) rotates the logical forward/right
+    axes onto the simulator's +X/+Z motion frame, and ``yaw_invert`` (default
+    false) negates yaw-rate commands so a +Z-forward model (the hero) moves and
+    turns in its visual facing direction. Register reads report values in the
+    same logical frame. No real hardware has this register map; it only exists
+    on ``sim://`` buses.
     """
 
     SCALE = 100.0
 
     def __init__(self, world, *, base=0x00, max_speed=10.0, max_yaw_rate=360.0,
-                 step_distance=0.1):
+                 step_distance=0.1, heading_offset=0.0, yaw_invert=False):
         self.world = world
         self.base = int(base)
         self.max_speed = float(max_speed)
         self.max_yaw_rate = float(max_yaw_rate)
         self.step_distance = float(step_distance)
+        self.heading_offset = float(heading_offset)
+        self.yaw_invert = bool(yaw_invert)
 
     @staticmethod
     def _encode(value):
@@ -926,15 +934,32 @@ class MotionSim:
             raw -= 0x10000
         return raw / MotionSim.SCALE
 
+    def _logical_velocity(self):
+        """Current world velocity expressed in this model's logical axes."""
+        world = self.world
+        cos_y, sin_y = math.cos(world.yaw), math.sin(world.yaw)
+        frame_forward = world.vx * cos_y + world.vz * sin_y
+        frame_right = -world.vx * sin_y + world.vz * cos_y
+        angle = math.radians(self.heading_offset)
+        cos_a, sin_a = math.cos(angle), math.sin(angle)
+        return (frame_forward * cos_a + frame_right * sin_a,
+                -frame_forward * sin_a + frame_right * cos_a)
+
+    def _frame_command(self, forward, right):
+        """Rotate logical forward/right onto the simulator's +X/+Z frame."""
+        angle = math.radians(self.heading_offset)
+        cos_a, sin_a = math.cos(angle), math.sin(angle)
+        return (forward * cos_a - right * sin_a,
+                forward * sin_a + right * cos_a)
+
     def _registers(self):
         world = self.world
-        speed = min(self.max_speed, math.hypot(world.vx, world.vz))
-        angle = math.atan2(world.vz, world.vx) if speed > 0 else 0.0
-        yaw = world.yaw
-        forward = speed * math.cos(angle + yaw)
-        right = -speed * math.sin(angle + yaw)
+        forward, right = self._logical_velocity()
+        forward = max(-self.max_speed, min(self.max_speed, forward))
+        right = max(-self.max_speed, min(self.max_speed, right))
+        yaw_rate = math.degrees(world.yaw_rate) * (-1.0 if self.yaw_invert else 1.0)
         clearance = world.y - world.shape.physics.ground_height
-        values = (forward, right, math.degrees(world.yaw_rate), clearance)
+        values = (forward, right, yaw_rate, clearance)
         registers = []
         for value in values:
             registers.extend(self._encode(value))
@@ -955,18 +980,24 @@ class MotionSim:
         # use the same base..base+8 window it reads.
         register = (data[0] & 0xFF) - self.base
         limit = self.step_distance if self.step_distance > 0 else None
-        if register == 1:
+        if register in (1, 3):
             value = max(-self.max_speed, min(self.max_speed, self._decode(data[1], data[2])))
-            self.world.command_velocity(forward=value, step_distance=limit)
-        elif register == 3:
-            value = max(-self.max_speed, min(self.max_speed, self._decode(data[1], data[2])))
-            self.world.command_velocity(right=value, step_distance=limit)
+            forward, right = self._logical_velocity()
+            if register == 1:
+                forward = value
+            else:
+                right = value
+            frame_forward, frame_right = self._frame_command(forward, right)
+            self.world.command_velocity(forward=frame_forward, right=frame_right,
+                                        step_distance=limit)
         elif register == 5:
             # Clamp the raw signed value before scaling: a large command wraps in
             # the 16-bit register (e.g. 1000 deg/s * 100 -> negative), so clamp
             # the scaled register value to the device's limit first.
             raw_deg = self._decode(data[1], data[2])
             value = max(-self.max_yaw_rate, min(self.max_yaw_rate, raw_deg))
+            if self.yaw_invert:
+                value = -value
             self.world.command_velocity(yaw_rate=math.radians(value))
         elif register == 7:
             target = max(0.0, self._decode(data[1], data[2]))
@@ -1413,7 +1444,9 @@ COMPONENT_REGISTRY = {
         world, base=device.params.get("base", device.address),
         max_speed=device.params.get("max_speed", 10.0),
         max_yaw_rate=device.params.get("max_yaw_rate", 360.0),
-        step_distance=device.params.get("step_distance", 0.1)),
+        step_distance=device.params.get("step_distance", 0.1),
+        heading_offset=device.params.get("heading_offset", 0.0),
+        yaw_invert=device.params.get("yaw_invert", False)),
     "pose_sensor": lambda world, device, spec: PoseSensor(
         world, base=device.params.get("base", 0x40)),
     "servo_bank": lambda world, device, spec: ServoBank(world),

@@ -57,12 +57,21 @@ def test_motion_is_sim_path_only_and_rejects_bad_numbers():
     defaulted = next(device for device in parse_world_spec(minimal + _parse_extra("")).devices
                      if device.type == "motion")
     assert defaulted.params["step_distance"] == 0.1
+    assert defaulted.params["heading_offset"] == 0.0
+    assert defaulted.params["yaw_invert"] is False
+    aligned = next(device for device in parse_world_spec(minimal + _parse_extra(
+        'heading_offset = 90.0\nyaw_invert = true\n')).devices if device.type == "motion")
+    assert aligned.params["heading_offset"] == 90.0 and aligned.params["yaw_invert"] is True
     with pytest.raises(WorldSpecError, match="sim://"):
         parse_world_spec(minimal + _parse_extra("").replace("sim://motion", "/dev/i2c-0"))
     with pytest.raises(WorldSpecError, match="max_speed"):
         parse_world_spec(minimal + _parse_extra("max_speed = -1\n"))
     with pytest.raises(WorldSpecError, match="step_distance"):
         parse_world_spec(minimal + _parse_extra("step_distance = -0.1\n"))
+    with pytest.raises(WorldSpecError, match="heading_offset"):
+        parse_world_spec(minimal + _parse_extra("heading_offset = 400\n"))
+    with pytest.raises(WorldSpecError, match="yaw_invert"):
+        parse_world_spec(minimal + _parse_extra("yaw_invert = 1\n"))
 
 
 def test_motion_registers_round_trip_and_clamp():
@@ -136,6 +145,26 @@ def test_motion_yaw_rate_turns_the_body():
         world.step(1 / 60)
     assert world.yaw == pytest.approx(math.radians(90.0), abs=0.02)
     assert motion.i2c_read(0x30, 6)[4:] == _enc(90.0)
+
+
+def test_motion_heading_offset_and_yaw_invert_align_model_forward():
+    world = SimWorld()
+    motion = MotionSim(world, base=0x30, heading_offset=90.0, yaw_invert=True)
+    # Logical forward moves along the model's visual +Z forward axis, and
+    # logical left turn maps to the simulator's negative yaw direction.
+    motion.i2c_write(0x30, [0x31, *_enc(0.5)])
+    assert world.vx == pytest.approx(0.0, abs=1e-9)
+    assert world.vz == pytest.approx(0.5, abs=1e-9)
+    motion.i2c_write(0x30, [0x33, *_enc(0.3)])
+    # Logical right rotates to the model's visual right (-X at yaw 0).
+    assert world.vx == pytest.approx(-0.3, abs=1e-9)
+    assert world.vz == pytest.approx(0.5, abs=1e-9)
+    assert motion.i2c_read(0x30, 6)[:2] == _enc(0.5)
+    motion.i2c_write(0x30, [0x33, *_enc(0.0)])
+    assert world.vz == pytest.approx(0.5, abs=1e-9)
+    motion.i2c_write(0x30, [0x35, *_enc(30.0)])
+    assert world.yaw_rate == pytest.approx(-math.radians(30.0), abs=1e-9)
+    assert motion.i2c_read(0x30, 6)[4:] == _enc(30.0)
 
 
 def test_motion_device_is_bound_to_its_sim_bus_only():

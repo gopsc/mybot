@@ -180,7 +180,7 @@ v1 注册表：
 | `rain_sensor` | `RainSensorSim` | — |
 | `bme280` | `Bme280Sim` | `temperature` / `humidity` / `pressure`（可选） |
 | `bh1750` | `Bh1750Sim` | `lux`（可选） |
-| `motion` | `MotionSim` | `base` / `max_speed` / `max_yaw_rate` / `step_distance`（可选；`step_distance` 默认 `0.1` 米，`0` 关闭固定距离限制） |
+| `motion` | `MotionSim` | `base` / `max_speed` / `max_yaw_rate` / `step_distance`（默认 `0.1` 米，`0` 关闭固定距离限制）/ `heading_offset`（默认 `0` 度，把逻辑前进/右向旋转到仿真轴）/ `yaw_invert`（默认 `false`，反转偏航符号以匹配模型视觉左右） |
 | `scscl` | `SCSCLSim` | `bus = "uart"`，`path` 为 `sim://` UART 总线（`address` 可省，默认 0） |
 
 `scscl` 是总线舵机（飞特 FT-SCS 协议）的仿真端点：结构 SQL 的 `UART` 表接在
@@ -198,6 +198,7 @@ v1 注册表：
 
 - **固定距离线性步进**：每次向 `+1` 或 `+3` 写入非零值，都会触发一次固定距离移动，距离取器件的 `step_distance`（默认 `0.1` 米，`0` 表示关闭限制、持续保持）。机身每个子步按当前朝向积分，累计线性路程达到 `step_distance` 后自动清除线速度保持；写入的速度值只决定这 0.1 米走多快（例如 0.5 m/s 需要 0.2 秒）。转向保持（`+5`）不受影响，继续到写 `0`/`stop` 为止。需要连续移动时可把 `step_distance = 0`。
 - **重复写入**：固定步进完成后再写一次非零 `+1/+3` 会触发下一步；因此动作脚本里只在第一行写非零速度，后续保持动作的行用 `?`（不向驱动传参、不写寄存器），末行写 `0` 清除。`motion.stop`/`steer.stop`（或 `halt`）一键清零。
+- **模型朝向对齐**：`heading_offset`（度，默认 `0`）把逻辑前进/右向旋转到仿真器 +X/+Z 轴，`yaw_invert`（默认 `false`）反转偏航指令符号。以 +Z 为正面的人物模型配置 `heading_offset = 90`、`yaw_invert = true` 后，`motion.forward` 沿视觉正前方移动，`steer.left` / `right` 与人物视觉左右一致；速度寄存器回读也按同一逻辑坐标系换算。
 - 写 `0` 可随时清除对应轴；动作脚本的舵机列不会产生任何额外位移。结构 SQL 在 `sim://` 总线上用普通 I2C 表绑定驱动，例如 `demos/sim_spider/modules/Motion.py` 负责前进/侧向速度与高度，`demos/sim_spider/modules/Steer.py` 负责转向（只写 `base+5` 偏航角速度，接受有符号 `yaw_rate`/`turn`，deg/s，正值左转；无符号 `left`/`right` 或 `stop`/`halt` 清零偏航）。`Motion.py` 只写动作里出现的轴，因此两个驱动可在同一动作行里分别保持移动与转向：
 
 ```toml
@@ -211,6 +212,8 @@ base = "0x30"
 max_speed = 2.0
 max_yaw_rate = 90.0
 step_distance = 0.1   # 每次前进/侧向命令固定移动 0.1 米后自动停下；0 为连续保持
+heading_offset = 90.0 # 可选：模型 +Z 为正面时把逻辑前进/右向对齐到仿真 +X/+Z 轴
+yaw_invert = true     # 可选：反转偏航符号，使 steer.left/right 与模型视觉左右一致
 ```
 
 ```sql

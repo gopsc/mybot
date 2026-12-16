@@ -396,7 +396,7 @@ _JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "off
 _LEG_KEYS = ("id", "yaw", "hip_x", "hip_z", "joints")
 _DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base",
                 "temperature", "humidity", "pressure", "lux", "max_speed", "max_yaw_rate",
-                "step_distance")
+                "step_distance", "heading_offset", "yaw_invert")
 _BINDING_KEYS = ("device", "channel", "joint")
 _PROP_KEYS = ("id", "kind", "position", "height", "color")
 _CAMERA_KEYS = ("id", "yaw_joint", "pitch_joint", "width", "height",
@@ -643,6 +643,14 @@ def _parse_devices(raw, where):
             params["step_distance"] = _number(
                 item.get("step_distance", 0.1), f"{where}[{position}].step_distance",
                 minimum=0.0, maximum=100.0)
+            # Optional model frame alignment: rotate logical forward/right
+            # axes onto the simulator's +X/+Z frame, and optionally invert
+            # yaw-rate commands when the visual yaw turns the other way.
+            params["heading_offset"] = _number(
+                item.get("heading_offset", 0.0), f"{where}[{position}].heading_offset",
+                minimum=-360.0, maximum=360.0)
+            params["yaw_invert"] = _boolean(
+                item.get("yaw_invert", False), f"{where}[{position}].yaw_invert")
         devices.append(DeviceSpec(id=device_id, type=device_type, bus=bus, path=path,
                                    address=address, params=params))
     return tuple(devices)

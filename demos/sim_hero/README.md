@@ -24,6 +24,9 @@
     走完这 0.1 米需要多久；`walk.mt` 只走一步（7 行 × 120 ms = 0.84 s），用
     `0.12 m/s` 让这 0.1 米在整个步行期间持续移动（约 0.83 s 走完并自动停下），
     后续行用 `?` 不重复触发；
+  - **方向对齐**：游侠模型以 +Z 为正面，而仿真器运动坐标以 +X 为前进；`hero.toml`
+    的 `motion` 器件设置 `heading_offset = 90` 与 `yaw_invert = true`，使
+    `motion.forward/right` 与人物视觉前后左右一致，`steer.left` 真正让角色左转；
   - `motion.right`：侧向速度（同样受固定 `step_distance` 限制）；
   - `motion.height`：离地高度；
   - `steer.yaw_rate`（或 `steer.left` / `steer.right`）：偏航角速度（deg/s，正值左转），

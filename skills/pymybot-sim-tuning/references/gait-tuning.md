@@ -40,6 +40,7 @@ Source: 表现层插值与驱动语义以 `pymybot/sim.py`（`SimWorld._advance`
 - `MotionSim._encode/_decode` 负责 100 倍缩放与 16 位补码；写入钳位到器件的 `max_speed` / `max_yaw_rate`；
 - `command_velocity(forward=..., right=..., yaw_rate=..., step_distance=...)` 在写入时按当前 `world.yaw` 把机体前向/右向换算成世界系 `(vx, vz)` 并保存保持量；`step_distance > 0` 时线性部分累计走完该路程后自动清除，`yaw_rate` 保持不受影响；
 - **固定步进与脚本写法**：`motion` 器件每次收到非零 `+1/+3` 写入都开启一次新的固定步进；若动作后续行继续写同一个非零值，走完会再次触发下一步导致移动过远。动作脚本应只在首行写非零 `motion.forward/right`，后续行用 `?`（`actions.py` 对 `?` 调用设备但不传参数，`Motion.py` 不写寄存器），末行写 `0`。示例见 `walk-drive.mt` 与英雄 `walk.mt`；
+- **模型朝向对齐**：`motion` 器件还有 `heading_offset`（度，默认 0）与 `yaw_invert`（默认 false）。仿真器运动轴以 +X 为前进，而以 +Z 为正面的人物模型需配置 `heading_offset = 90`、`yaw_invert = true`，这样 `motion.forward/right` 与人物视觉前后左右一致，`steer.left`/`right` 与人物视觉左右一致；寄存器回读按同一逻辑坐标系换算。
 - `Motion.py` 只写动作里出现的轴，缺省列不会清除其他驱动持有的轴；`stop = 1`（或 `halt = 1`）一次清零 `+1/+3/+5`，不动 `+7`；`Steer.py` 的 `stop`/`halt` 只清零 `+5`；
 - 线性位移：`forward_dist = dx·cos(yaw) + dz·sin(yaw)`，`side = -dx·sin(yaw) + dz·cos(yaw)`；转向角 `dyaw = yaw_rate(rad/s) × 保持时间`（若持续写同一偏航量）。
 

@@ -148,6 +148,10 @@ base = "0x30"
 max_speed = 2.5
 max_yaw_rate = 90.0
 step_distance = 0.1   # each linear forward/right command moves exactly 0.1 m, then stops
+# The hero model is authored with +Z as forward: rotate logical forward/right
+# onto the simulator axes and invert yaw so A/D turn the character the right way.
+heading_offset = 90.0
+yaw_invert = true
 
 [view]
 light_intensity = 1.0

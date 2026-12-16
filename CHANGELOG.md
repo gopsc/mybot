@@ -38,6 +38,12 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a single 7-row, 0.84 s step plus a short settle row. Its `motion.forward`
   speed is `0.12 m/s` so the fixed 0.1 m step lasts the whole walking period
   (about 0.83 s) and stops automatically when the single step finishes.
+- **Model-direction alignment for `motion`.** New optional `motion` device
+  parameters `heading_offset` (degrees, default `0`) and `yaw_invert` (default
+  `false`). The hero model (+Z forward) sets `heading_offset = 90` and
+  `yaw_invert = true`, so `motion.forward` follows the character's visual
+  facing, `steer.left`/`right` match its visual left/right, and register reads
+  use the same logical frame.
 
 ### Added
 
