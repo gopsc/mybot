@@ -6,6 +6,27 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed (game branch: presentation-only simulator)
+
+- **Removed the physics engine.** The MuJoCo backend/camera, optional
+  `.[mujoco]` extra, `[physics].biped` / `[physics].claw` /
+  `[physics.rigid_body]` / `[[instances]].rigid_body` / `chassis_*` / servo
+  gain & torque fields, `robot_geometry` / `claws` / `instance_poses` snapshot
+  fields, MuJoCo Qt rendering branches and MuJoCo-only demos/tests are gone.
+  World specs using those fields fail validation explicitly.
+- **Action scripts are visual-only.** Joint targets interpolate and drive the
+  snapshot/3D view; they no longer move, tilt, drop or turn the body, and there
+  is no gravity, support, friction, contact or collision response.
+- **Walking is driven by simulator-only drivers.** The `motion` device
+  registers (`forward`, `right`, `yaw_rate`, `height`) are the only source of
+  body motion. `Motion.py` / `Steer.py` gained `stop` / `halt` shortcuts and the
+  hero (`hero_sim.sql`, `hero_world.toml`) now declares `Motion` / `Steer`
+  tables on `sim://hero`; `walk.mt` / `left-turn.mt` / `right-turn.mt` carry
+  driver columns and `stand.mt` clears all holds. Visual waist sway and the
+  spear-attack internal joints moved into the presentation layer.
+- Spider scene demos now use `scripts/walk-drive.mt` (wave gait + motion
+  driver); `spider_scene.sql` includes `Motion` / `Steer` tables.
+
 ### Added
 
 - Dynamic MuJoCo biped (`[physics.biped]`) for the wayfarer hero: a free-joint

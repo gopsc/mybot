@@ -155,7 +155,8 @@ def test_scscl_frames_drive_targets_and_answer_ping_and_feedback():
 
 
 def test_unmodified_scscl_lua_driver_moves_the_hero_through_sim_uart():
-    robot = Robot(SQL, module_paths=[BASIC], world_spec=load_world_spec(HERO))
+    robot = Robot(SQL, module_paths=[BASIC, ROOT / "demos" / "sim_spider" / "modules"],
+                  world_spec=load_world_spec(HERO))
     with robot:
         world = robot.sim.world
         outputs = robot.run(
@@ -179,60 +180,45 @@ def test_robot_rig_without_a_world_still_recognises_the_scscl_bus():
     assert isinstance(rig.device_on_bus("uart", "sim://hero"), SCSCLSim)
 
 
-@pytest.mark.parametrize("scale", [1.0, 0.25])
-def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
-    pytest.importorskip("mujoco")
-    scene = ('spec_version = 1\nname = "hero-scale"\nprimary = "hero"\n'
-             '[physics]\nbackend = "mujoco"\n'
+def _hero_scene(name, scale=1.0):
+    scene = ('spec_version = 1\nname = "%s"\nprimary = "hero"\n'
              '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
-             'position = [0.0, %.6f, 0.0]\nscale = %s\n' % (0.88 * scale, scale))
-    spec = parse_world_spec(
+             'position = [0.0, 0.0, 0.0]\nscale = %s\n' % (name, scale))
+    return parse_world_spec(
         scene, model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
-    rig = build_rig_from_spec(spec, structure=SQL)
-    world = rig.world
-    assert world._engine.biped
-    device = rig.device_on_bus("uart", "sim://hero")
-    dt = 1.0 / 60.0
-    for _ in range(120):
-        world.step(dt)
-    start = (world.x, world.z, world.yaw)
-    matrix = parse_matrices(WALK)[0]
-    columns = [head.split(".") for head in matrix.header]
-    waist_samples = []
-    for row in matrix.data:
-        delay = 0.0
-        for (name, param), cell in zip(columns, row):
-            if name == "beat":
-                delay = float(cell)
-            elif param == "position":
-                _write_goal(device, SERVOS[name], int(float(cell)))
-            else:
-                raise AssertionError(f"unexpected walk cell {name}.{param}={cell}")
-        for _ in range(round(delay / 1000.0 / dt)):
-            world.step(dt)
-            waist_samples.append(world.joints[6])
-    assert world.z - start[1] > 1.0 * scale
-    assert abs(world.x - start[0]) < 0.02 * scale
-    assert abs(world.yaw - start[2]) < 0.01
-    assert world.contact
-    assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
-    assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
-    # The waist joint visibly sways side to side while walking and settles.
-    assert max(waist_samples) - min(waist_samples) > 4.0
-    assert world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
-    snapshot = world.snapshot()
-    assert snapshot["robot_geometry"]["links"]
-    assert [leg["id"] for leg in snapshot["scene"]["legs"]] == ["left", "right"]
-    assert snapshot["scene"]["legs"][0]["y"] == pytest.approx(0.88 * scale * 1000.0, abs=0.1)
-    parts = {part["id"]: part for part in snapshot["scene"]["articulatedParts"]}
-    assert parts["waist_pivot"]["jointIndex"] == 6
-    assert parts["waist_pivot"]["axis"] == "z"
-    assert parts["chest_pivot"]["jointIndex"] == 7
-    assert parts["left_ankle_pivot"]["joint"] == "left_foot"
-    assert parts["right_ankle_pivot"]["joint"] == "right_foot"
 
 
-def _run_hero_script(world, device, text, dt):
+def _motion_word(value):
+    raw = int(round(float(value) * 100.0)) & 0xFFFF
+    return [raw >> 8, raw & 0xFF]
+
+
+def _write_motion(motion, name, param, cell):
+    value = float(cell)
+    if name == "motion" and param == "forward":
+        register = 0x31
+    elif name == "motion" and param == "right":
+        register = 0x33
+    elif name == "motion" and param == "height":
+        register = 0x37
+    elif name == "motion" and param in ("stop", "halt"):
+        motion.i2c_write(0x30, [0x31, 0, 0])
+        motion.i2c_write(0x30, [0x33, 0, 0])
+        motion.i2c_write(0x30, [0x35, 0, 0])
+        return
+    elif name == "steer" and param in ("yaw_rate", "turn"):
+        register = 0x35
+    elif name == "steer" and param == "left":
+        register = 0x35
+    elif name == "steer" and param == "right":
+        register = 0x35
+        value = -value
+    else:
+        raise AssertionError(f"unexpected script cell {name}.{param}={cell}")
+    motion.i2c_write(0x30, [register, *_motion_word(value)])
+
+
+def _run_hero_script(world, device, text, dt, motion=None):
     matrix = parse_matrices(text)[0]
     columns = [head.split(".") for head in matrix.header]
     elapsed = 0.0
@@ -243,6 +229,9 @@ def _run_hero_script(world, device, text, dt):
                 delay = float(cell)
             elif param == "position":
                 _write_goal(device, SERVOS[name], int(float(cell)))
+            elif name in ("motion", "steer"):
+                assert motion is not None
+                _write_motion(motion, name, param, cell)
             else:
                 raise AssertionError(f"unexpected script cell {name}.{param}={cell}")
         elapsed += delay / 1000.0
@@ -251,80 +240,115 @@ def _run_hero_script(world, device, text, dt):
     return elapsed
 
 
+def _forward_side(world, start_pose, yaw):
+    dx, dz = world.x - start_pose[0], world.z - start_pose[2]
+    forward = dx * math.cos(yaw) + dz * math.sin(yaw)
+    side = -dx * math.sin(yaw) + dz * math.cos(yaw)
+    return forward, side
+
+
 @pytest.mark.parametrize("scale", [1.0, 0.25])
-@pytest.mark.parametrize("script,direction", [(TURN_LEFT, 1.0), (TURN_RIGHT, -1.0)])
-def test_hero_turn_scripts_are_small_fast_and_recover(scale, script, direction):
-    pytest.importorskip("mujoco")
-    scene = ('spec_version = 1\nname = "hero-turn"\nprimary = "hero"\n'
-             '[physics]\nbackend = "mujoco"\n'
-             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
-             'position = [0.0, %.6f, 0.0]\nscale = %s\n' % (0.88 * scale, scale))
-    spec = parse_world_spec(
-        scene, model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
-    rig = build_rig_from_spec(spec, structure=SQL)
+def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
+    rig = build_rig_from_spec(_hero_scene("hero-scale", scale), structure=SQL)
     world = rig.world
     device = rig.device_on_bus("uart", "sim://hero")
+    motion = rig.device("i2c", 0x30, "sim://hero")
     dt = 1.0 / 60.0
     for _ in range(120):
         world.step(dt)
-    start = (world.x, world.z, world.yaw)
-    elapsed = _run_hero_script(world, device, script, dt)
-    dyaw = math.remainder(world.yaw - start[2], math.tau)
+    start = (world.x, world.y, world.z, world.yaw)
+    matrix = parse_matrices(WALK)[0]
+    waist_samples = []
+    elapsed = 0.0
+    for row in matrix.data:
+        delay = 0.0
+        columns = [head.split(".") for head in matrix.header]
+        for (name, param), cell in zip(columns, row):
+            if name == "beat":
+                delay = float(cell)
+            elif param == "position":
+                _write_goal(device, SERVOS[name], int(float(cell)))
+            elif name == "motion":
+                _write_motion(motion, name, param, cell)
+            else:
+                raise AssertionError(f"unexpected walk cell {name}.{param}={cell}")
+        elapsed += delay / 1000.0
+        for _ in range(round(delay / 1000.0 / dt)):
+            world.step(dt)
+            waist_samples.append(world.joints[6])
+    forward, side = _forward_side(world, start, start[3])
+    assert forward > 1.0 * scale
+    assert abs(side) < 0.05 * scale
+    assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
+    # The waist joint visibly sways side to side while walking and settles.
+    assert max(waist_samples) - min(waist_samples) > 4.0
+    # Actions drive visuals only; the height is never changed by legs.
+    assert world.y == pytest.approx(start[1], abs=1e-9)
+    snapshot = world.snapshot()
+    assert "robot_geometry" not in snapshot and "claws" not in snapshot
+    assert [leg["id"] for leg in snapshot["scene"]["legs"]] == ["left", "right"]
+    assert snapshot["scene"]["legs"][0]["y"] == pytest.approx(0.88 * scale * 1000.0, abs=0.1)
+    parts = {part["id"]: part for part in snapshot["scene"]["articulatedParts"]}
+    assert parts["waist_pivot"]["jointIndex"] == 6
+    assert parts["waist_pivot"]["axis"] == "z"
+    assert parts["chest_pivot"]["jointIndex"] == 7
+    assert parts["left_ankle_pivot"]["joint"] == "left_foot"
+    assert parts["right_ankle_pivot"]["joint"] == "right_foot"
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.25])
+@pytest.mark.parametrize("script,direction", [(TURN_LEFT, 1.0), (TURN_RIGHT, -1.0)])
+def test_hero_turn_scripts_are_small_fast_and_recover(scale, script, direction):
+    rig = build_rig_from_spec(_hero_scene("hero-turn", scale), structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    motion = rig.device("i2c", 0x30, "sim://hero")
+    dt = 1.0 / 60.0
+    for _ in range(120):
+        world.step(dt)
+    start = (world.x, world.y, world.z, world.yaw)
+    elapsed = _run_hero_script(world, device, script, dt, motion)
+    dyaw = math.remainder(world.yaw - start[3], math.tau)
     assert direction * dyaw > math.radians(11.0)
     assert direction * dyaw < math.radians(20.0)
     assert 1.5 < elapsed < 2.0
-    assert abs(world.x - start[0]) < 0.05 * scale
-    assert abs(world.z - start[1]) < 0.05 * scale
-    assert world.contact
-    assert world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
+    assert abs(world.x - start[0]) < 0.01 * scale
+    assert abs(world.z - start[2]) < 0.01 * scale
+    assert world.y == pytest.approx(start[1], abs=1e-9)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
     assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
 def test_hero_walk_after_turn_keeps_new_heading(scale):
-    pytest.importorskip("mujoco")
-    scene = ('spec_version = 1\nname = "hero-turn-walk"\nprimary = "hero"\n'
-             '[physics]\nbackend = "mujoco"\n'
-             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
-             'position = [0.0, %.6f, 0.0]\nscale = %s\n' % (0.88 * scale, scale))
-    spec = parse_world_spec(
-        scene, model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
-    rig = build_rig_from_spec(spec, structure=SQL)
+    rig = build_rig_from_spec(_hero_scene("hero-turn-walk", scale), structure=SQL)
     world = rig.world
     device = rig.device_on_bus("uart", "sim://hero")
+    motion = rig.device("i2c", 0x30, "sim://hero")
     dt = 1.0 / 60.0
     for _ in range(120):
         world.step(dt)
-    _run_hero_script(world, device, TURN_LEFT, dt)
-    start = (world.x, world.z, world.yaw)
-    _run_hero_script(world, device, WALK, dt)
-    dx, dz = world.x - start[0], world.z - start[1]
-    forward = -dx * math.sin(start[2]) + dz * math.cos(start[2])
-    side = dx * math.cos(start[2]) + dz * math.sin(start[2])
+    _run_hero_script(world, device, TURN_LEFT, dt, motion)
+    start = (world.x, world.y, world.z, world.yaw)
+    _run_hero_script(world, device, WALK, dt, motion)
+    forward, side = _forward_side(world, start, start[3])
     assert forward > 1.0 * scale
     assert abs(side) < 0.15 * scale
-    assert abs(math.remainder(world.yaw - start[2], math.tau)) < math.radians(2.0)
-    assert world.contact and world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
+    assert abs(math.remainder(world.yaw - start[3], math.tau)) < math.radians(2.0)
+    assert world.y == pytest.approx(start[1], abs=1e-9)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
 def test_hero_attack_script_thrusts_spear_and_recovers(scale):
-    pytest.importorskip("mujoco")
-    scene = ('spec_version = 1\nname = "hero-attack"\nprimary = "hero"\n'
-             '[physics]\nbackend = "mujoco"\n'
-             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
-             'position = [0.0, %.6f, 0.0]\nscale = %s\n' % (0.88 * scale, scale))
-    spec = parse_world_spec(
-        scene, model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
-    rig = build_rig_from_spec(spec, structure=SQL)
+    rig = build_rig_from_spec(_hero_scene("hero-attack", scale), structure=SQL)
     world = rig.world
     device = rig.device_on_bus("uart", "sim://hero")
     dt = 1.0 / 60.0
     for _ in range(120):
         world.step(dt)
-    start = (world.x, world.z, world.yaw)
+    start = (world.x, world.y, world.z, world.yaw)
     matrix = parse_matrices(ATTACK)[0]
     columns = [head.split(".") for head in matrix.header]
     elapsed = 0.0
@@ -333,7 +357,6 @@ def test_hero_attack_script_thrusts_spear_and_recovers(scale):
     peak_waist = 0.0
     peak_stance = 0.0
     peak_side = 0.0
-    min_y = world.y
     for row in matrix.data:
         delay = 0.0
         for (name, param), cell in zip(columns, row):
@@ -351,21 +374,31 @@ def test_hero_attack_script_thrusts_spear_and_recovers(scale):
             peak_waist = max(peak_waist, world.joints[7])
             peak_stance = max(peak_stance, world.joints[10])
             peak_side = max(peak_side, world.joints[11])
-            min_y = min(min_y, world.y)
     assert 1.0 < elapsed < 1.4
-    assert peak_pitch > math.radians(80.0)
-    assert peak_yaw < math.radians(-8.0)
-    assert peak_waist > math.radians(8.0)
-    assert peak_stance > math.radians(65.0)
+    assert peak_pitch > 80.0
+    assert peak_yaw < -8.0
+    assert peak_waist > 8.0
+    assert peak_stance > 65.0
     assert peak_side > 90.0
-    assert min_y < 0.88 * scale - 0.02 * scale
-    assert world.contact
-    assert world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
-    assert abs(world.x - start[0]) < 0.05 * scale
-    assert abs(world.z - start[1]) < 0.05 * scale
-    assert abs(math.remainder(world.yaw - start[2], math.tau)) < math.radians(2.0)
+    # The whole attack is visual-only: pose stays fixed throughout.
+    assert (world.x, world.y, world.z, world.yaw) == pytest.approx(start)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
     assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
+
+
+def test_hero_structure_wires_sim_only_motion_drivers():
+    robot = Robot(SQL, module_paths=[BASIC, ROOT / "demos" / "sim_spider" / "modules"],
+                  world_spec=load_world_spec(ROOT / "demos" / "hero_world.toml"))
+    with robot:
+        names = {variable.name for variable in robot.registry.values()}
+        assert {"motion", "steer"} <= names
+        outputs = robot.run("@Action\nmotion.forward steer.yaw_rate;\n0.4 12;\n@\n",
+                            timeout=10)
+        assert outputs and all(row["result"] == "OK" for row in outputs)
+        world = robot.sim.world
+        assert world._motion_hold is not None
+        assert world._motion_hold[2] == pytest.approx(math.radians(12.0), abs=0.02)
+    assert robot.state == "Inactive"
 
 
 def test_legged_primary_at_ground_position_starts_standing():
@@ -380,8 +413,10 @@ def test_legged_primary_at_ground_position_starts_standing():
     assert snapshot["pose"]["y"] == pytest.approx(0.88 * 0.25)
 
 
-def test_hero_walk_does_not_need_allow_hardware_or_motion_devices():
+def test_hero_world_ships_motion_device_alongside_scscl_bus():
     spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
-    assert all(device.type != "motion" for device in spec.devices)
+    assert [(device.type, device.path) for device in spec.devices] == [
+        ("motion", "sim://hero")]
     rig = build_rig_from_spec(spec, structure=SQL)
     assert isinstance(rig.device_on_bus("uart", "sim://hero"), SCSCLSim)
+    assert rig.device("i2c", 0x30, "sim://hero") is not None

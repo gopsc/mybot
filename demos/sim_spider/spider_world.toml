@@ -171,27 +171,9 @@ limb = 0.068
 body_drop = 0.10
 splay = 10.0
 
-# 机身全尺寸参考 view.body；质量、半径、伺服参数为演示假设，尚未实测。
-chassis_size = [0.16, 0.06, 0.20]
-chassis_mass = 0.65
-hip_mass = 0.045
-thigh_mass = 0.035
+# 仅用于 3D 腿部件外观尺寸；动作只驱动视觉关节，不产生物理效果。
 hip_radius = 0.013
 thigh_radius = 0.010
-servo_kp = 16.0
-servo_kv = 0.38
-max_torque = 1.0
-
-# 双指安装在足端外侧；演示参数，非真机标定。长度/半径/外移量 m，单指质量 kg。
-[physics.claw]
-length = 0.026
-radius = 0.003
-outset = 0.016
-mass = 0.004
-friction = 1.1
-max_torque = 0.08 # 舵机侧 N·m
-kp = 0.35
-kv = 0.009
 
 # support_groups 和腿的几何同样来自结构，这里不声明。
 

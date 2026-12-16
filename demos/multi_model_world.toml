@@ -4,7 +4,7 @@ name = "sim-spider-multi-model"
 primary = "spider"
 
 [physics]
-backend = "kinematic" # 安装 pymybot[mujoco] 后可改为 "mujoco"
+backend = "kinematic" # Presentation-only branch: kinematic is the only backend.
 gravity = 9.81
 friction = 2.5
 substep_hz = 120

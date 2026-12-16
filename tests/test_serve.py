@@ -292,7 +292,7 @@ def test_gui_model_event_runs_on_only_the_requested_live_instance(tmp_path, clie
     state = client.call("gui.load", load)
     left, right, planter = state["instances"]
     assert [row["id"] for row in (left, right, planter)] == ["fuxi-left", "fuxi-right", "planter"]
-    assert left["rules"] == right["rules"] and len(left["rules"]) == 2
+    assert left["rules"] == right["rules"] and len(left["rules"]) == 3
     assert not planter["runnable"] and not planter["rules"]
     args = {"input": "pose.mt", "generation": 1, "timeout": 5, "vars": {"ANGLE": "135"}}
     assert "no active robot" in client.error("gui.run", dict(args, instance="planter"))["message"]
@@ -1458,81 +1458,3 @@ def test_open_agent_wires_workspace_shell_and_file_write_grants(monkeypatch, tmp
     # Summarizing needs the context cap it compresses against.
     with pytest.raises(agent_module.AgentConfigurationError):
         asyncio.run(server.open_agent({**key, "maxContextTokens": None}))
-
-
-class _PreloadGuard:
-    """Record what the Windows NumPy preload branch actually imports."""
-
-    def __init__(self, platform, installed, broken=False):
-        self.platform = platform
-        self.installed = installed
-        self.broken = broken
-        self.imported = []
-        self.failure = None
-
-    def find_spec(self, name):
-        assert name == "mujoco"
-        return object() if self.installed else None
-
-    def import_module(self, name):
-        self.imported.append(name)
-        if self.broken:
-            raise ImportError("numpy core is unavailable")
-
-
-def _run_preload(monkeypatch, guard):
-    """Run ``_main`` far enough to reach the preload, then stop it."""
-    import importlib
-    import importlib.util as util
-
-    server = SimpleNamespace(closing=False, close=lambda: None)
-    monkeypatch.setattr(serve, "Server", lambda *a, **k: server)
-    monkeypatch.setattr(serve.sys, "platform", guard.platform, raising=False)
-    # ``serve`` uses ``importlib.util.find_spec`` for the probe and
-    # ``importlib.import_module`` for the import: two different attributes on
-    # two different modules, so both are patched where they are read from.
-    monkeypatch.setattr(util, "find_spec", guard.find_spec)
-    monkeypatch.setattr(importlib, "import_module", guard.import_module)
-    monkeypatch.setattr(serve, "_reader", lambda *a, **k: None)
-    monkeypatch.setattr(threading, "Thread", lambda *a, **k: SimpleNamespace(start=lambda: None))
-
-    finished = threading.Event()
-
-    async def drive():
-        task = asyncio.create_task(serve._main(io.StringIO(), threading.Event(), False, False))
-        for _ in range(50):
-            await asyncio.sleep(0)
-        task.cancel()
-        try:
-            await task
-        except (asyncio.CancelledError, Exception):
-            pass
-        finished.set()
-
-    asyncio.run(drive())
-    assert finished.is_set()
-
-
-def test_windows_mujoco_install_preloads_numpy(monkeypatch):
-    guard = _PreloadGuard("win32", installed=True)
-    _run_preload(monkeypatch, guard)
-    assert guard.imported == ["numpy"]
-
-
-def test_non_windows_never_preloads_numpy(monkeypatch):
-    guard = _PreloadGuard("linux", installed=True)
-    _run_preload(monkeypatch, guard)
-    assert guard.imported == []
-
-
-def test_windows_without_mujoco_never_preloads_numpy(monkeypatch):
-    guard = _PreloadGuard("win32", installed=False)
-    _run_preload(monkeypatch, guard)
-    assert guard.imported == []
-
-
-def test_broken_optional_stack_does_not_stop_the_service(monkeypatch, capsys):
-    guard = _PreloadGuard("win32", installed=True, broken=True)
-    _run_preload(monkeypatch, guard)
-    assert guard.imported == ["numpy"]
-    assert "NumPy initialization" in capsys.readouterr().err

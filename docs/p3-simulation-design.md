@@ -42,12 +42,12 @@ flowchart LR
 
 -   `SimWorld`：持有
     -   `pose`（body x/y/z/yaw）、`joints`（舵机目标/当前角）、`gimbal(yaw,pitch)`；
-    -   `step(dt)`：把目标角按速度约束推进到当前角（或交给物理引擎）；
+    -   `step(dt)`：把目标角按速度约束推进到当前角；动作只驱动视觉关节，不改机身位姿/倾斜；机身位移与高度只由模拟器专用 `motion` 驱动设置；
     -   `snapshot()`：给 GUI/日志的 bounded JSON。
 -   器件适配器（register-map 风格，贴近现有 `*_VIRT` 模型）：
     -   传感器：`ReadOnlyRegisters`（IMU/光照/测距由世界状态算出，例如 pose→加速度/朝向，raycast→距离）；
     -   执行器：`ServoBank`（写位置寄存器 → `joints` 目标）。
--   物理引擎（可选、后期）：MuJoCo/PyBullet 实现同一 `step` 接口；不引入则用轻量运动学。
+-   物理引擎已移除：`game` 分支只保留纯表现层的运动学插值，行走/转向由 `motion` 器件与 `Motion.py` / `Steer.py` 驱动。
 
 ### 3.2 `pymybot/hal.py`
 
@@ -74,6 +74,7 @@ flowchart LR
 
 -   仿真状态单点权威在 `serve`；GUI 只读，桌面进程不复制状态。
 -   `sim` 必须显式；未声明则维持现有 virt/物理行为，**不静默模拟**。
+-   动作脚本只写动作（关节目标/视觉姿态），不产生物理效果；行走等位移必须由模拟器专用驱动保持速度完成。
 -   固定 `dt` + 有界步进 + 可复现随机种子；传感器值必须是"世界状态"的函数，非随机噪声占位。
 -   驱动零改动；所有安全门禁（compile/validate/allow\_hardware）保留。
 -   `sim` 下动作仍走 `RobotExecutor` 的审批与故障锁存语义。
@@ -84,7 +85,7 @@ flowchart LR
 -   **P3.2（执行器）**：舵机寄存器写入 → 关节目标 + `step`；一条 virt/sim 蜘蛛结构跑通 MT 动作。
 -   **P3.3（GUI）**：`sim.subscribe` → `set_joints/set_gimbal`；动作时画面平滑联动。（已实现：
     serve 按位姿变化节流推送 `sim.state`，GUI 订阅并映射 14 关节到 4 腿 + 云台。）
--   **P3.4（可选）**：Camera 适配器（sim 渲染取帧）；物理引擎替换运动学。
+-   **P3.4**：Camera 适配器（sim 渲染取帧）；物理引擎已在 game 分支移除。
 
 ## 6\. 验收
 

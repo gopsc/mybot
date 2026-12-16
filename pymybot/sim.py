@@ -104,8 +104,7 @@ HIP_ARM = 0.080      # hip axis -> thigh pivot (outboard)
 LIMB = 0.068         # thigh pivot -> claw tip
 SPLAY = 10.0         # degrees the neutral limb leans outward
 BODY_DROP = 0.10     # hip axis -> claw tip when the leg hangs straight
-STANCE_TOLERANCE = 0.003   # a foot this close to the stance height is planted
-TILT_GAIN = 2.2           # radians of tilt per metre of support slope
+STANCE_TOLERANCE = 0.003   # kept for legacy spec parity; has no physical effect
 
 # The built-in worlds are data, assembled from the constants the demo rig has
 # always used. A world spec file produces the same objects, so the simulator
@@ -220,25 +219,37 @@ def _byte(value):
     return int(value) & 0xFF
 
 
-def _solve_twist(count, sx, sz, sr2, sdx, sdz, sdxz):
-    """Least-squares body twist (bx, bz, dyaw) that keeps planted feet fixed.
+# Visual-only auxiliary joints driven by the simulator for presentation. They
+# never touch body motion, tilt, contact or any other physical quantity.
+_VISUAL_AUX_NAMES = ("waist_roll", "waist_pitch", "attack_yaw", "attack_pitch",
+                     "attack_stance", "attack_side")
+_VISUAL_ATTACK_KEYS = (
+    # seconds, attack_pitch (deg), attack_yaw (deg), attack_stance (deg),
+    # attack_side (deg of 0.001 m slide), visual waist_pitch lean (deg)
+    (0.00, 0.0, 0.0, 0.0, 0.0, 0.0),
+    (0.16, -20.0, 6.0, 70.0, 100.0, -3.4),
+    (0.22, -22.0, 8.0, 70.0, 100.0, -4.0),
+    (0.42, 84.0, -10.0, 70.0, 100.0, 11.5),
+    (0.54, 88.0, -12.0, 70.0, 100.0, 12.6),
+    (0.74, 0.0, 0.0, 70.0, 100.0, 0.0),
+    (0.88, 0.0, 0.0, 0.0, 0.0, 0.0),
+)
 
-    Each planted foot contributes two equations, ``bx - yaw*pz + dx = 0`` and
-    ``bz + yaw*px + dz = 0``; three non-collinear feet determine the twist. A
-    near-singular set (one foot, or collinear feet) falls back to a pure
-    translation, which is what the old model did.
-    """
-    a, b, c = count, 0.0, -sz
-    d, e, f = 0.0, count, sx
-    g, h, i = -sz, sx, sr2
-    r1, r2, r3 = -sdx, -sdz, sdxz
-    det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
-    if not math.isfinite(det) or abs(det) < 1e-12:
-        return (-sdx / count, -sdz / count, 0.0)
-    bx = (r1 * (e * i - f * h) - b * (r2 * i - f * r3) + c * (r2 * h - e * r3)) / det
-    bz = (a * (r2 * i - f * r3) - r1 * (d * i - f * g) + c * (d * r3 - r2 * g)) / det
-    dyaw = (a * (e * r3 - r2 * h) - b * (d * r3 - r2 * g) + r1 * (d * h - e * g)) / det
-    return (bx, bz, dyaw)
+
+def _visual_attack_pose(t):
+    keys = _VISUAL_ATTACK_KEYS
+    if t <= keys[0][0] or t >= keys[-1][0]:
+        return 0.0, 0.0, 0.0, 0.0, 0.0
+    for start, end in zip(keys, keys[1:]):
+        if start[0] <= t <= end[0]:
+            u = (t - start[0]) / (end[0] - start[0])
+            u = u * u * (3.0 - 2.0 * u)
+            return (start[2] + (end[2] - start[2]) * u,
+                    start[1] + (end[1] - start[1]) * u,
+                    start[3] + (end[3] - start[3]) * u,
+                    start[4] + (end[4] - start[4]) * u,
+                    start[5] + (end[5] - start[5]) * u)
+    return 0.0, 0.0, 0.0, 0.0, 0.0
 
 
 def _axis_quaternion(axis, degrees):
@@ -262,6 +273,49 @@ def _pose_quaternion(pose):
     qx = _axis_quaternion((1.0, 0.0, 0.0), math.degrees(pose["pitch"]))
     qz = _axis_quaternion((0.0, 0.0, 1.0), math.degrees(pose["roll"]))
     return list(_multiply_quaternions(_multiply_quaternions(qy, qx), qz))
+
+
+def articulated_part_transforms(nodes, joints, t=0.0):
+    """Resolve visual articulated nodes with the 3D view's Euler convention.
+
+    Returns ``(part, position, rotation)`` for every primitive node, with
+    positions in metres and rotation as a 3x3 matrix. Optional NumPy helper
+    used by tests and tools; the Qt view computes the same transforms in QML.
+    """
+    import numpy as np
+    from .world_spec import visual_rotation
+
+    def yaw_matrix(angle):
+        c, s = math.cos(angle), math.sin(angle)
+        return np.array([[c, 0., s], [0., 1., 0.], [-s, 0., c]])
+
+    poses = {None: (np.zeros(3), np.eye(3))}
+    for part in nodes:
+        origin, parent = poses[part["parent"]]
+        pitch, yaw, roll = map(math.radians, visual_rotation(part, t))
+        cx, sx = math.cos(pitch), math.sin(pitch)
+        cz, sz = math.cos(roll), math.sin(roll)
+        rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+        rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+        origin = origin + parent @ part["position"]
+        rotation = parent @ yaw_matrix(yaw) @ rx @ rz
+        index = part["jointIndex"]
+        if index is not None:
+            delta_units = joints[index] - part["zero"]
+            slide = part.get("slide")
+            if slide:
+                origin = origin + parent @ (np.asarray(slide, dtype=float) * delta_units)
+            axis = part["axis"]
+            if axis != "none":
+                delta = (math.radians(delta_units)
+                         * (-1 if axis.startswith("-") else 1) * part.get("jointScale", 1.0))
+                c, s = math.cos(delta), math.sin(delta)
+                rotation = rotation @ {"x": ((1, 0, 0), (0, c, -s), (0, s, c)),
+                                       "y": ((c, 0, s), (0, 1, 0), (-s, 0, c)),
+                                       "z": ((c, -s, 0), (s, c, 0), (0, 0, 1))}[axis[-1]]
+        poses[part["id"]] = origin, rotation
+        if part.get("primitive"):
+            yield part, origin, rotation
 
 
 @dataclass
@@ -306,14 +360,21 @@ class SimWorld:
     _joint_rate_overrides: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     # Driver threads write targets while the scene clock steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
+    # Visual-only auxiliary animation state (never affects body motion).
+    _visual_attack_crouch: bool = field(default=False, init=False, repr=False, compare=False)
+    _visual_attack_elapsed: float | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         self._init_weather()
         if self.shape is None:
             self.shape = SPIDER_SHAPE
+        if self.shape.physics.backend != "kinematic":
+            raise WorldSpecError("unknown physics backend")
         self._joint_rate_overrides = {joint.index: joint.max_rate
                                       for joint in self.shape.joints
                                       if joint.max_rate is not None}
+        self._visual_joints = {joint.id: joint for joint in self.shape.joints
+                               if joint.id in _VISUAL_AUX_NAMES}
         if self.joints is None:
             ordered = sorted(self.shape.joints, key=lambda joint: joint.index)
             if [joint.index for joint in ordered] != list(range(len(ordered))):
@@ -321,16 +382,10 @@ class SimWorld:
             self.joints = [_driven(j.neutral, j) for j in ordered]
         if self.targets is None:
             self.targets = list(self.joints)
-        self._engine = None
         self._floor_atlas = None
         floor = self.view.parts.get("floor", {}) if self.view else {}
-        if floor.get("texture") and self.shape.physics.backend == "kinematic":
+        if floor.get("texture"):
             self._floor_atlas = _floor_atlas(floor["texture"])
-        if self.shape.physics.backend == "mujoco":
-            from .mujoco_backend import MujocoBackend
-            self._engine = MujocoBackend(self)
-        elif self.shape.physics.backend != "kinematic":
-            raise WorldSpecError("unknown physics backend")
 
     def _init_weather(self):
         self._strikes = 0
@@ -350,126 +405,61 @@ class SimWorld:
         return {"rain_mm_h": self.weather.rain_mm_h, "strike": self._strikes,
                 "flash": round(max(0.0, 1.0 - age / 0.8), 4)}
 
-    def _tilt(self):
-        """Roll and pitch a body would take from its legs' support heights.
+    def _joint_target_rad(self, joint):
+        """Commanded angle as radians relative to the joint's declared zero."""
+        value = (self.targets[joint.index] if joint.index < len(self.targets)
+                 else joint.neutral)
+        raw = 180.0 - value if joint.mirror else value
+        return math.radians(raw - (joint.offset + joint.neutral))
 
-        Fit a plane ``height = a*x + b*z + c`` through the legs' mounting
-        positions and their support heights, then read the slopes as tilt. This
-        uses where a leg actually mounts, so three legs, six legs or a wheeled
-        body all work, and the ``left``/``right``/``front``/``back`` grouping
-        stops being something the simulation has to know.
+    def _update_visual_aux(self, span):
+        """Drive visual-only auxiliary joints; never changes body physics.
 
-        With four legs at symmetric corners this reduces to the difference of
-        opposite support heights, which is what the hand-written version did.
-        A world that declares its own ``support_groups`` keeps them: an explicit
-        statement about which legs balance which outranks a plane fit.
+        These joints exist for the layered 3D character (waist sway, spear
+        gesture). Their values are a pure function of the action targets and
+        the simulation clock, so the same action always produces the same
+        picture without any solver or physical side effect.
         """
+        joints = self._visual_joints
+        if not joints:
+            return
         legs = self.shape.legs
-        if not legs:
-            return 0.0, 0.0
-        physics = self.shape.physics
-        groups = physics.support_groups
-        if groups:
-            def group_support(name):
-                members = groups.get(name, ())
-                if not members:
-                    return 0.0
-                values = [self._leg_support(self.shape.leg_index(leg_id))
-                          for leg_id in members]
-                return sum(values) / len(values)
-
-            left = group_support("left")
-            right = group_support("right")
-            front = group_support("front")
-            back = group_support("back")
-            gain = TILT_GAIN / self.scale
-            return ((right - left) * gain, (front - back) * gain)
-
-        # Least squares on the support heights, centred so the fit is stable
-        # for a body whose legs are not symmetric about the origin.
-        count = float(len(legs))
-        heights = [self._leg_support(index) for index in range(len(legs))]
-        mean_x = sum(leg.hip_x for leg in legs) / count
-        mean_z = sum(leg.hip_z for leg in legs) / count
-        mean_h = sum(heights) / count
-        sxx = sxz = szz = sxh = szh = 0.0
-        for leg, height in zip(legs, heights):
-            dx = leg.hip_x - mean_x
-            dz = leg.hip_z - mean_z
-            dh = height - mean_h
-            sxx += dx * dx
-            sxz += dx * dz
-            szz += dz * dz
-            sxh += dx * dh
-            szh += dz * dh
-        det = sxx * szz - sxz * sxz
-        if abs(det) < 1e-12:
-            # Degenerate layout (all legs on one line): fall back to the spread
-            # along whichever axis has legs, which is the only tilt it can show.
-            slope_x = sxh / sxx if sxx > 1e-12 else 0.0
-            slope_z = szh / szz if szz > 1e-12 else 0.0
-        else:
-            slope_x = (sxh * szz - szh * sxz) / det
-            slope_z = (szh * sxx - sxh * sxz) / det
-        # Read the slopes against the lever the legs actually have, so the tilt
-        # is a support difference rather than a geometric gradient: a leg raised
-        # high over a short arm must not read as a steeper tilt than the same
-        # lift over a long one. This is what keeps the result comparable to the
-        # ``support_groups`` formula it replaces.
-        arm = math.sqrt(max(sxx, szz) / count)
-        if arm > 1e-9:
-            slope_x *= arm
-            slope_z *= arm
-        # +x is towards the body's right and +z towards its back, so a support
-        # surface rising towards +x rolls the body onto its right (positive
-        # roll), while one rising towards +z lifts the tail and drops the nose
-        # (negative pitch). The ``support_groups`` formula reads pitch as
-        # front minus back, which agrees with that sign.
-        gain = TILT_GAIN / self.scale
-        return (slope_x * gain, -slope_z * gain)
-
-    def _leg_support(self, leg):
-        """Height the body can rest at when this leg's joints are at target."""
-        spec = self.shape.legs[leg]
-        physics = self.shape.physics
-        hip_index = self.shape.joint_index(spec.joints[0])
-        thigh_index = self.shape.joint_index(spec.joints[1])
-        thigh_spec = self.shape.joint_by_id(spec.joints[1])
-        hip = self.joints[hip_index] if hip_index < len(self.joints) else 90.0
-        thigh = (self.joints[thigh_index] if thigh_index < len(self.joints)
-                 else thigh_spec.neutral)
-        # The hip swings the leg fore/aft about a horizontal axis, and the thigh
-        # leans the limb outward; both shorten the vertical reach. The claw does
-        # not change it. Measure lift so a vertical leg reads 0 for either servo
-        # mount direction.
-        # Each hip is read through its own mount direction: two of the four count
-        # their angle the other way, so the same commanded value is a different
-        # swing on those legs unless the sign is undone here.
-        hip_spec = self.shape.joint_by_id(spec.joints[0])
-        theta = math.radians(_commanded(hip, hip_spec) - hip_spec.neutral)
-        elevation = _thigh_lift(thigh, thigh_spec)
-        phi = math.radians(physics.splay + elevation)
-        neutral = math.radians(physics.splay)
-        height = (physics.stand_height
-                  - physics.body_drop * (1.0 - math.cos(theta))
-                  - physics.limb * (math.cos(neutral) - math.cos(phi)))
-        # 0.30 m is the spider's ceiling; taller legged models (the wayfarer)
-        # may stand much higher, so never cap below twice their stand height.
-        upper = max(0.30 * self.scale, 2.0 * physics.stand_height)
-        return max(0.03 * self.scale, min(upper, height))
-
-    def _support_height(self):
-        legs = self.shape.legs
-        if not legs:
-            return self.shape.physics.ground_height
-        heights = [self._leg_support(leg) for leg in range(len(legs))]
-        if self.shape.physics.model == "static_support":
-            # A statically supported body rests on its highest support: the
-            # tallest leg carries the chassis, so one short leg cannot pull the
-            # whole body down. A walking body instead averages, because it stands
-            # on all of them at once and a raised leg must lift the frame.
-            return max(heights)
-        return sum(heights) / len(heights)
+        left_knee = right_knee = None
+        if len(legs) >= 2:
+            try:
+                left_hip = self._joint_target_rad(self.shape.joint_by_id(legs[0].joints[0]))
+                left_knee = self._joint_target_rad(self.shape.joint_by_id(legs[0].joints[1]))
+                right_hip = self._joint_target_rad(self.shape.joint_by_id(legs[1].joints[0]))
+                right_knee = self._joint_target_rad(self.shape.joint_by_id(legs[1].joints[1]))
+            except KeyError:
+                left_knee = right_knee = None
+        if left_knee is not None:
+            sway = max(-0.5, min(0.5, 0.20 * (left_hip - right_hip)))
+            if "waist_roll" in joints:
+                self.joints[joints["waist_roll"].index] = math.degrees(sway)
+            crouch = min(left_knee, right_knee) > 0.08
+            if crouch and not self._visual_attack_crouch:
+                self._visual_attack_elapsed = 0.0
+            elif self._visual_attack_elapsed is not None:
+                if not crouch:
+                    self._visual_attack_elapsed = None
+                else:
+                    self._visual_attack_elapsed += span
+                    if self._visual_attack_elapsed >= _VISUAL_ATTACK_KEYS[-1][0]:
+                        self._visual_attack_elapsed = None
+            self._visual_attack_crouch = crouch
+            if self._visual_attack_elapsed is None:
+                yaw = pitch = stance = side = lean = 0.0
+            else:
+                yaw, pitch, stance, side, lean = _visual_attack_pose(
+                    self._visual_attack_elapsed)
+            values = {"attack_yaw": yaw, "attack_pitch": pitch,
+                      "attack_stance": stance, "attack_side": side,
+                      "waist_pitch": lean}
+            for name, value in values.items():
+                joint = joints.get(name)
+                if joint is not None:
+                    self.joints[joint.index] = float(value)
 
     def joint_max_rate(self, index):
         """Angular speed limit (deg/s) for a joint: its own override or the world default."""
@@ -482,13 +472,14 @@ class SimWorld:
             self.joints[index] = current + max(-limit, min(limit, target - current))
 
     def step(self, dt=None):
-        """Advance one world using the selected backend.
+        """Advance one presentation-only world.
 
-        On the default kinematic backend, joints move toward targets at their
-        ``max_rate`` (per-joint override, else the world default); gravity pulls the body down
-        while leg extension defines the support height; left/right and
-        front/back support differences produce damped roll/pitch. Horizontal
-        velocity decays with friction. Fixed 120 Hz substeps keep it stable.
+        Joints move toward their targets at ``max_rate`` (per-joint override,
+        else the world default) and drive only the snapshot / 3D view. No
+        action produces body motion, tilt, fall or contact response: the body
+        translates and turns solely from a simulator-only ``motion`` device
+        velocity hold, and its height changes only through that device's
+        height register. Fixed substeps keep time integration deterministic.
         """
         dt = self.dt if dt is None else float(dt)
         if not math.isfinite(dt):
@@ -499,21 +490,19 @@ class SimWorld:
             for world in self.instance_worlds.values():
                 with world._lock:
                     # Every structured actor shares the tick but keeps its own
-                    # physics and devices; it never advances the parent clock.
+                    # devices and clock offset; it never advances the parent
+                    # clock.
                     world._step_locked(dt, clock=False)
                     world.t = self.t
                     world._last_strike, world._strikes = self._last_strike, self._strikes
         return dt
 
     def _step_locked(self, dt, *, clock=True):
-        if self._engine is not None:
-            self._engine.step(self, dt)
-        else:
-            remaining = dt
-            while remaining > 1e-9:
-                span = min(remaining, 1.0 / self.shape.physics.substep_hz)
-                self._advance(span)
-                remaining -= span
+        remaining = dt
+        while remaining > 1e-9:
+            span = min(remaining, 1.0 / self.shape.physics.substep_hz)
+            self._advance(span)
+            remaining -= span
         if clock:
             self.t += dt
             while self.t >= self._next_strike:
@@ -522,74 +511,21 @@ class SimWorld:
                 self._next_strike += self._strike_interval()
 
     def _advance(self, span):
-        before = [self._foot(leg) for leg in range(len(self.shape.legs))]
         self._advance_joints(span)
-        # A MotionSim command is a set-point: re-assert it before each tick and
-        # keep the body-frame velocity fixed for the whole tick.
+        self._update_visual_aux(span)
+        # Body motion comes only from a simulator-only MotionSim velocity
+        # hold. Actions never move, tilt or accelerate the body.
         if self._motion_hold is not None:
             self.vx, self.vz, self.yaw_rate = self._motion_hold
-
-        support = self._support_height()
-        if self.y <= support:
-            self.vy += ((support - self.y) * 70.0 - self.vy * 14.0) * span
-            self.contact = True
+            self.x += self.vx * span
+            self.z += self.vz * span
+            self.yaw += self.yaw_rate * span
         else:
-            self.vy -= self.gravity * span
-            self.contact = False
-        self.y += self.vy * span
-        floor = self.shape.physics.ground_height
-        if self.y < floor:
-            self.y, self.vy = floor, max(0.0, self.vy)
-
-        roll_target, pitch_target = self._tilt()
-        roll_target = max(-0.35, min(0.35, roll_target))
-        pitch_target = max(-0.35, min(0.35, pitch_target))
-        blend = min(1.0, 8.0 * span)
-        self.roll += (roll_target - self.roll) * blend
-        self.pitch += (pitch_target - self.pitch) * blend
-
-        self.x += self.vx * span
-        self.z += self.vz * span
-        decay = max(0.0, 1.0 - self.friction * span)
-        if self._motion_hold is None:
-            self.vx *= decay
-            self.vz *= decay
-        self.yaw += self.yaw_rate * span
-        if self._motion_hold is None:
-            self.yaw_rate *= max(0.0, 1.0 - 4.0 * span)
-
-        # Ground friction: a planted foot sticks to the floor, so the motion a
-        # leg sweeps out under it moves the body the other way. Solving the
-        # rigid-body twist (not just a translation) lets an asymmetric gait turn.
-        planted = self._planted() if self.contact else ()
-        if planted:
-            count = float(len(planted))
-            sx = sz = sr2 = sdx = sdz = sdxz = 0.0
-            for leg in planted:
-                px, pz = before[leg]
-                after = self._foot(leg)
-                dx = after[0] - px
-                dz = after[1] - pz
-                sx += px
-                sz += pz
-                sr2 += px * px + pz * pz
-                sdx += dx
-                sdz += dz
-                sdxz += dx * pz - dz * px
-            bx, bz, dyaw = _solve_twist(count, sx, sz, sr2, sdx, sdz, sdxz)
-            cap = 0.01 * self.scale
-            bx = max(-cap, min(cap, bx))
-            bz = max(-cap, min(cap, bz))
-            dyaw = max(-0.08, min(0.08, dyaw))
-            cos_y, sin_y = math.cos(self.yaw), math.sin(self.yaw)
-            self.x += bx * cos_y - bz * sin_y
-            self.z += bx * sin_y + bz * cos_y
-            self.yaw += dyaw
+            self.vx = self.vz = self.yaw_rate = 0.0
+        self.vy = 0.0
 
     def _foot(self, leg):
         """Horizontal foot position in the body frame (metres, +z backwards)."""
-        if self._engine is not None:
-            return self._engine.foot(leg)
         spec = self.shape.legs[leg]
         physics = self.shape.physics
         hip_index = self.shape.joint_index(spec.joints[0])
@@ -609,27 +545,13 @@ class SimWorld:
         return (spec.hip_x + reach * math.cos(beta),
                 spec.hip_z - reach * math.sin(beta) - physics.body_drop * math.sin(theta))
 
-    def _planted(self):
-        """Legs whose foot reaches the ground under the current stance.
-
-        Compares against the average support height rather than the body's
-        instantaneous height, so the settle bounce cannot make a short leg look
-        planted.
-        """
-        stance = self._support_height()
-        tolerance = self.shape.physics.stance_tolerance
-        return [leg for leg in range(len(self.shape.legs))
-                if self._leg_support(leg) >= stance - tolerance]
-
     def command_velocity(self, *, forward=None, right=None, yaw_rate=None):
         """Set a body-frame velocity hold.
 
         ``forward`` is +X in the body frame (m/s), ``right`` is +Z (the
         model's lateral axis, m/s), and ``yaw_rate`` is radians per second --
-        the same unit as ``SimWorld.yaw`` and MuJoCo's angular velocity.
-        Omitting an axis leaves it unchanged. The hold is re-applied once per
-        world tick by the kinematic backend and fed into the free joint by
-        MuJoCo.
+        the same unit as ``SimWorld.yaw``. Omitting an axis leaves it
+        unchanged. The hold is re-applied on every world tick.
         """
         with self._lock:
             heading = self.yaw
@@ -748,8 +670,7 @@ class SimWorld:
             if (physics.hip_radius, physics.thigh_radius) != (PhysicsSpec.hip_radius, PhysicsSpec.thigh_radius):
                 legs[-1].update(hipDiameter=physics.hip_radius * 2000, thighDiameter=physics.thigh_radius * 2000)
             if self.scale != 1.0:
-                legs[-1]["clawLength"] = round(
-                    (physics.claw or {}).get("length", 0.026) * 1000.0, 1)
+                legs[-1]["clawLength"] = round(0.026 * self.scale * 1000.0, 1)
         props = [{"id": prop.id, "kind": prop.kind,
                   "position": [round(prop.position[0] * 1000.0, 1),
                                round(prop.position[1] * 1000.0, 1),
@@ -876,11 +797,6 @@ class SimWorld:
                        "pitch": gimbal.get("gimbal_pitch", 0.0)},
             "objects": self._objects(),
             "scene": self.scene(),
-            **({"claws": self._engine.claw_state()} if self._engine is not None and self._engine.claws else {}),
-            **({"robot_geometry": self._engine.robot_geometry()}
-               if self._engine is not None and self.shape.legs else {}),
-            **({"instance_poses": self._engine.instance_poses()}
-               if self._engine is not None and self.instances else {}),
             **({"instance_joints": self.instance_joints(),
                 "instance_world_poses": self._instance_world_poses()}
                if self.instance_worlds else {}),
@@ -938,11 +854,11 @@ class MotionSim:
     - ``5``: yaw rate (deg/s * 100) -- converted to the world's rad/s
     - ``7``: clearance height above the support surface (m * 100)
 
-    A write to a speed register arms a hold for the next tick of the world:
-    the kinematic backend re-applies it after friction, and the MuJoCo backend
-    feeds it into the free-joint velocity. A zero value clears that axis.
-    Writes are clamped to the device's ``max_speed`` / ``max_yaw_rate``. No
-    real hardware has this register map; it only exists on ``sim://`` buses.
+    A write to a speed register arms a hold for the next tick of the world.
+    The world integrates only this hold, so actions never produce body
+    motion. A zero value clears that axis. Writes are clamped to the device's
+    ``max_speed`` / ``max_yaw_rate``. No real hardware has this register map;
+    it only exists on ``sim://`` buses.
     """
 
     SCALE = 100.0
@@ -1774,12 +1690,6 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
     with world._lock:
         state = world._calm_state_locked()
         weather, t = world._weather_locked(), world.t
-        engine = world._engine
-        if engine is not None:
-            from copy import copy
-            model, qpos = copy(engine.model), engine.data.qpos.copy()
-            instance_joints = world.instance_joints()
-            instance_world_poses = world._instance_world_poses_locked()
     pose = state.get("pose") or {}
     def gimbal_angle(joint_id, role, fallback):
         for joint in reversed(world.shape.joints):
@@ -1797,14 +1707,6 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
         math.radians(gimbal_angle(settings.pitch_joint, "gimbal_pitch", settings.pitch_neutral)
                      - settings.pitch_neutral) * settings.pitch_scale + settings.pitch_offset))
     flash = weather["flash"] if weather else 0.0
-    if engine is not None:
-        from .mujoco_camera import capture
-        image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb,
-                        instance_joints, state["joints"], flash=flash, t=t,
-                        instance_world_poses=instance_world_poses)
-        buffer = io.BytesIO()
-        _camera_weather(Image.fromarray(image), weather, t).save(buffer, format="PNG")
-        return buffer.getvalue()
     cam_x = float(pose.get("x", 0.0))
     cam_y = float(pose.get("y", 0.12)) + settings.eye_height
     cam_z = float(pose.get("z", 0.0))

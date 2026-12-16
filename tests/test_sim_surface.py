@@ -1,8 +1,5 @@
 """Object-space tiling: real UV ranges and an offscreen pixel check."""
-import io
 import math
-import os
-import sys
 
 import pytest
 from PIL import Image
@@ -61,43 +58,3 @@ def test_qml_scaled_mesh(tmp_path, monkeypatch):
     root.setProperty("sceneInstances", [])
     app.processEvents()
     root.deleteLater()
-
-
-def test_camera_repeats_instead_of_stretching(tmp_path):
-    pytest.importorskip("mujoco")
-    if sys.platform.startswith("linux") and not os.getenv("DISPLAY") and os.getenv("MUJOCO_GL") not in ("egl", "osmesa"):
-        pytest.skip("requires offscreen GL")
-    import numpy as np
-    from pymybot.sim import build_rig_from_spec, render_camera
-
-    path = tmp_path / "bands.png"
-    image = Image.new("RGB", (64, 32), "red")
-    image.paste("blue", (32, 0, 64, 32))
-    image.save(path)
-    for mode, expected in (("repeat", 4), ("stretch", 1)):
-        part = f'''model_version = 1
-[parts.board]
-primitive = "cube"
-texture = "bands.png"
-texture_mode = "{mode}"
-scale = [2, 1, 0.1]
-'''
-        world_spec = parse_world_spec('''spec_version = 1
-name = "bands"
-joints = []
-[state]
-y = 0.12
-[physics]
-backend = "mujoco"
-[[instances]]
-id = "board"
-model = "board.toml"
-scale = 2.0
-position = [0, 0.19, -0.58]
-''', model_resolver=lambda _: part, texture_resolver=lambda _: str(path))
-        world = build_rig_from_spec(world_spec).world
-        frame = np.asarray(Image.open(io.BytesIO(render_camera(world, 640, 480))), dtype=float)
-        r, g, b = frame.transpose(2, 0, 1)
-        red = (r > b + 60) & (r > g + 60)
-        row = red[red.sum(axis=1).argmax()]
-        assert np.count_nonzero(row[1:] & ~row[:-1]) == expected

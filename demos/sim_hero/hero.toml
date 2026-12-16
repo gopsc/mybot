@@ -50,8 +50,8 @@ neutral = 90.0
 role = "claw"
 leg = "right"
 
-# Simulated balance joints: the MuJoCo biped backend drives waist roll and
-# pitch from its balance controller; the 3D view reads their measured angles.
+# Visual-only waist joints: the presentation layer sways the upper body from
+# the left/right hip targets. They never affect body motion.
 [[joints]]
 id = "waist_roll"
 index = 6
@@ -66,10 +66,10 @@ neutral = 0.0
 role = "aux"
 internal = true
 
-# Simulated attack gesture joints: visual-only internal joints driven by the
-# MuJoCo biped controller during the spear attack action. The arms and spear
-# ride `strike_aim` (yaw) -> `strike_pivot` (pitch) together, so both hands stay
-# on the shaft through the whole strike.
+# Visual-only gesture joints: the presentation layer plays the spear attack
+# timeline from the knee crouch cue. The arms and spear ride `strike_aim`
+# (yaw) -> `strike_pivot` (pitch) together, so both hands stay on the shaft
+# through the whole strike.
 [[joints]]
 id = "attack_yaw"
 index = 8
@@ -118,10 +118,9 @@ joints = ["right_hip", "right_knee", "right_foot"]
 [state]
 y = 0.0
 
-# Kinematic preview: splay=90 puts the neutral limb horizontal in the leg frame
-# and hip_z offsets it back under the hip, so a small knee lift mostly shortens
-# support height without sliding the foot sideways. Scenes selecting
-# backend = "mujoco" use the articulated biped below instead of this fallback.
+# Geometry used by the presentation-only world. Leg actions at the six SCSCL
+# servos animate the 3D model only; body movement is driven by the simulator-
+# only `motion` device below through Motion.py / Steer.py.
 [physics]
 model = "quadruped_kinematic"
 gravity = 9.81
@@ -138,45 +137,16 @@ ground_height = 0.0
 hip_radius = 0.032
 thigh_radius = 0.028
 
-# Physical biped used by the MuJoCo backend.  Lengths are metres at scale 1
-# (scaled with the instance); masses, gains and torque are unit-scale fixture
-# values scaled by the backend.  The foot collider is a wide, long sole so a
-# quasi-static step stays inside the support polygon without tight feedback.
-[physics.biped]
-thigh = 0.55
-shin = 0.23
-ankle_height = 0.12
-hip_height = 0.90
-foot_length = 0.80
-foot_width = 0.50
-foot_height = 0.10
-foot_forward = 0.02
-pelvis_mass = 1.8
-torso_mass = 0.6
-head_mass = 0.10
-spear_mass = 0.15
-thigh_mass = 0.35
-shin_mass = 0.22
-foot_mass = 0.15
-kp = 800.0
-kv = 35.0
-torque = 80.0
-waist_sway = 0.20
-yaw_kp = 1.0
-yaw_kd = 0.05
-yaw_ki = 4.0
-# Turning: a script stages a common-mode hip offset above turn_deadband
-# (both hips the same way with ankles compensating) as a yaw request; the
-# controller keeps the legs neutral, turns through the internal hip-yaw
-# joints, and re-places each unloaded foot during the following knee lifts.
-turn_deadband = 0.12
-turn_gain = 2.9
-turn_kp = 8.0
-turn_kd = 0.5
-turn_torque = 2.0
-turn_stance_gain = 0.6
-row_period = 0.12
-foot_torsion = 0.5
+# Simulator-only velocity source on the same sim://hero bus as the SCSCL UART.
+[[devices]]
+id = "motion"
+type = "motion"
+bus = "i2c"
+path = "sim://hero"
+address = "0x30"
+base = "0x30"
+max_speed = 2.5
+max_yaw_rate = 90.0
 
 [view]
 light_intensity = 1.0

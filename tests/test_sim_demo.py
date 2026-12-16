@@ -250,31 +250,6 @@ def test_autonomous_instances_are_independent_and_stop_with_scene():
     assert rig._clock_thread is None
 
 
-def test_collision_demo_runs_the_push_script_and_fuxi_wave_daemon():
-    import math
-
-    import pytest
-
-    from pymybot.world_spec import load_world_spec
-
-    pytest.importorskip("mujoco")
-    spec = load_world_spec(DEMO.parent / "mujoco_collision_world.toml")
-    script = (DEMO.parent / "collision_push.mt").read_text(encoding="utf-8")
-    robot = Robot.from_file(DEMO / "spider_sim.sql", module_paths=MODULE_PATHS, world_spec=spec)
-    with robot:
-        child = robot._instance_robots["fuxi"]
-        daemon = child.registry.require("idle_wave")
-        start = robot.sim.snapshot()["instance_poses"]["push-pot"]["position"]
-        outputs = robot.run(script, backend="interpreter")
-        assert outputs and all(row["result"] == "OK" for row in outputs)
-        poses = robot.sim.snapshot()["instance_poses"]
-        end = poses["push-pot"]["position"]
-        assert math.hypot(end[0] - start[0], end[2] - start[2]) > 0.025
-        assert poses["fuxi"]["position"] == [-0.08, 0.0, -0.46]
-        assert daemon.wait_for_sample(timeout=4)["count"] >= 1
-    assert not daemon._thread.is_alive()
-
-
 def test_structured_spider_scene_reuses_sim_structure_and_walk_script():
     import math
 
@@ -295,17 +270,20 @@ def test_structured_spider_scene_reuses_sim_structure_and_walk_script():
     with robot:
         assert child.state == "Active"
         daemon = child.registry.require("walk")
-        assert daemon.target == "scripts/walk-fl.mt"
+        assert daemon.target == "scripts/walk-drive.mt"
         first = daemon.wait_for_sample(timeout=8)
         second = daemon.wait_for_sample(after=first["count"], timeout=8)
         assert second["count"] != first["count"]
         assert second["last"]["result"] == "OK"
         snap = robot.sim.snapshot()
         pose = snap["instance_world_poses"]["spider"]
+        # The simulator-only motion driver moves the body; leg servos animate.
         assert math.hypot(pose["position"][0] + 0.85, pose["position"][2] - 0.18) > 0.03
         assert abs(pose["position"][1]) < 0.05
-        assert any(abs(value) > 1e-4 for value in pose["quat"][1:])
         assert len(snap["instance_joints"]["spider"]) == 14
+        assert any(abs(value - neutral) > 1e-3 for value, neutral in
+                   zip(snap["instance_joints"]["spider"], child.sim.world.shape.neutrals))
+        assert not any(joint.id == "left_shoulder" for joint in robot.sim.world.shape.joints)
     assert not daemon._thread.is_alive()
     assert child.state == "Inactive"
 

@@ -78,7 +78,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install agent, camera, web and packaging dependencies
-        run: python -m pip install -e ".[agent,camera,package,web,mujoco]"
+        run: python -m pip install -e ".[agent,camera,package,web]"
       - name: Doctor
         run: python -m pymybot doctor
       - name: Build bundle

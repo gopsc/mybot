@@ -98,19 +98,14 @@ and with home paths shortened to `~`.
 - Remember that physical access requires `--allow-hardware` (CLI) or the GUI
   “允许硬件” toggle.
 
-## The simulator says MuJoCo is unavailable
+## A world mentions `mujoco`, `biped`, `claw` or `rigid_body`
 
-A world that sets `[physics].backend = "mujoco"` needs the optional dependency:
-
-```sh
-pip install -e ".[mujoco]"
-```
-
-Without it the world fails to load with an explicit error rather than quietly
-running the light kinematic model — a silent switch would make two runs of the
-same scene measure different physics. Set `backend = "kinematic"`, or drop the
-line, to go back to the default solver. On the MuJoCo backend, first-person
-captures also need an offscreen OpenGL context; the light backend does not.
+The physics engine (MuJoCo) was removed from this branch. `[physics].backend`
+only accepts `kinematic`, and MuJoCo-only keys such as `[physics.biped]`,
+`[physics.claw]`, `[physics.rigid_body]`, `chassis_size` or `chassis_mass` are
+rejected when the world is loaded. Remove those sections from the world file.
+Actions animate joints visually; use the simulator-only `motion` drivers for
+movement.
 
 ## Why did a virtual run write to a device?
 

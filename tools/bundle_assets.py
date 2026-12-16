@@ -46,13 +46,6 @@ def asset_datas(root):
     return datas
 
 
-def mujoco_binaries():
-    """GLFW loads its native library via ctypes, which static analysis can miss."""
-    from PyInstaller.utils.hooks import collect_dynamic_libs
-
-    return collect_dynamic_libs("glfw")
-
-
 def metadata_datas():
     """Collect distribution metadata, ignoring packages absent from the build."""
     from PyInstaller.utils.hooks import copy_metadata

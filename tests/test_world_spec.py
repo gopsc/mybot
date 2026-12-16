@@ -93,13 +93,17 @@ def test_rig_uses_declared_state_physics_and_joint_indexes():
     world = build_rig_from_spec(spec).world
     assert world.snapshot()["joints"] == [10, 30]
     assert world.x == 2 and world.yaw == 1.57
+    assert world.shape.physics.gravity == 1 and world.shape.physics.friction == 0.5
     world.vx = 1
     world.set_joint(0, 60)
+    before = world.snapshot()["pose"]
     world.step()
     assert world.t == pytest.approx(0.04)
     assert world.joints[0] == pytest.approx(10.8)
-    assert world.vy == pytest.approx(-0.04)
-    assert world.vx == pytest.approx(0.98, abs=0.001)
+    # Legacy kinetic fields are parsed but have no physical effect.
+    assert world.vy == 0
+    assert world.vx == 0
+    assert world.snapshot()["pose"] == before
 
 
 @pytest.mark.parametrize(("part", "error"), [
@@ -247,13 +251,8 @@ scale = 0.5
     assert physics.hip_arm == pytest.approx(0.04)
     assert physics.limb == pytest.approx(0.034)
     assert physics.stance_tolerance == pytest.approx(0.0015)
-    assert physics.chassis_size == pytest.approx((0.08, 0.03, 0.10))
     assert physics.hip_radius == pytest.approx(0.0065)
     assert physics.thigh_radius == pytest.approx(0.005)
-    assert physics.claw["length"] == pytest.approx(0.013)
-    assert physics.claw["radius"] == pytest.approx(0.0015)
-    assert physics.claw["outset"] == pytest.approx(0.008)
-    assert physics.claw["mass"] == pytest.approx(0.004)
     expected_legs = {"rb": (0.036, 0.044), "lb": (-0.036, 0.044),
                      "lf": (-0.036, -0.044), "rf": (0.036, -0.044)}
     for leg in spec.shape.legs:
@@ -267,9 +266,9 @@ scale = 0.5
     assert spec.camera.focal_scale == pytest.approx(0.9)
 
 
-def test_primary_scale_scales_articulated_parts_and_rigid_body_only():
+def test_primary_scale_scales_articulated_parts_only():
     scene = '''spec_version = 1
-name = "scaled-hero"
+name = "scaled-figure"
 primary = "hero"
 [[instances]]
 id = "hero"
@@ -278,21 +277,12 @@ position = [0.0, 0.0, 0.0]
 scale = 0.5
 '''
     model = '''spec_version = 1
-name = "rigid-figure"
+name = "articulated-figure"
 joints = []
-[physics.rigid_body]
-motion = "static"
-shape = "cylinder"
-size = [0.22, 1.80]
-center = [0.0, 0.90, 0.0]
 [view.articulated_parts]
 left_boot = { primitive = "sphere", position = [0.105, 0.049, 0.052], scale = [1.1, 0.98, 2.4], color = "#514b45" }
 '''
     spec = parse_world_spec(scene, model_resolver=lambda path: model.encode("utf-8"))
-    rigid = spec.shape.physics.rigid_body
-    assert rigid["size"] == pytest.approx((0.11, 0.90))
-    assert rigid["center"] == pytest.approx((0.0, 0.45, 0.0))
-    assert rigid["mass"] == pytest.approx(1.0)
     boot = spec.view.articulated_parts["left_boot"]
     assert boot["position"] == pytest.approx((0.0525, 0.0245, 0.026))
     assert boot["scale"] == pytest.approx((0.55, 0.49, 1.2))
@@ -310,7 +300,6 @@ position = [0.0, 0.44, 0.0]
 scale = 0.5
 '''
     spec = parse_world_spec(scene, model_resolver=lambda path: (demo / path).read_bytes())
-    assert spec.shape.physics.rigid_body is None
     assert spec.shape.physics.stand_height == pytest.approx(0.44)
     assert spec.shape.physics.limb == pytest.approx(0.41)
     assert [leg.id for leg in spec.shape.legs] == ["left", "right"]
@@ -351,7 +340,7 @@ def test_scene_props_are_explicit_and_do_not_inherit_old_camera_targets():
 
 
 @pytest.mark.parametrize("entry", ["multi_model_world.toml", "autonomous_fuxi_world.toml",
-                                  "claw_world.toml", "sim_spider/spider_world.toml"])
+                                  "sim_spider/spider_world.toml"])
 def test_ordinary_spider_scenes_keep_floor_markers_but_no_camera_pillars(entry):
     demo = Path(__file__).resolve().parents[1] / "demos"
     spec = load_world_spec(demo / entry)
@@ -374,26 +363,28 @@ def test_instance_structures_require_explicit_local_resolution():
     assert world.instances[2].structure is None
 
 
-def test_collision_demo_has_an_instance_local_static_collider():
+@pytest.mark.parametrize("body,error", [
+    ('[physics]\nbackend = "mujoco"\n', "backend"),
+    ('[physics.biped]\nthigh = 0.5\n', "unknown key"),
+    ('[physics.claw]\nlength = 0.02\n', "unknown key"),
+    ('[physics.rigid_body]\nshape = "box"\nsize = [1, 1, 1]\n', "unknown key"),
+    ('[physics]\nchassis_size = [0.1, 0.1, 0.1]\n', "unknown key"),
+    ('[physics]\nchassis_mass = 1.0\n', "unknown key"),
+    ('[physics]\nservo_kp = 16\n', "unknown key"),
+])
+def test_removed_physics_engine_fields_are_rejected(body, error):
+    with pytest.raises(WorldSpecError, match=error):
+        parse_world_spec(_with("\n" + body))
+
+
+def test_instance_rigid_body_override_is_rejected():
     demo = Path(__file__).resolve().parents[1] / "demos"
-    entry = demo / "mujoco_collision_world.toml"
-    text = entry.read_text(encoding="utf-8")
-    spec = load_world_spec(entry)
-    pot, fuxi = spec.instances
-    assert pot.rigid_body["motion"] == "dynamic"
-    assert fuxi.rigid_body["motion"] == "static"
-    assert fuxi.source_spec.shape.physics.rigid_body is None
-    assert load_world_spec(demo / "autonomous_fuxi_world.toml").instances[0].rigid_body is None
-
-    def parse(content):
-        return parse_world_spec(content, model_resolver=lambda name: (demo / name).read_bytes(),
-                                structure_resolver=lambda name: demo / name)
-
-    with pytest.raises(WorldSpecError, match="instance overrides must be static"):
-        parse(text.replace('motion = "static"', 'motion = "dynamic"\nmass = 1'))
-    primary_collider = ('[instances.rigid_body]\nshape = "box"\nsize = [1, 1, 1]\n\n')
-    with pytest.raises(WorldSpecError, match="declare the primary collider in its model"):
-        parse(text.replace('[[instances]]\nid = "push-pot"', primary_collider + '[[instances]]\nid = "push-pot"'))
+    scene = (demo / "autonomous_fuxi_world.toml").read_text(encoding="utf-8")
+    with pytest.raises(WorldSpecError, match="unknown key"):
+        parse_world_spec(scene.replace('[[instances]]\nid = "fuxi-left"',
+                                       '[[instances]]\nid = "fuxi-left"\nrigid_body = {shape = "box", size = [1, 1, 1]}'),
+                         model_resolver=lambda name: (demo / name).read_bytes(),
+                         structure_resolver=lambda name: demo / name)
 
 
 def test_world_can_use_different_model_files():

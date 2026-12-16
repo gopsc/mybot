@@ -1,7 +1,5 @@
 """World-owned surface assets and background, including both camera paths."""
 import io
-import os
-import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -60,18 +58,13 @@ def test_invalid_surface(old, new):
         parse_world_spec(SCENE.replace(old, new), model_resolver=lambda _: MODEL)
 
 
-@pytest.mark.parametrize("backend", ["kinematic", "mujoco"])
-def test_surface_light_and_background_pixels(tmp_path, backend):
-    if backend == "mujoco":
-        pytest.importorskip("mujoco")
-        if sys.platform.startswith("linux") and not os.getenv("DISPLAY") and os.getenv("MUJOCO_GL") not in ("egl", "osmesa"):
-            pytest.skip("requires an offscreen GL provider")
+def test_surface_light_and_background_pixels(tmp_path):
     tile = Image.new("RGB", (32, 32), (224, 30, 10))
     tile.paste((110, 25, 15), (0, 0, 16, 32))
     tile.save(tmp_path / "ground.png")
     entry = tmp_path / "world.toml"
-    entry.write_text('spec_version=1\nname="demo"\njoints=[]\n[physics]\nbackend="' + backend +
-                     '"\n[view]\nbackground_color="#1641c2"\n[view.floor]\ntexture="ground.png"\ntile_size=0.5\n',
+    entry.write_text('spec_version=1\nname="demo"\njoints=[]\n[physics]\nbackend="kinematic"'
+                     '\n[view]\nbackground_color="#1641c2"\n[view.floor]\ntexture="ground.png"\ntile_size=0.5\n',
                      encoding="utf-8")
     from pymybot.world_spec import WeatherSpec
     spec = replace(load_world_spec(entry), weather=WeatherSpec(thunder_mean_s=8))

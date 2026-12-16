@@ -41,6 +41,33 @@ INSERT INTO SCSCL (name, UART, id, max, min, offset, allow_burn)
 INSERT INTO SCSCL (name, UART, id, max, min, offset, allow_burn)
   VALUES ('right_foot', '$hero-uart', '6', '1023', '0', '0', '0');
 
+/* Simulator-only locomotion bus: Motion.py / Steer.py write the world's
+ * `motion` device registers on sim://hero (I2C address 0x30). */
+CREATE TABLE I2C (
+	name  String,
+	path  String,
+	proto String
+);
+INSERT INTO I2C (name, path, proto) VALUES ('i2c-hero', 'sim://hero', 'sim');
+
+CREATE TABLE Motion (
+	name    String,
+	I2C     String,
+	address String,
+	path    String
+);
+INSERT INTO Motion (name, I2C, address, path)
+  VALUES ('motion', '$i2c-hero', '0x30', 'sim://hero');
+
+CREATE TABLE Steer (
+	name    String,
+	I2C     String,
+	address String,
+	path    String
+);
+INSERT INTO Steer (name, I2C, address, path)
+  VALUES ('steer', '$i2c-hero', '0x30', 'sim://hero');
+
 /* 动作节拍：beat.delay */
 CREATE TABLE Timer (
 	name String

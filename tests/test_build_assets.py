@@ -32,7 +32,7 @@ def test_asset_plan_covers_all_runtime_roots():
 
 
 @pytest.mark.parametrize("missing", [
-    "demos/claw_block.toml",
+    "demos/sim_hero/hero.toml",
     "tests/fixtures/sim_baseline.json",
     "docs/config.toml.example",
     "docs/dnfs.toml.example",

@@ -8,5 +8,11 @@
  */
 INCLUDE 'spider_sim.sql';
 
+/* Simulator-only locomotion drivers on the same sim://spider bus. */
+CREATE TABLE Motion (name String, I2C String, address String);
+INSERT INTO Motion (name, I2C, address) VALUES ('motion', '$i2c-sim', '0x30');
+CREATE TABLE Steer (name String, I2C String, address String);
+INSERT INTO Steer (name, I2C, address) VALUES ('steer', '$i2c-sim', '0x30');
+
 CREATE TABLE Daemon (name String, target String, interval Number);
-INSERT INTO Daemon (name, target, interval) VALUES ('walk', 'scripts/walk-fl.mt', 1);
+INSERT INTO Daemon (name, target, interval) VALUES ('walk', 'scripts/walk-drive.mt', 1);

@@ -857,7 +857,6 @@ class Server:
                 # Subscription is observational; an idle world need not push time alone.
                 key = (state["joints"], state["pose"], state["gimbal"], state["contact"],
                        state["velocity"], state["objects"], state["scene"],
-                       state.get("instance_poses"), state.get("robot_geometry"), state.get("claws"),
                        state.get("instance_joints"), state.get("instance_world_poses"),
                        state.get("weather"),
                        state["t"] if (state["scene"].get("timeAnimated") or
@@ -1289,15 +1288,6 @@ async def _main(out, stop, enable_agent, enable_session_log, config_path=None):
     queue = asyncio.Queue()
     server = Server(out, stop, enable_agent=enable_agent, enable_session_log=enable_session_log,
                     config_path=config_path)
-    # On Windows, importing NumPy's native core in the preview worker can
-    # block behind the CRT stdin read until the next RPC (e.g. a model swap).
-    # Initialise it before starting the blocking reader, only for MuJoCo installs.
-    if sys.platform == "win32" and importlib.util.find_spec("mujoco") is not None:
-        try:
-            importlib.import_module("numpy")
-        except (ImportError, OSError, RuntimeError) as exc:
-            # A broken optional stack must not stop the kinematic service.
-            print(f"pymybot serve: NumPy initialization: {exc}", file=sys.stderr)
     threading.Thread(target=_reader, args=(sys.stdin.fileno(), queue, loop), name="serve-stdin", daemon=True).start()
 
     async def watch_stop():

@@ -21,10 +21,11 @@ GUI_ASSETS = ("gui/assets/logo.svg", "gui/assets/robot_scene.qml")
 SDIST_REQUIRED_FILES = (
     *(f"pymybot/{path}" for path in GUI_ASSETS),
     "docs/config.toml.example", "docs/dnfs.toml.example", "docs/sim-world-spec.example.toml",
-    "demos/claw_world.toml", "demos/claw_block.toml",
-    "demos/mujoco_collision_world.toml", "demos/collision_push.mt",
+    "demos/multi_model_world.toml", "demos/sim_hero/hero.toml",
     "demos/sim_spider/spider_world.toml", "demos/sim_spider/spider_sim.sql",
-    "demos/sim_spider/modules/Camera.py", "demos/sim_spider/scripts/snap.mt",
+    "demos/sim_spider/modules/Camera.py", "demos/sim_spider/modules/Motion.py",
+    "demos/sim_spider/modules/Steer.py", "demos/sim_spider/scripts/snap.mt",
+    "demos/sim_spider/scripts/walk-drive.mt",
     "tests/fixtures/assets/modules/lib/HAL.lua", "tests/fixtures/assets/robots/relay-test.sql",
     "tests/fixtures/assets/scripts/relay-test.mt", "tests/fixtures/prompts/manifest.json",
     "tests/fixtures/sim_baseline.json", "tests/known_missing_assets.txt",
@@ -134,16 +135,6 @@ def frozen_camera_smoke(cli, *, cwd):
     require(frame.get("format") == "png" and frame.get("frame_ref") and "b64" not in frame,
             "Frozen camera did not publish a shared frame")
     print("Frozen simulated camera: PNG capture and shared frame passed", flush=True)
-    if sys.platform == "win32":
-        config = cwd / "world.toml"
-        # No remote resources are required.
-        config.write_text('spec_version = 1\nname = "frozen-camera"\njoints = []\n[physics]\nbackend = "mujoco"\n',
-                          encoding="utf-8")
-        common.extend(("--world", str(config)))
-        action.write_text("@Action\ncam.capture;\n1;\n@\n", encoding="utf-8")
-        photo = capture()
-        require(photo.get("format") == "png" and photo.get("b64"), "Frozen MuJoCo camera did not render")
-        print("Frozen MuJoCo offscreen camera: PNG capture passed", flush=True)
 
 
 def prompt_smoke(cli, *, cwd, bundle=None):

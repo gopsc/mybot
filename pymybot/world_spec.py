@@ -153,11 +153,11 @@ class JointSpec:
     offset: float = 0.0
     # Optional per-joint angular rate limit (deg/s). ``None`` inherits
     # ``[physics].max_rate``; an explicit value lets one joint turn faster or
-    # slower than the body's default on both simulation backends.
+    # slower than the body's default.
     max_rate: float | None = None
-    # A simulated-only balance joint (waist, hip yaw) that no structure servo
-    # drives.  The structure merge keeps it in the body without requiring a
-    # matching actuator row, and the MuJoCo backend owns its target.
+    # A visual-only auxiliary joint (waist, gesture) that no structure servo
+    # drives. The structure merge keeps it in the body without requiring a
+    # matching actuator row; the simulator drives it for presentation only.
     internal: bool = False
 
 
@@ -174,7 +174,14 @@ class LegSpec:
 
 @dataclass(frozen=True)
 class PhysicsSpec:
-    """The kinematic and contact parameters of the body."""
+    """Geometry and timing parameters for the presentation-only simulator.
+
+    The body is kinematic: joint actions drive visuals only and never move or
+    tilt the chassis. Body motion comes solely from simulator-only drivers
+    (the ``motion`` device registers). Legacy kinetic fields (``gravity``,
+    ``friction``, support rules) remain accepted for data compatibility but
+    have no physical effect.
+    """
 
     model: str = "quadruped_kinematic"
     gravity: float = 9.81
@@ -190,22 +197,8 @@ class PhysicsSpec:
     ground_height: float = 0.02
     support_groups: dict = field(default_factory=dict)
     backend: str = "kinematic"
-    chassis_mass: float = 0.65
-    hip_mass: float = 0.045
-    thigh_mass: float = 0.035
-    chassis_size: tuple = (0.16, 0.06, 0.20)
     hip_radius: float = 0.009
     thigh_radius: float = 0.008
-    servo_kp: float = 16.0
-    servo_kv: float = 0.38
-    max_torque: float = 1.0
-    rigid_body: dict | None = None
-    claw: dict | None = None
-    # Dynamic biped parameters (MuJoCo only).  ``None`` selects the original
-    # constrained-leg spur spider model; a table selects the two-legged
-    # articulated model driven by the same six SCSCL leg servos plus internal
-    # balance joints.
-    biped: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -324,13 +317,6 @@ class ModelInstance:
     source_spec: WorldSpec | None = None
     scale: float = 1.0
     structure: Path | None = None  # Explicit local opt-in to a separate Robot.
-    rigid_body_override: dict | None = None
-
-    @property
-    def rigid_body(self):
-        if self.rigid_body_override is not None:
-            return self.rigid_body_override
-        return self.source_spec.shape.physics.rigid_body if self.source_spec else None
 
 
 @dataclass(frozen=True)
@@ -383,8 +369,7 @@ _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
 _SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt",
                "physics", "view", "props", "weather")
 _ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
-_BODY_SCALARS = ("chassis_mass", "hip_mass", "thigh_mass", "hip_radius", "thigh_radius",
-                 "servo_kp", "servo_kv", "max_torque")
+_BODY_SCALARS = ("hip_radius", "thigh_radius")
 _MAX_INSTANCES = 32
 _MAX_MODEL_PARTS = 64
 _MODEL_PRIMITIVES = ("cube", "cylinder", "sphere")
@@ -440,94 +425,16 @@ def _dimensions(raw, where, length):
     return values
 
 
-def _rigid_body(raw, where):
-    table = _require_table(raw, where)
-    _reject_unknown(table, ("motion", "shape", "size", "center", "mass", "friction", "rolling_friction"), where)
-    lengths = {"box": 3, "cylinder": 2, "sphere": 1}
-    shape = _enum(table.get("shape"), tuple(lengths), f"{where}.shape")
-    motion = _enum(table.get("motion", "static"), ("static", "dynamic"), f"{where}.motion")
-    mass = table.get("mass", 1 if motion == "static" else None)
-    spec = {"shape": shape, "motion": motion,
-            "size": _dimensions(table.get("size"), f"{where}.size", lengths[shape]),
-            "center": _vector(table.get("center", [0, 0, 0]), f"{where}.center", length=3),
-            "mass": _number(mass, f"{where}.mass", minimum=1e-6, maximum=10000),
-            "friction": _number(table.get("friction", 1), f"{where}.friction", minimum=0, maximum=100)}
-    if "rolling_friction" in table:
-        spec["rolling_friction"] = _number(table["rolling_friction"], f"{where}.rolling_friction",
-                                          minimum=0, maximum=1)
-    return spec
-
-
-# Physical fixture defaults for a dynamic biped ``[physics.biped]`` table.
-# Lengths are model-local metres (scaled with the instance); masses, gains
-# and torques are authored at unit scale and the MuJoCo backend scales them
-# with the instance so the same command script keeps the same dynamics.
-_BIPED_LENGTHS = {
-    "thigh": 0.55, "shin": 0.23, "ankle_height": 0.12,
-    "hip_height": 0.90, "foot_length": 0.80, "foot_width": 0.50,
-    "foot_height": 0.10, "foot_forward": 0.02,
-}
-_BIPED_MASSES = {
-    "pelvis_mass": 1.8, "torso_mass": 0.6, "head_mass": 0.10,
-    "spear_mass": 0.15, "thigh_mass": 0.35, "shin_mass": 0.22,
-    "foot_mass": 0.15,
-}
-_BIPED_GAINS = {
-    "kp": 800.0, "kv": 35.0, "torque": 80.0,
-    "waist_sway": 0.20, "yaw_kp": 1.0, "yaw_kd": 0.05, "yaw_ki": 4.0,
-    "lateral_kp": 0.0, "lateral_kd": 0.0,
-    # Turning: a common-mode hip offset (with ankle compensation) above the
-    # deadband asks the controller for a small yaw change; the following
-    # alternating knee lifts re-place the feet. Walking stays below the
-    # deadband, and turn gains are separate from the straight-walk yaw PD.
-    "turn_deadband": 0.12, "turn_gain": 2.9,
-    "turn_kp": 8.0, "turn_kd": 0.5, "turn_torque": 2.0,
-    "turn_stance_gain": 0.6,
-    "row_period": 0.12, "foot_torsion": 0.5,
-}
-_BIPED_KEYS = tuple((*_BIPED_LENGTHS, *_BIPED_MASSES, *_BIPED_GAINS))
-
-
-def _parse_biped(raw, where):
-    table = _require_table(raw, where)
-    _reject_unknown(table, _BIPED_KEYS, where)
-    biped = {}
-    for key, default in _BIPED_LENGTHS.items():
-        low, high = (-1.0, 1.0) if key == "foot_forward" else (1e-4, 10.0)
-        biped[key] = _number(table.get(key, default), f"{where}.{key}",
-                             minimum=low, maximum=high)
-    for key, default in _BIPED_MASSES.items():
-        biped[key] = _number(table.get(key, default), f"{where}.{key}",
-                             minimum=1e-6, maximum=1000.0)
-    limits = {
-        "kp": (1e-3, 1e6), "kv": (0.0, 1e5), "torque": (1e-4, 1e6),
-        "waist_sway": (0.0, 1.0), "yaw_kp": (0.0, 100.0),
-        "yaw_kd": (0.0, 100.0), "yaw_ki": (0.0, 100.0),
-        "lateral_kp": (-10.0, 10.0), "lateral_kd": (-10.0, 10.0),
-        "turn_deadband": (0.0, 0.5), "turn_gain": (0.0, 20.0),
-        "turn_kp": (0.0, 200.0), "turn_kd": (0.0, 100.0),
-        "turn_torque": (1e-4, 1000.0), "turn_stance_gain": (0.0, 5.0),
-        "row_period": (0.02, 1.0), "foot_torsion": (0.0, 10.0),
-    }
-    for key, default in _BIPED_GAINS.items():
-        low, high = limits[key]
-        biped[key] = _number(table.get(key, default), f"{where}.{key}",
-                             minimum=low, maximum=high)
-    leg_length = biped["thigh"] + biped["shin"] + biped["ankle_height"]
-    if abs(biped["hip_height"] - leg_length) > 1e-6:
-        raise WorldSpecError(
-            f"{where}.hip_height must equal thigh + shin + ankle_height "
-            f"({leg_length:g}) so the neutral feet rest on the floor")
-    return biped
-
-
 def _parse_physics(raw, where):
     table = _require_table(raw, where)
-    _reject_unknown(table, _PHYSICS_KEYS + _BODY_SCALARS
-                    + ("chassis_size", "rigid_body", "claw", "biped"), where)
+    _reject_unknown(table, _PHYSICS_KEYS + _BODY_SCALARS, where)
     physics = PhysicsSpec()
     if "model" in table:
         physics = PhysicsSpec(model=_enum(table["model"], PHYSICS_MODELS, f"{where}.model"))
+    backend = table.get("backend", "kinematic")
+    if backend != "kinematic":
+        raise WorldSpecError(
+            f"{where}.backend must be 'kinematic'; physics backends were removed from this branch")
     values = {"gravity": 9.81, "friction": 2.5, "substep_hz": 120.0,
               "max_rate": 180.0, "stance_tolerance": 0.003, "hip_arm": 0.080,
               "limb": 0.068, "body_drop": 0.10, "splay": 10.0,
@@ -546,24 +453,6 @@ def _parse_physics(raw, where):
         if key in table:
             maximum = 10 if key.endswith("radius") else 10000
             values[key] = _number(table[key], f"{where}.{key}", minimum=1e-6, maximum=maximum)
-    if "chassis_size" in table:
-        values["chassis_size"] = _dimensions(table["chassis_size"], f"{where}.chassis_size", 3)
-    if "claw" in table:
-        label = f"{where}.claw"
-        raw_claw = _require_table(table["claw"], label)
-        bounds = {"length": 1, "radius": 0.1, "outset": 1, "mass": 10, "friction": 100,
-                  "max_torque": 100, "kp": 100, "kv": 10}
-        _reject_unknown(raw_claw, tuple(bounds), label)
-        claw = {key: _number(raw_claw.get(key), f"{label}.{key}", maximum=high,
-                             minimum=0 if key in ("kv", "friction") else 1e-6)
-                for key, high in bounds.items()}
-        if claw["length"] <= 2 * claw["radius"] or claw["outset"] < values.get("thigh_radius", physics.thigh_radius):
-            raise WorldSpecError(f"{label}: length must exceed diameter and outset must clear thigh radius")
-        values["claw"] = claw
-    if "rigid_body" in table:
-        values["rigid_body"] = _rigid_body(table["rigid_body"], f"{where}.rigid_body")
-    if "biped" in table:
-        values["biped"] = _parse_biped(table["biped"], f"{where}.biped")
     groups = {}
     raw_groups = table.get("support_groups", {})
     if raw_groups:
@@ -573,9 +462,6 @@ def _parse_physics(raw, where):
         for name, members in groups_table.items():
             items = _require_list(members, f"{where}.support_groups.{name}")
             groups[name] = tuple(_name(item, f"{where}.support_groups.{name}[]") for item in items)
-    backend = _enum(table.get("backend", "kinematic"), ("kinematic", "mujoco"), f"{where}.backend")
-    if backend == "mujoco" and (groups or (physics.model == "static_support" and "rigid_body" not in values)):
-        raise WorldSpecError(f"{where}: support groups and static_support require kinematic")
     return PhysicsSpec(backend=backend, model=physics.model, support_groups=groups, **values)
 
 
@@ -1111,7 +997,7 @@ def _parse_model(text, where, *, active=False):
 
 
 def _passive_robot_view(spec, parts):
-    """Expand dedicated robot visuals into local nodes shared by Qt and MuJoCo.
+    """Expand dedicated robot visuals into local nodes shared by the 3D view.
 
     This copy adds no physics or collision geometry. A structured instance
     drives the named joints; an unstructured one keeps the same neutral pose.
@@ -1154,7 +1040,7 @@ def _passive_robot_view(spec, parts):
         hip_axis = "y"
         knee_axis = "-z" if thigh.mirror else "z"
         opening = claw.neutral / 2
-        length = (p.claw or {}).get("length", 0.026)
+        length = 0.026
         # The outward splay is about local Z after yaw. Fit the open toes to Y=0.
         height = p.stand_height - 0.018
         reach = max(math.cos(math.radians(p.splay + angle)) * length
@@ -1215,8 +1101,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
     for index, raw_instance in enumerate(items):
         label = f"{where}[{index}]"
         instance = _require_table(raw_instance, label)
-        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure",
-                                   "rigid_body"), label)
+        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure"), label)
         ident = _name(instance.get("id"), f"{label}.id")
         if ident in ids:
             raise WorldSpecError(f"{where} has duplicate id {ident!r}")
@@ -1232,14 +1117,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
             structure = _model_path(instance["structure"], f"{label}.structure", ".sql")
             if structure_resolver is None:
                 raise WorldSpecError(f"{label}.structure requires a local filesystem world")
-        rigid_body = None
-        if "rigid_body" in instance:
-            if ident == primary:
-                raise WorldSpecError(f"{label}.rigid_body: declare the primary collider in its model")
-            rigid_body = _rigid_body(instance["rigid_body"], f"{label}.rigid_body")
-            if rigid_body["motion"] != "static":
-                raise WorldSpecError(f"{label}.rigid_body: instance overrides must be static")
-        placements.append((ident, model, position, yaw, scale, structure, rigid_body))
+        placements.append((ident, model, position, yaw, scale, structure))
     if primary is not None and primary not in ids:
         raise WorldSpecError(f"world spec.primary references unknown instance {primary!r}")
     if placements and resolver is None:
@@ -1255,7 +1133,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
             raise WorldSpecError(f"{where} has conflicting model paths")
     result = []
     raw_models = {}
-    for ident, model, position, yaw, scale, structure, rigid_body in placements:
+    for ident, model, position, yaw, scale, structure in placements:
         active = ident == primary
         key = (model, active)
         if key not in models:
@@ -1273,8 +1151,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
                 source_spec = replace(source_spec, view=_passive_robot_view(source_spec, parts))
             models[key] = (parts, replace(source_spec, model_path=model) if source_spec else None)
         parts, source_spec = models[key]
-        item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure,
-                             rigid_body_override=rigid_body)
+        item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure)
         if structure is not None:
             if source_spec is None:
                 raise WorldSpecError(f"instance {ident!r}: structure requires a complete robot spec")
@@ -1397,41 +1274,11 @@ _SCALED_PHYSICS_LENGTHS = ("stance_tolerance", "hip_arm", "limb", "body_drop",
                            "stand_height", "ground_height", "hip_radius", "thigh_radius")
 
 
-def _scale_rigid_body(raw, scale):
-    if raw is None:
-        return None
-    updated = dict(raw)
-    updated["size"] = tuple(value * scale for value in raw["size"])
-    updated["center"] = tuple(value * scale for value in raw["center"])
-    if "rolling_friction" in raw:
-        updated["rolling_friction"] = raw["rolling_friction"] * scale
-    return updated
-
-
-def _scale_biped(raw, scale):
-    if raw is None:
-        return None
-    updated = dict(raw)
-    for key in _BIPED_LENGTHS:
-        updated[key] = updated[key] * scale
-    return updated
-
-
 def _scale_physics(physics, scale):
     if scale == 1.0:
         return physics
     changes = {name: getattr(physics, name) * scale
                for name in _SCALED_PHYSICS_LENGTHS}
-    changes["chassis_size"] = tuple(value * scale for value in physics.chassis_size)
-    if physics.rigid_body is not None:
-        changes["rigid_body"] = _scale_rigid_body(physics.rigid_body, scale)
-    if physics.claw is not None:
-        claw = dict(physics.claw)
-        for key in ("length", "radius", "outset"):
-            claw[key] = claw[key] * scale
-        changes["claw"] = claw
-    if physics.biped is not None:
-        changes["biped"] = _scale_biped(physics.biped, scale)
     return replace(physics, **changes)
 
 
@@ -1507,9 +1354,6 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         _reject_unknown(raw, _ENV_KEYS, "scene.physics")
         env = _parse_physics(raw, "scene.physics")
         physics = replace(robot.shape.physics, **{key: getattr(env, key) for key in raw})
-        if physics.backend == "mujoco" and (physics.support_groups or (
-                physics.model == "static_support" and not physics.rigid_body)):
-            raise WorldSpecError("scene.physics: incompatible kinematic support settings")
         dt = _number(document.get("dt", robot.dt), "scene.dt", minimum=1e-6, maximum=0.1)
         view = _require_table(document.get("view", {}), "scene.view")
         visual_overrides = ("camera_distance", "camera_height", "camera_pitch", "light_intensity", "background_color")
@@ -1559,21 +1403,6 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         raise WorldSpecError("world spec requires 'joints'")
     joints = _parse_joints(document["joints"], limits, "world spec.joints")
     legs = _parse_legs(document.get("legs", []), joints, "world spec.legs")
-    if physics.claw and not legs:
-        raise WorldSpecError("physics.claw requires legs")
-    if physics.rigid_body and legs:
-        raise WorldSpecError("physics.rigid_body cannot be combined with articulated legs")
-    if physics.biped is not None:
-        if len(legs) != 2:
-            raise WorldSpecError("physics.biped requires exactly two legs")
-        if physics.rigid_body is not None:
-            raise WorldSpecError("physics.biped cannot be combined with rigid_body")
-        if physics.claw is not None:
-            raise WorldSpecError("physics.biped cannot be combined with claw")
-        if physics.stand_height <= 0:
-            raise WorldSpecError("physics.biped requires a positive stand_height")
-        if physics.biped["hip_height"] < physics.stand_height:
-            raise WorldSpecError("physics.biped.hip_height must not be below stand_height")
     for group, members in physics.support_groups.items():
         for leg_id in members:
             if leg_id not in {leg.id for leg in legs}:

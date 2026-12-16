@@ -177,37 +177,55 @@ def test_structure_steers_with_separate_driver_and_keeps_motion_hold():
         robot.deactivate()
 
 
-def test_mujoco_backend_honors_motion_hold():
-    pytest.importorskip("mujoco")
-    text = (DEMO / "spider_world.toml").read_text(encoding="utf-8")
-    spec = parse_world_spec(text.replace("[physics]", '[physics]\nbackend = "mujoco"'))
-    device = DeviceSpec(id="motion", type="motion", bus="i2c", path="sim://spider",
-                        address=0x30, params={"base": 0x30, "max_speed": 10.0, "max_yaw_rate": 360.0})
-    others = tuple(item for item in spec.devices if item.id != "motion")
-    spec = replace(spec, devices=others + (device,))
-    rig = build_rig_from_spec(spec, structure=BASE_SQL)
-    world = rig.world
-    rig.device("i2c", 0x30, "sim://spider").i2c_write(0x30, [0x30 + 1, *_enc(0.5)])
-    for _ in range(60):
-        world.step(1 / 60)
-    assert world.x == pytest.approx(0.5, abs=0.06)
-    assert world.vx == pytest.approx(0.5, abs=0.05)
+def test_motion_driver_stop_clears_all_velocity_axes_but_keeps_height():
+    spec = _world_spec()
+    sql = BASE_SQL.replace("CREATE TABLE Camera", MOTION_SQL + STEER_SQL + "CREATE TABLE Camera")
+    robot = Robot(sql, module_paths=[DEMO / "modules", BASIC], world_spec=spec)
+    robot.active()
+    try:
+        world = robot.sim.world
+        robot.run("@Action\nmotion.forward motion.right steer.left;\n0.5 0.2 30;\n@\n",
+                  base_dir=str(DEMO / "scripts"), timeout=5)
+        assert world._motion_hold is not None
+        robot.run("@Action\nmotion.height;\n0.3;\n@\n",
+                  base_dir=str(DEMO / "scripts"), timeout=5)
+        assert world.y == pytest.approx(0.32, abs=0.01)
+        result = robot.run("@Action\nmotion.stop;\n1;\n@\n",
+                           base_dir=str(DEMO / "scripts"), timeout=5)
+        assert result == [{"result": "OK", "forward": 0.0, "right": 0.0, "yaw_rate": 0.0}]
+        assert world._motion_hold is None
+        with world._lock:
+            stopped = (world.x, world.y, world.z, world.yaw)
+        for _ in range(30):
+            world.step(1 / 60)
+        assert (world.x, world.z, world.yaw) == pytest.approx(stopped[:1] + stopped[2:])
+        assert world.y == pytest.approx(0.32, abs=0.01)
+        # Steer.stop clears only the yaw hold; forward stays active.
+        robot.run("@Action\nmotion.forward steer.left;\n0.5 30;\n@\n",
+                  base_dir=str(DEMO / "scripts"), timeout=5)
+        assert world._motion_hold[2] == pytest.approx(math.radians(30.0), abs=0.02)
+        result = robot.run("@Action\nsteer.stop;\n1;\n@\n",
+                           base_dir=str(DEMO / "scripts"), timeout=5)
+        assert result == [{"result": "OK", "yaw_rate": 0.0}]
+        assert world._motion_hold[0] == pytest.approx(0.5, abs=0.02)
+        assert world._motion_hold[2] == 0.0
+    finally:
+        robot.deactivate()
 
 
-def test_only_the_spider_model_ships_a_motion_device():
+def test_motion_devices_are_shipped_by_spider_and_hero_models():
     declared = []
     for path in sorted((ROOT / "demos").rglob("*.toml")):
         text = path.read_text(encoding="utf-8")
         if 'type = "motion"' in text or "type = 'motion'" in text:
             declared.append(path.relative_to(ROOT / "demos").as_posix())
-    assert declared == ["sim_spider/spider_world.toml"]
-    # Worlds that use the spider as their primary model inherit that single
-    # device; hero_world keeps it on its structured child instance only.
-    for entry in ("multi_model_world.toml", "weather_world.toml", "claw_world.toml"):
+    assert declared == ["sim_hero/hero.toml", "sim_spider/spider_world.toml"]
+    for entry in ("multi_model_world.toml", "weather_world.toml"):
         spec = load_world_spec(ROOT / "demos" / entry)
         assert [(device.id, device.type, device.path) for device in spec.devices] == [
             ("motion", "motion", "sim://spider")]
     hero = load_world_spec(ROOT / "demos" / "hero_world.toml")
-    assert all(device.type != "motion" for device in hero.devices)
+    assert [(device.id, device.type, device.path) for device in hero.devices] == [
+        ("motion", "motion", "sim://hero")]
     spider = load_world_spec(ROOT / "demos" / "sim_spider" / "spider_world.toml")
     assert [device.type for device in spider.devices if device.id == "motion"] == ["motion"]

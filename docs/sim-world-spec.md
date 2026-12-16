@@ -1,6 +1,6 @@
 # World spec schema v1
 
-> 状态：**已全部实施**。P0（回归基线 + 统一装配入口）、Q2（一个世界）、Q3（设备绑定总线）、P1（spec 数据层 + 几何数据化 + snapshot v2）、P1.5（结构成为拓扑权威）、P2（spec 接入运行时）、P3（视图解耦）、P4（通用物理）均已实施，各阶段记录见 §8；另有可选 MuJoCo 后端与双指物理爪夹（§4.2）。
+> 状态：**game 分支（纯表现层）**。P0–P3 的声明式世界、拓扑校验与视图解耦保持；物理引擎（MuJoCo 后端、双足动力学、物理爪夹、刚体碰撞）已移除。动作脚本只写动作、只驱动视觉关节，不产生物理效果；行走/转向由模拟器专用 `motion` 器件与 `Motion.py` / `Steer.py` 驱动（见 §4.2 与 §12）。
 > 目的：把 `sim://` 仿真世界从「一只写死的四足蜘蛛」变成「由声明式数据描述的可扩展物品集合」，并为后续 dnfs 分发留出接口。
 > 日期：2026-12-11 · 关联：[P3 仿真设计](p3-simulation-design.md) · [架构](architecture.md) · [CLI](cli.md)
 
@@ -18,7 +18,7 @@
 
 **非目标（本草案明确不做）**
 
-- 默认保留轻量运动学。另有可选 MuJoCo 腿式后端（见 4.2），不支持导入任意 MJCF 文件。
+- 不提供物理模拟：机身不会因关节动作而产生位移、倾斜、下落或碰撞（见 4.2 与 §12）。不支持导入任意 MJCF 文件。
 - 不把 Python / Lua / QML 代码放进 dnfs。spec 里没有任何可执行内容。
 - 不加载任意 mesh。v1 使用内置 primitive、命名色与经校验的 PNG/JPEG 贴图；场景背景也可使用 `#RRGGBB`。
 - 不改 `sim://` 的授权语义：仍属非物理后端，不需要 `--allow-hardware`。
@@ -89,10 +89,10 @@
 | `limits.max_props` | int | 64 | 防远端数据撑爆 `Repeater3D` |
 | `state.x/y/z/yaw` | float | `0/0.12/0/0` | 初始位姿；对齐 `SimWorld` dataclass |
 | `state.roll/pitch` | float | `0.0` | 初始姿态角 |
-| `physics.backend` | str | `kinematic` | `kinematic` 或 `mujoco`（可选依赖） |
-| `physics.model` | str | `quadruped_kinematic` | 轻量支撑算法；`static_support` 仅供 `kinematic` 使用 |
-| `physics.gravity/friction` | float | `9.81/2.5` | 对齐 `SimWorld` |
-| `physics.substep_hz` | float | `120` | 固定子步。**MuJoCo 后端另设 500 Hz 数值稳定性下限**：实际步长取 `1 / max(500, substep_hz)`，不改变外层 `dt`（见 §4.2） |
+| `physics.backend` | str | `kinematic` | 仅允许 `kinematic`；`mujoco` 等值会被严格拒绝 |
+| `physics.model` | str | `quadruped_kinematic` | 兼容保留（`quadruped_kinematic` / `static_support`），不再产生物理效果 |
+| `physics.gravity/friction` | float | `9.81/2.5` | 兼容保留，无物理效果 |
+| `physics.substep_hz` | float | `120` | 固定子步，用于关节插值与 `motion` 速度保持的确定性积分 |
 | `physics.max_rate` | float | `180.0` | 世界默认关节角速度上限（deg/s）；关节自己的 `max_rate` 优先 |
 | `physics.stance_tolerance` | float | `0.003` | 落足判定 |
 | `physics.hip_arm/limb/body_drop` | float | `0.080/0.068/0.10` | 连杆尺寸（米） |
@@ -101,55 +101,17 @@
 | `physics.ground_height` | float | `0.02` | 无腿时身体贴地的高度（米），即无腿世界的支撑高度 |
 | `physics.support_groups` | table | — | `left/right/front/back` 各为 leg id 数组。**可选**：声明后按分组平均计算倾侧；不声明则按腿的安装位置做平面拟合 |
 
-#### 启用 MuJoCo（实验性）
+#### 纯表现层动作与模拟器专用驱动（game 分支）
 
-在仓库根目录执行 `python -m pip install -e ".[mujoco]"`。将 `demos/multi_model_world.toml` 中的 `[physics]` 下的 `backend` 改为 `"mujoco"`，用 `--world demos/multi_model_world.toml` 加载场景；不需要修改共享物体文件。单模型旧入口仍支持直接设置后端。未指定仍走 `kinematic`，显式指定但依赖不可用会报错，不回退。
+本分支没有物理引擎：`mujoco` 后端、`[physics.biped]`、`[physics.claw]`、
+`[physics.rigid_body]`、`chassis_size/chassis_mass/hip_mass/thigh_mass/servo_kp/servo_kv/max_torque`
+等字段已删除，旧 TOML 引用它们会直接报 `WorldSpecError`，不会静默忽略。
 
-- `pymybot/mujoco_backend.py` 根据 `legs`、`hip_arm`、`limb`、`splay` 和 `stand_height` 生成浮动机身和每腿两个铰链。Y 向上，地面为 Y=0，长度用米，姿态用弧度，舵机读数用度。`max_rate`（或关节自己的 `max_rate`）限制位置指令变化率，不硬截实际速度。`friction` 在此后端是地面滑动摩擦系数，不是轻量模型的速度衰减率。
-- 每次 `step(dt)` 等分为不超过 `1 / max(500, substep_hz)` 秒的小步。500 Hz 是本实现的数值稳定性设置，不改变外层时钟。机身尺寸参考蜘蛛示例；质量、伺服增益、扭矩限制和接触参数是演示假设，未按真机标定。
-- 不使用 `body_drop`、`ground_height`、`stance_tolerance` 等轻量支撑规则；非空 `support_groups` 与 MuJoCo 不兼容，带 `rigid_body` 的模型可保留旧 `static_support` 配置供轻量预览。主机器人与声明碰撞体的实例共用求解器；模型可选双指物理爪夹，云台仍限速更新，无机器人自碰撞。MuJoCo 第一人称 PNG 需要可用的离屏 OpenGL 上下文。抓图时复制当前模型和关节状态，不推进时钟。相机随机身旋转，云台中位朝局部 -Z，正向水平舵量绕 +Y；水平安装偏移取 `view.gimbal.position` 的 X/Z，高度、焦距、俯仰校准和近裁剪取 `camera`。轻量后端仍用原 Pillow 相机。
-- 验证：`python -m pytest -q tests/test_sim_mujoco.py`。未装可选依赖时，动力学测试跳过。
-
-#### 动态双足 `[physics.biped]`（MuJoCo）
-
-在模型的 `[physics]` 下增加 `[physics.biped]` 后，MuJoCo 后端会生成带自由关节的动态双足，而不再生成蜘蛛的两铰链腿。模型必须声明恰好两条 `[[legs]]`，且不能同时使用 `[physics.claw]` 或 `[physics.rigid_body]`。六路 SCSCL 舵机仍按 `left_hip/left_knee/left_foot/right_hip/right_knee/right_foot` 绑定到每条腿的髋俯仰、膝、踝俯仰关节（`neutral = 90`，读数 `0..1023` 对应 `0..180°`）；`left_foot`/`right_foot` 现在驱动真实脚踝，3D 视觉的膝/踝枢轴也使用相同轴向与角度。
-
-`[[joints]]` 新增可选字段 `internal = true`：这类 `role = "aux"` 关节由模型或 MuJoCo 后端驱动，不要求结构 SQL 有对应舵机行。`apply_structure` 会把它们保留在合并后的关节表中，因此已有 6 路 SCSCL 结构（如 `demos/sim_hero/hero_sim.sql`）无需改动即可配合带腰部/平衡/攻击内部关节的新模型。没有对应视觉部件的内部关节（髋偏航、髋/踝侧摆）也可以只存在于后端生成的物理模型中；声明在模型里的 `waist_roll`/`waist_pitch` 会通过 `snapshot().joints` 发布实测角度，供 `[view.articulated_parts]` 分层绘制；`attack_yaw`/`attack_pitch`/`attack_stance`/`attack_side` 是攻击动作的可视内部关节，由后端按攻击脚本时间线写入 `snapshot().joints`。
-
-| 字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `thigh` / `shin` / `ankle_height` | `0.55` / `0.23` / `0.12` | 髋→膝、膝→踝、踝关节到鞋底的长度（米，随实例 `scale` 缩放） |
-| `hip_height` | `0.90` | 站立时髋关节离地高度；必须等于 `thigh + shin + ankle_height` 且不低于 `stand_height` |
-| `foot_length` / `foot_width` / `foot_height` | `0.80` / `0.50` / `0.10` | 脚底碰撞盒尺寸（米，随 `scale` 缩放）；宽长脚底作为隐藏的稳定支撑面（`group = 3`，不参与视觉叠加） |
-| `foot_forward` | `0.02` | 脚底碰撞盒相对踝关节的前向偏移（米，随 `scale` 缩放） |
-| `pelvis_mass` / `torso_mass` / `head_mass` / `spear_mass` | `1.8` / `0.6` / `0.10` / `0.15` | 上身与骨盆质量（kg，单位尺度值，后端按 `scale³` 缩放） |
-| `thigh_mass` / `shin_mass` / `foot_mass` | `0.35` / `0.22` / `0.15` | 腿部质量（kg，同上） |
-| `kp` / `kv` / `torque` | `800` / `35` / `80` | 舵机位置伺服刚度、阻尼系数与力矩上限（单位尺度值，后端按 `scale⁴`/`scale⁴·⁵` 缩放） |
-| `waist_sway` | `0.20` | 行走时腰部左右 roll 目标相对左右髋参考角差的比例（弧度/弧度），驱动分层上身、双手和长矛同步晃动 |
-| `yaw_kp` / `yaw_kd` / `yaw_ki` | `1.0` / `0.05` / `4.0` | 内部髋偏航关节的航向 PD/I 回正增益，把机身拉回目标朝向（初始为场景初始朝向，转向后更新为新航向） |
-| `turn_deadband` / `turn_gain` | `0.12` / `2.9` | 转向命令：SCSCL 双腿同向髋偏移（踝关节反向补偿）的共模量超过死区后，按超出量映射为内部偏航目标角；普通行走的共模髋偏移约 `0.11 rad` 以内不触发转向 |
-| `turn_kp` / `turn_kd` | `8.0` / `0.5` | 转向旋转阶段的内部髋偏航 PD（独立于直行 `yaw_kp` / `yaw_kd`） |
-| `turn_torque` / `turn_stance_gain` | `2.0` / `0.6` | 落脚阶段摆动腿内侧髋偏航卸载回正的力矩上限（单位尺度 N·m，按 `scale⁴` 缩放）与支撑腿航向保持增益 |
-| `lateral_kp` / `lateral_kd` | `0.0` / `0.0` | 可选的横向位置保持增益（单位为腿长归一化）；默认关闭，准静态步态本身已稳定 |
-| `row_period` | `0.12` | SCSCL 动作行目标变化时的默认线性插值时长（秒）；连续变化时自动采用实测行间隔（`0.02..0.25 s`） |
-| `foot_torsion` | `0.5` | 足底扭转摩擦系数；双足场景的地面与足底滑动摩擦至少按 `4.0` 处理，避免准静态支撑脚打滑 |
-
-后端实现要点（`pymybot/mujoco_backend.py`）：
-
-- 动态双足包含自由关节、髋偏航/侧摆/俯仰、膝俯仰、踝俯仰/侧摆、脚掌碰撞体，以及 `waist_pitch`/`waist_roll` 两个内部腰关节；内部髋偏航关节只存在于物理模型，用于航向回正。几何长度已按实例缩放，质量/增益/扭矩和接触 `solref` 按实例尺度换算，内部积分步长随 `scale` 取 `0.001·√scale` 量级，保持四分之一缩放实例的动力学与步态比例。
-- 每个子步读取六路 SCSCL 的 `world.targets`（`raw = 180 - value if mirror else value`，再减去 `offset + neutral` 得到弧度目标），目标变化时在 `row_period`/实测行间隔内线性插值，并用 `ctrl = ref + (kv/kp) * ref_vel` 的位置伺服速度前馈跟踪；脚底接触位掩码与 `group = 3` 沿用主机器人约定，MuJoCo 图传只绘制 `[view.articulated_parts]`。
-- `waist_roll` 目标为 `waist_sway * (ref_left_hip - ref_right_hip)`；内部髋偏航两关节目标由朝向误差的 PI/PD 给出；其余内部侧摆关节默认保持 0。快照 `joints` 会回读六路舵机关节与内部腰关节的实测角度，`robot_geometry` 给出双足大腿/小腿胶囊连杆列表。
-- 原地转向复用同一组 6 路 SCSCL 舵机：动作脚本先让双腿髋目标同向偏移（踝目标反向补偿）一段短时间，后端检测到超过 `turn_deadband` 的共模髋偏置后，把该偏置从物理腿目标中扣除（腿部保持中立）并以 `turn_gain` 映射为内部偏航目标角，通过内部髋偏航关节旋转机身；命令撤销后，脚本中交替抬膝的行让后端检测离地脚，用 `turn_torque` 限制的力矩把该脚髋偏航角回正并落位（支撑腿按 `turn_stance_gain` 保持航向），两脚落位后锁定新航向并恢复正常直行控制，因此转向后可直接接 `walk.mt`。`demos/sim_hero/scripts/left-turn.mt` / `right-turn.mt` 约 `1.85 s` 转约 `15°`（每个实例缩放一致）。
-- 长矛攻击：`hero.toml` 的 `attack_yaw` / `attack_pitch` 内部关节挂在 `strike_slide` → `strike_aim` → `strike_pivot` 载具上，双臂与长矛同属该节点组（双手始终落在矛杆轴线上），双袖肩部留在胸枢轴；`attack_stance` 旋转独立的 `torso_pivot`（躯干与头部，约 `70°`）形成侧身，`attack_side` 用 `slide = [0.001, 0, 0]`（米/度）把持矛组件横移约 `0.10 m`，使前刺时长矛从身体侧面经过、矛尾不穿过躯干。脚本让双腿同时下蹲（左右膝目标同时大于 `0.08 rad`）触发后端约 `0.88 s` 的突刺时间线（蓄力后仰 → 前刺约 `84°/88°` → 收回 → 转回正身，同时把实际 `waist_pitch` 目标前倾到约 `0.22 rad`），`demos/sim_hero/scripts/attack.mt` 约 `1.25 s` 完成并回中。行走/转向脚本的交替抬膝不会同时弯曲双膝，因此不会误触发；攻击关节仅驱动可视姿态，不改变碰撞体。`stand` 等其它脚本不会触发。
-- 视觉上 `hero.toml` 的手、长矛和头部都挂在 `waist_pivot` → `chest_pivot` 下；双手坐标落在长矛轴线上，因此腰部晃动时双手始终持矛一起运动。`[view]` 缩放同样作用于这些分层关节枢轴。
-
-#### 双指爪夹（仅 MuJoCo，模型可选）
-
-在蜘蛛模型 `[physics.claw]` 中提供 `length`、`radius`、`outset`（指长、胶囊半径、掌部外伸长度，米），`mass`（单指质量，掌部同值，kg），`friction`（滑动摩擦系数），`max_torque`（N·m）和 `kp`、`kv`（弧度制位置伺服增益）。示例采用足端径向外伸、水平对夹的假设，未按实物标定。省略整个表时保持原视觉爪夹。
-
-每腿第三个关节的原舵机经校准后控制总开角；两个反向铰链用等角约束同步，固定腱长为两指角度之和。0° 合拢，25° 是示例初态而非零点。`claws[腿ID]` 输出实际 `opening_deg`、指尖球面间距 `gap_m`、执行器力矩 `torque_nm` 及 `left_contact` / `right_contact`。接触标志包括地面；`shared_instances` 是两指同时接触的实例 ID 有序列表，不含地面。双指接触同一个物体也不等于提起，仍需检查物体离地高度与其他接触。
-
-用 `python -m pytest -q tests/test_sim_mujoco.py -k transports` 复现 `demos/claw_world.toml` 和 `demos/sim_spider/spider_sim.sql` 的抓取循环。6 g 物块初始在右后爪内；按 10 ms 步进，依次设定 s11 25°（0.3 s）、s11 0°（0.2 s）、s2 35°（0.8 s，含保持）、s1 75°（0.4 s）、s11 60°（0.6 s）。动作只写舵机目标，不绑定物体。保持与移位期间逐帧检查旋转后方块最低点、两指接触和无其他支撑，释放后检查仅地面接触。此例不包含自主寻物或对准；修改物块几何、质量或接触参数后须重新验证。
+- **动作脚本只写动作**：舵机/关节目标按 `max_rate` 插值并写入 `snapshot().joints` 与 3D 场景，仅驱动视觉。改变腿部姿态不会使机身移动、倾斜、下落、旋转或产生接触响应。
+- **机身运动只来自专用驱动**：世界可声明 `[[devices]] type = "motion"`（`path` 必须为 `sim://`），结构 SQL 用普通 I2C 表绑定 `Motion.py` / `Steer.py` 向寄存器写前进/侧向速度、偏航角速度与离地高度，写入即保持直到同轴清零或 `stop`（见 §4.5）。没有 `motion` 命令时机身保持静止（速度清零、高度不变）。
+- **视觉内部关节**：`[[joints]] internal = true`（通常 `role = "aux"`）在结构合并时保留且不要求舵机行，供分层视觉使用。`SimWorld` 的表现层按动作目标计算这些关节并写入 `snapshot().joints`（例如 `waist_roll`/`waist_pitch` 随左右髋差摆动，`attack_yaw`/`attack_pitch`/`attack_stance`/`attack_side` 在双腿同时下蹲时播放约 0.88 s 的纯视觉长矛突刺时间线），不改变机身位姿或任何物理量。
+- **相机**：第一人称抓图始终使用 Pillow 轻量渲染（地面网格/贴图、道具、天气），不需要 OpenGL；MuJoCo 图传路径已移除。
+- 验证：`python -m pytest -q tests/test_sim_physics.py tests/test_sim_physics_generic.py tests/test_sim_motion.py tests/test_sim_scscl.py`。
 
 #### 场景天气 `[weather]`（可选）
 
@@ -164,7 +126,7 @@ seed = 7              # 0–2147483647；默认 0，可复现雷电时序
 
 两种事件互相独立，省略的字段均为 0。第一次和后续雷电均在平均间隔的 0.5–1.5 倍之间均匀随机取样，例中为 4–12 秒。只在世界步进时推进，暂停、截图或读取传感器不会触发新事件。天气启用时快照顶层 `weather` 给出 `rain_mm_h`、累计雷击序号 `strike` 和闪光强度 `flash`（约 0.8 秒衰减至 0）。
 
-雨丝使用屏幕空间绘制。Qt 第三人称与 MuJoCo 第一人称始终启用来自主光的阴影，不打雷时物品也会按主光方向向地面及其他受光表面投影。闪电另以斜上方冷白定向光照亮地面和物体，迎光面更亮，并按当前几何和姿态叠加动态投影，闪光衰减结束后只关闭闪电投影。Pillow 仅近似调整地面和可见道具的亮度，不计算三维投影。降雨不模拟遮雨、积水、摩擦或湿度变化。GUI 在降雨时循环播放合成雨声，`rain_mm_h` 越大，雨点越密、背景雨声越响；雷声独立叠加。停雨、切换场景或关闭模拟器时停止原雨声。同步或激活 dnfs 资源、模拟器后端未就绪/重启/退出等非正常运行阶段，雨丝、闪电与雷雨声暂停显示和播放，模拟器恢复正常后随世界状态恢复。无音频输出时仍显示天气，PNG 图传不带音轨。低帧率相机可能错过短暂闪光。
+雨丝使用屏幕空间绘制。Qt 第三人称始终启用来自主光的阴影，不打雷时物品也会按主光方向向地面及其他受光表面投影。闪电另以斜上方冷白定向光照亮地面和物体，迎光面更亮，并按当前几何和姿态叠加动态投影，闪光衰减结束后只关闭闪电投影。Pillow 相机仅近似调整地面和可见道具的亮度，不计算三维投影。降雨不模拟遮雨、积水、摩擦或湿度变化。GUI 在降雨时循环播放合成雨声，`rain_mm_h` 越大，雨点越密、背景雨声越响；雷声独立叠加。停雨、切换场景或关闭模拟器时停止原雨声。同步或激活 dnfs 资源、模拟器后端未就绪/重启/退出等非正常运行阶段，雨丝、闪电与雷雨声暂停显示和播放，模拟器恢复正常后随世界状态恢复。无音频输出时仍显示天气，PNG 图传不带音轨。低帧率相机可能错过短暂闪光。
 
 从仓库根目录运行：
 
@@ -192,8 +154,8 @@ INSERT INTO RainSensor (name, I2C, address) VALUES ('rain', '$i2c-sim', '0x31');
 | `mirror` | bool | 否 `false` | 该关节是否前向安装，取代 `THIGH_MIRROR` |
 | `leg` | str | 否 | 所属 leg id；`gimbal_*` 与 `aux` 可省略 |
 | `limits` | `[float,float]` | 否 | 角度钳制；不写则不钳制（由驱动侧保留钳制职责） |
-| `max_rate` | float | 否 | 该关节的角速度上限（deg/s，`0`–`100000`）；不写则继承 `[physics].max_rate`。适用于腿部、云台与 `aux` 关节，以及 kinematic 和 MuJoCo 两个后端；`0` 冻结该关节 |
-| `internal` | bool | 否 | `true` 表示模拟器内部平衡关节（通常 `role = "aux"`），结构合并时保留且不要求结构 SQL 有对应舵机行；MuJoCo 双足的腰/平衡关节使用 |
+| `max_rate` | float | 否 | 该关节的角速度上限（deg/s，`0`–`100000`）；不写则继承 `[physics].max_rate`。适用于腿部、云台与 `aux` 关节；`0` 冻结该关节 |
+| `internal` | bool | 否 | `true` 表示纯视觉内部关节（通常 `role = "aux"`），结构合并时保留且不要求结构 SQL 有对应舵机行；由表现层写入视觉角度，不产生物理效果 |
 
 ### 4.4 `[[legs]]`
 
@@ -232,7 +194,7 @@ v1 注册表：
 `bus_map` 显式映射。示例见 [`demos/sim_hero/hero_sim.sql`](../demos/sim_hero/hero_sim.sql)
 与 [`demos/sim_hero/hero.toml`](../demos/sim_hero/hero.toml)。
 
-`motion` 是**仅模拟器可用**的速度来源：校验器要求它的 `path` 必须是 `sim://` 总线，真实硬件不存在这套寄存器，因此任何结构打开它都只会落到进程内的 `SimWorld`。寄存器为大端有符号 16 位、`100/单位`，相对 `base` 的固定偏移：`+1` 前进速度（m/s×100）、`+3` 右向速度（m/s×100）、`+5` 偏航角速度（deg/s×100，内部换算为 rad/s）、`+7` 离支撑面高度（m×100）。写入 `+1/+3/+5` 之后该速度成为保持量：`kinematic` 后端在每拍钳制摩擦后重新施加，MuJoCo 后端在子步写入自由关节速度；写 `0` 清除该轴。结构 SQL 在 `i2c-sim` 总线上打开这个 bus 并用普通驱动表读写即可，例如 `demos/sim_spider/modules/Motion.py` 负责前进/侧向速度与高度，`demos/sim_spider/modules/Steer.py` 负责转向：它只写 `base+5` 偏航角速度，接受有符号 `yaw_rate`/`turn`（deg/s，正值左转）或无符号 `left`/`right`。`Motion.py` 只写动作里出现的轴，因此两个驱动可在同一动作行里分别保持移动与转向：
+`motion` 是**仅模拟器可用**的速度来源，也是本分支机身移动的唯一来源：校验器要求它的 `path` 必须是 `sim://` 总线，真实硬件不存在这套寄存器，因此任何结构打开它都只会落到进程内的 `SimWorld`。寄存器为大端有符号 16 位、`100/单位`，相对 `base` 的固定偏移：`+1` 前进速度（m/s×100，+X）、`+3` 右向速度（m/s×100，+Z）、`+5` 偏航角速度（deg/s×100，内部换算为 rad/s）、`+7` 离支撑面高度即离地高度（m×100）。写入 `+1/+3/+5` 后该速度成为保持量，每个子步按当前朝向积分到机身 `x/z/yaw`；写 `0` 清除该轴；动作脚本不会产生任何额外位移。结构 SQL 在 `sim://` 总线上用普通 I2C 表绑定驱动，例如 `demos/sim_spider/modules/Motion.py` 负责前进/侧向速度与高度（额外支持 `stop`/`halt` 一键清零三个速度轴），`demos/sim_spider/modules/Steer.py` 负责转向：只写 `base+5` 偏航角速度，接受有符号 `yaw_rate`/`turn`（deg/s，正值左转）、无符号 `left`/`right` 或 `stop`/`halt` 清零偏航。`Motion.py` 只写动作里出现的轴，因此两个驱动可在同一动作行里分别保持移动与转向：
 
 ```toml
 [[devices]]
@@ -278,7 +240,7 @@ motion.forward;
 
 ---
 
-`[view].light_intensity` 是 `0.0`–`4.0` 的光照倍率，默认 `1.0`；World 可覆盖主模型的值。该设置同时作用于 Qt 第三人称的场景灯和 MuJoCo 图传的相机补光，不改变光照传感器读数，也不改变背景和不受灯光影响的材质。两种渲染器的曝光、光源和饱和上限不同，不保证同值时像素亮度一致。
+`[view].light_intensity` 是 `0.0`–`4.0` 的光照倍率，默认 `1.0`；World 可覆盖主模型的值。该设置作用于 Qt 第三人称场景灯和 Pillow 相机的地面/道具近似亮度，不改变光照传感器读数，也不改变背景和不受灯光影响的材质。两种渲染器的曝光和饱和上限不同，不保证同值时像素亮度一致。
 
 可视部件可选 `texture = "textures/example.png"`：完整模型用 `[view.<部件名>]` 或 `[view.articulated_parts.<部件名>]`；轻量模型用 `[parts.<部件名>]`。相对路径从该模型 TOML 所在目录解析，不从场景入口解析。默认使用原来的纯色；不改变碰撞、驱动、质量或关节。支持 PNG 和 JPEG（`.jpg`、`.jpeg`），扩展名须与实际格式一致。在 DNFS 中将图片作为文件节点和模型一起存放，同步时自动下载，离线使用缓存。每张最多 2 MiB、1024×1024 像素，每场景最多 64 张，DNFS 同步总大小最多 16 MiB；缺失或无效的引用会报错。
 
@@ -297,7 +259,7 @@ tile_size = 0.1          # 每张图片宽度，单位米，默认 0.1，范围 
 - 长方体各面独立计算；圆柱侧面按周长和高度展开，端盖平面映射。球面和胶囊端部按经纬展开，靠近极点会有收缩。`stretch` 使用归一化坐标铺满各面。两项配置都要求同部件声明 `texture`，不影响地面配置。
 - `[view.textures]` 也支持内联表，例如 `"lf.hip" = { texture = "textures/leg.png", tile_size = 0.02 }` 或 `body = { texture = "textures/logo.png", texture_mode = "stretch" }`。同名项优先于 `[view.body]` 等部件定义的贴图及其参数。
 
-主蜘蛛的程序化表面使用 `[view.textures]`，例如 `body = "textures/shell.png"`、`"lf.hip" = "textures/leg.png"`。腿 ID 来自 `[[legs]]`，角色为 `hip`、`thigh`、`palm`、`left`、`right`；MuJoCo 相机只会在实际存在的几何上显示，物理爪未启用时没有对应的爪碰撞几何。Qt 和 MuJoCo 共用图片，但原生图元的 UV、光照不保证逐像素一致。轻量运动学的 Pillow 相机不绘制 3D 贴图。
+主蜘蛛的程序化表面使用 `[view.textures]`，例如 `body = "textures/shell.png"`、`"lf.hip" = "textures/leg.png"`。腿 ID 来自 `[[legs]]`，角色为 `hip`、`thigh`、`palm`、`left`、`right`。Qt 3D 视图按部件绘制图片；Pillow 轻量相机只绘制地面贴图，不绘制 3D 部件贴图。
 
 #### 关节模型的自动摆动
 
@@ -320,16 +282,14 @@ tile_size = 0.5                # 一张图平铺的边长，单位米
 ```
 
 - `texture` 相对 **World 入口目录**，不是主模型目录。需提供实际图片，校验、数量、大小限制和 DNFS 缓存规则同部件贴图。`tile_size` 默认 1 米，范围 0.01–100 米，必须搭配贴图；非正方形图片会映射到正方形。贴图替换白砖及黑缝，不覆盖场景标记，也不改变碰撞或摩擦。未设置贴图时保留默认砖面。
-- Qt 第三人称和 MuJoCo 第一人称的贴图地面参与场景光照，不打雷时也保留主光投影；闪电只叠加短暂投影。轻量相机对地面单独做透视投影和亮度缩放，远处用平均色简化，不模拟阴影。不同渲染器不保证纹理方向、曝光和像素完全相同。
+- Qt 第三人称的贴图地面参与场景光照与主光投影；闪电只叠加短暂投影。Pillow 轻量相机对地面单独做透视投影和亮度缩放，远处用平均色简化，不模拟阴影。两种渲染器不保证纹理方向、曝光和像素完全相同。
 - `background_color` 可独立配置，影响空白区域，不受 `light_intensity` 控制。省略时沿用原浅灰背景；历史模型中的 `clear_color` 不会覆盖场景背景。闪电不会改变背景色，也不叠加全屏白色遮罩。
 
 ### 4.7 `[[instances]]`：可复用的模型与碰撞体
 
-一个世界最多 32 个实例（含主实例）。`primary` 指定玩家默认控制的物体；本地世界中的非主实例可通过 `structure` 独立启动自己的设备和 Daemon。未挂载结构的实例仍是道具；在 MuJoCo 下可使用已声明的固定或动态刚体。
+一个世界最多 32 个实例（含主实例）。`primary` 指定玩家默认控制的物体；本地世界中的非主实例可通过 `structure` 独立启动自己的设备和 Daemon。未挂载结构的实例仍是道具。
 
-物体文件可在 `[physics.rigid_body]` 声明 `motion = "static"`（默认）或 `"dynamic"`（必须给 `mass`，kg）。`shape` 与 `size` 分别为 `box` 全边长 `[x,y,z]`、`cylinder` `[半径,全高]`（Y 轴）或 `sphere` `[半径]`；`center` 为局部中心坐标，长度均为米。`friction` 是表面滑动摩擦系数，同优先级接触按 MuJoCo 的较大值合并。惯量按均质形状计算，碰撞体与腿式结构互斥。
-
-腿式模型的 `[physics]` 可设置 `chassis_size`（全尺寸，米）、`chassis_mass`、`hip_mass`、`thigh_mass`（kg）、`hip_radius`、`thigh_radius`（米）、`servo_kp`、`servo_kv`（弧度制位置伺服增益）和 `max_torque`（N·m）。示例值为未标定的演示参数。
+物理刚体字段（`[physics.rigid_body]`、`[[instances]].rigid_body`、`chassis_size/chassis_mass/hip_mass/thigh_mass/servo_kp/servo_kv/max_torque` 等）已在 game 分支移除，出现时会报未知键错误。腿式模型 `[physics]` 仍保留 `hip_radius` / `thigh_radius`（米）用于 3D 腿部件外观尺寸。
 
 ```toml
 [[instances]]
@@ -340,15 +300,15 @@ yaw_deg = 90
 ```
 
 - `id` 在世界内唯一；同一个模型可引用多次。`position = [x, y, z]` 必填，单位米，Y 向上。`yaw_deg` 默认为 0，按 Qt Quick 3D 的右手规则绕 Y 轴旋转。不会自动避让；位置相同会共享原点，位置不同但间距不足也可能穿插。
-- 附属实例和主实例都可用 `scale` 绕模型原点等比缩放，默认 `1.0`，范围 `0.01`–`100`；不改变摆放位置、朝向或模型文件。已声明的 MuJoCo 刚体碰撞尺寸和中心偏移随之缩放，质量仍取模型声明值。主实例缩放还会同步缩放 `[view]` 几何、`[view.articulated_parts]`、`[camera]` 的 `eye_height`/`near`，以及 `[physics]` 的长度量（腿几何、`hip_arm`/`limb`/`body_drop`/`stand_height`/`ground_height`/`stance_tolerance`、半径、`chassis_size` 与爪夹几何），使 kinematic 与 MuJoCo 的物理与 3D 画面一致；角度、时间、质量、摩擦、增益和扭矩保持声明值。带腿的主实例静止高度会随缩放变化，必要时请同时调整实例 `position` 的 `y` 初始高度。
+- 附属实例和主实例都可用 `scale` 绕模型原点等比缩放，默认 `1.0`，范围 `0.01`–`100`；不改变摆放位置、朝向或模型文件。主实例缩放会同步缩放 `[view]` 几何、`[view.articulated_parts]`、`[camera]` 的 `eye_height`/`near`，以及 `[physics]` 的长度量（腿几何、`hip_arm`/`limb`/`body_drop`/`stand_height`/`ground_height`/`stance_tolerance`、半径），使几何与 3D 画面一致；角度、时间、质量和摩擦字段保持声明值。带腿的主实例静止高度会随缩放变化，必要时请同时调整实例 `position` 的 `y` 初始高度。
 - `model` 相对入口世界所在目录，路径须与实际节点大小写一致（同一入口不能引用仅大小写不同的两个文件）；不允许 URL、绝对路径、`..` 或引用目录外的文件。DNFS 在入口节点所在目录下解析并下载依赖，保留相对路径；配置仍只需映射入口 world。
-- 可以直接引用完整的 `spec_version = 1` world：读取并校验整份配置，实例化 `[view]` 中除 `floor` 外的几何以及可选的 `[physics.rigid_body]`。不允许嵌套实例。未挂载 `structure` 时只使用模型数据，不注册其设备。
+- 可以直接引用完整的 `spec_version = 1` world：读取并校验整份配置，实例化 `[view]` 中除 `floor` 外的几何。不允许嵌套实例。未挂载 `structure` 时只使用模型数据，不注册其设备。
 - 纯几何文件仍支持 `model_version = 1` 和 `[parts.<id>]`，最多 64 个零件。`primitive` 支持 `cube`、`cylinder` 和 `sphere`；`position` 是模型局部坐标（米）；`scale` 以 0.1 米基本几何体为基准；`color` 沿用命名色板。
-- `structure` 是相对的 `.sql` 路径：本地场景从场景目录解析，DNFS 场景按机器人 `root` 下的 dnfs 节点路径解析（下载后落在 `instances/<id>/`）。两种来源都不允许跳出各自根目录；`INCLUDE` 相对 SQL 所在目录。支持完整机器人 spec（包括带腿的 `quadruped_kinematic` 模型）：结构 SQL 提供拓扑、通道、限幅与安装反向，模型提供空间、腿与云台几何、物理参数和外观，合并规则与主实例一致。无腿模型仍可用作固定底座；在 MuJoCo 场景中可有静态碰撞外壳，外壳不跟随挥手等关节动作。主实例仍由入口提供结构 SQL。
-- 非主实例可用 `[instances.rigid_body]` 为当前摆放声明静态碰撞体，字段与 `[physics.rigid_body]` 相同，只支持 `motion = "static"`。它替换该实例的模型碰撞体，不修改模型本身，也不改变视觉几何；尺寸和中心同样随实例缩放。主实例仍在模型中声明碰撞体。
+- `structure` 是相对的 `.sql` 路径：本地场景从场景目录解析，DNFS 场景按机器人 `root` 下的 dnfs 节点路径解析（下载后落在 `instances/<id>/`）。两种来源都不允许跳出各自根目录；`INCLUDE` 相对 SQL 所在目录。支持完整机器人 spec（包括带腿的 `quadruped_kinematic` 模型）：结构 SQL 提供拓扑、通道、限幅与安装反向，模型提供空间、腿与云台几何、设备、几何参数和外观，合并规则与主实例一致。无腿模型仍可用作固定底座。主实例仍由入口提供结构 SQL。
+- 非主实例的 `[instances.rigid_body]` 已移除并会被校验拒绝。
 - 挂载结构的实例用入口配置的驱动目录，但各有独立的变量、设备、Reflex 和 Daemon。设备全部构建后才开始执行 Daemon；预览和静态检查不启动。实例 HAL 不允许真机、宿主网络或命令执行；只使用可信驱动，Python 驱动不因此变成沙箱。
 - DNFS 下实例结构可自行解析：按 `root` 解析节点路径并下载到该机器人自己的缓存，驱动仍只能取自 `dnfs.toml` 里该机器人的 `modules` 组；结构需要的驱动在组内找不到时 `prepare` 直接失败，不会启动半套实例。结构里的 `INCLUDE` 从该结构的 dnfs 同名目录下载到 `instances/<id>/` 下，保持相对路径；若缓存缺少这些脚本或实例的驱动副本，`prepare` 会重新下载。CLI 的 `--world` 也以世界文件所在目录为根解析缓存实例，避免 `check` 与服务端加载路径不一致。
-- 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角，`instance_world_poses` 给出结构化子世界的场景位姿（带腿模型的位置已扣除站立基准高度）和四元数。父世界每个 tick 用子世界自己的 `SimWorld` 推进关节、支撑、倾斜、摩擦和 `motion` 保持，但不推进父时钟。Qt 更新实例位姿和关节节点而不重建场景；MuJoCo 抓图使用同一子世界位姿与关节绘制这些实例。结构化实例不进入父世界的刚体碰撞求解；为了让它与主机器人和被动刚体碰撞，MuJoCo 父模型会为未声明 `rigid_body` 的带腿结构化实例自动生成隐藏的运动学（mocap）碰撞代理：每腿从 `[[legs]]` 与关节构造髋/大腿胶囊，加一个底盘盒，每拍跟随子世界位姿和关节角更新。代理是单向的运动学障碍（主机器人会被挡住/推开，不会反过来改变子世界的运动），不含爪指与云台；显式 `[instances.rigid_body]` 外壳仍优先。`instance_poses` 仍只给求解器内刚体实例的位姿。轻量后端的第一人称抓图仍不渲染附属实例。
+- 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角，`instance_world_poses` 给出结构化子世界的场景位姿（带腿模型的位置已扣除站立基准高度）和四元数。父世界每个 tick 用子世界自己的 `SimWorld` 推进关节插值、视觉内部关节和 `motion` 速度保持，但不推进父时钟；子世界的界面动作不会通过物理影响父世界或其他实例。结构化实例之间没有碰撞求解或代理。Pillow 第一人称抓图不渲染附属实例。
 - 示例：[`autonomous_fuxi_world.toml`](../demos/autonomous_fuxi_world.toml)，主结构仍用 `sim_spider/spider_sim.sql`；两只伏羲加载同一份结构，各自运行 `idle_wave`。在仓库根目录启动：
 
   ```sh
@@ -367,19 +327,15 @@ yaw_deg = 90
 
 **实例事件**：完整模型 TOML 可声明 `[[events]]`，支持按键 `key` 和视角转动 `camera_orbit`，不改变设备到关节的 `[[bindings]]`。纯场景入口不声明规则。加载场景时默认选主实例；在 GUI「事件目标实例」切换后，只装载该实例模型的规则，仍在已有的实例 Robot 上运行。静态实例没有 Robot，不回退到主实例。见[事件绑定用法](Introduce.md#事件绑定按键与相机)。
 
-独立碰撞演示：安装 `pymybot[mujoco]` 后，在仓库根目录启动：
+物理碰撞演示（`mujoco_collision_world.toml` / `collision_push.mt`）与抓取演示（`claw_world.toml` / `claw_block.toml`）已随物理引擎一起移除；结构实例的动作只驱动各自动作的视觉关节，不会推开会动的实体。
 
-```sh
-python -m pymybot gui --source filesystem --robot demos/sim_spider/spider_sim.sql --world demos/mujoco_collision_world.toml --module-path demos/sim_spider/modules --module-path tests/fixtures/basic
-```
-
-伏羲会自动挥手。用动作编辑器打开并运行 [`collision_push.mt`](../demos/collision_push.mt)，蜘蛛右前腿会推开花盆。伏羲的盘身使用固定碰撞外壳，手臂只驱动外观。普通场景不受影响。
+带 `motion` 驱动的行走示例见 [`demos/sim_hero`](../demos/sim_hero/README.md) 与 [`demos/sim_spider`](../demos/sim_spider/README.md)：动作脚本写 `motion.forward` / `steer.yaw_rate` 列，腿舵机只做步态视觉。
 
 可运行示例：[`multi_model_world.toml`](../demos/multi_model_world.toml) 直接引用 [`sim_spider/spider_world.toml`](../demos/sim_spider/spider_world.toml) 与 [`sim_planter/planter.toml`](../demos/sim_planter/planter.toml)。DNFS 联调时，把入口放在两份现存 spec 的共同上级目录（也可以同目录），并按实际目录调整 `model`；无需重新上传现存模型。
 
 ## 5. Snapshot v2 契约
 
-腿式 MuJoCo 快照另带顶层 `robot_geometry`：机身 `position`、`quat`、`size`（全边长），以及 `links` 中每个 `leg` / `role` 对应的胶囊体 `position`、`quat`、`radius`、`halfLength`。变换均为世界坐标（米、Y 向上、四元数 wxyz），半长不含半球，局部 -Z 端为远端。Qt 只做单位和基本几何轴转换，不再由舵机角重建髋和腿。云台仍是装饰。启用 `[physics.claw]` 后 `physicalClaws = true`，每腿增加 `palm`、`left`、`right` 三个几何体，Qt 不再画旧的装饰夹指。轻量引擎和旧快照不带该字段，沿用关节渲染；动态几何不参与 `scene_revision` 的判定。
+game 分支的快照不再包含 `robot_geometry`、`claws`、`instance_poses` 等物理求解器字段；3D 视图始终按 `scene` 与 `joints` 的关节数据渲染（包括 `articulatedParts` 分层部件）。`instance_joints`、`instance_world_poses` 仍输出结构化子世界的视觉姿态与关节角。
 
 现有字段全部保留（GUI 与 6 个测试文件依赖），**追加**两个字段：
 
@@ -498,7 +454,7 @@ python -m pytest tests/test_world_spec.py::test_the_example_matches_the_built_in
 | **P1 数据化** | 实现 spec 解析 + 严格校验 + 组件类型注册表 + `build_rig()`；常量搬进数据；`snapshot` v2 | `tests/test_sim*.py` 全绿；新增 `test_world_spec.py` 覆盖非法键/悬空引用/越界/`(bus,address)` 冲突 |
 | **P2 dnfs** | `dnfs.toml` 加 `world`，复用缓存/指纹/离线回退；spec 与 structure SQL 同样过静态门禁 | `tests/test_dnfs_source.py` 扩展；断网时回退到上次缓存 |
 | **P3 视图解耦** | QML `Repeater3D` 动态实例；相机按 props 渲染；删除 `spider_joint_args` | `test_gui_scene3d.py` / `test_sim_camera.py` 全绿；加一个⑥腿世界能渲染且相机可见新道具 |
-| **P4 物理可插拔** | 通用连杆/约束或接 MuJoCo | 已完成，见 §8.8 |
+| **P4 物理可插拔** | 通用连杆/约束或接 MuJoCo | 已完成（见 §8.8）；game 分支已整体移除物理引擎，改为纯表现层 + `motion` 驱动（§12） |
 
 回归基线文件（P0 前置）：`tests/test_sim.py`、`test_sim_physics.py`（8 项，含确定性）、`test_sim_camera.py`（4 项）、`test_sim_demo.py`（3 项）、`test_gui_scene3d.py`（2 项）、`test_gui_jointmap.py`（3 项）。建议新增 `tests/fixtures/sim_baseline.json` 保存中立姿态 + 一次 `step(1.0)` 后的 `snapshot()`，作为「一字节不变」的判定依据。
 
@@ -645,7 +601,7 @@ python -m pytest tests/test_world_spec.py::test_the_example_matches_the_built_in
 
 | # | 问题 | 我的建议 |
 | --- | --- | --- |
-| Q1 | v1 物理是否仍限定四足运动学？ | **已被 §4.2 与 §8.8 取代**：`[physics].backend` 可选 `kinematic` / `mujoco`，`[physics].model` 可选 `quadruped_kinematic` / `static_support`。当初限定四足是正确的起步选择，通用物理已按计划在 P4 落地。 |
+| Q1 | v1 物理是否仍限定四足运动学？ | **game 分支已移除物理引擎**：`[physics].backend` 只接受 `kinematic`，动作只驱动视觉；机身移动由 `motion` 驱动完成。 |
 | Q2 | P0 是「保留两份 world spec」还是「统一成 spider 一份」？ | ✅ **已决定并实施**（见 §8.2）：一个 rig 同时挂通用设备与 `sim://spider` 专用 PCA9685，总线路径决定命中谁。CLI 与 GUI 共用同一世界；CLI `run` 现在真的驱动关节（行为变化，已在 CHANGELOG 明说）。 |
 | Q3 | 同一 `0x40` 地址冲突怎么解？ | ✅ **已决定并实施**（见 §8.3）：设备严格绑定到自己的总线，HAL 按 `(kind, path, identity)` 查找，`0x40` 在 `sim://spider` 与 `sim://imu` 上是不同设备。手工 `attach()` 的共享设备仍按地址回退。 |
 | Q4 | 呈现参数（颜色/尺寸）是否也放 dnfs？ | **放**。纯数据无执行风险，但 QML delegate 必须内置，`primitive` 与 `color` 走枚举白名单，禁止任意 QML / mesh 路径。 |
@@ -661,8 +617,16 @@ P0–P4 均已落地。当前剩余事项与已知边界：
 
 | # | 事项 | 状态 |
 | --- | --- | --- |
-| 1 | 无腿世界的支撑高度 | 已核实：`_support_height()` 在无腿时返回 `ground_height`，无腿世界稳定贴地，不存在被 `stand_height` 顶起的问题 |
-| 2 | MuJoCo 物理参数 | **未标定**。质量、伺服增益、扭矩与接触参数仍是演示假设，未按真机测量；现有测试断言这些假设下的站立与抓取稳定性边界，不构成真机精度声明 |
-| 3 | 爪夹自主抓取 | 未实现。现有回归只覆盖「预置物块 → 夹紧 → 移位 → 释放」，不含自主寻物与对准 |
-| 4 | MuJoCo 第一人称抓图 | 需要可用的离屏 OpenGL 上下文；纯软件渲染环境下不可用，轻量后端不受影响 |
-| 5 | 真机与仿真结构漂移 | 见 [拓扑推导分析](sim-world-topology-analysis.md) §5。目前靠 `apply_structure` 的交叉校验暴露矛盾，`--sim` 运行模式仍是独立提案 |
+| 1 | 纯表现层动作 | 关节动作只更新视觉/快照；机身位移、转向、高度只由 `motion` 驱动设置（§4.5、§12） |
+| 2 | 物理引擎字段 | 已移除并在加载时严格拒绝：`backend="mujoco"`、`[physics.biped]`、`[physics.claw]`、`[physics.rigid_body]`、`chassis_*`、`servo_kp/kv`、`max_torque`、`[[instances]].rigid_body` |
+| 3 | 第一人称抓图 | 始终使用 Pillow 轻量相机，不需要 OpenGL |
+| 4 | 真机与仿真结构漂移 | 见 [拓扑推导分析](sim-world-topology-analysis.md) §5。目前靠 `apply_structure` 的交叉校验暴露矛盾，`--sim` 运行模式仍是独立提案 |
+
+---
+
+## 12. game 分支记录（移除物理引擎，纯表现层）
+
+- **移除**：`pymybot/mujoco_backend.py`、`pymybot/mujoco_camera.py`、`.[mujoco]` 可选依赖、`[physics].biped` / `[physics.claw]` / `[physics.rigid_body]` / `[[instances]].rigid_body` / `chassis_*` / 质量与伺服增益字段、`robot_geometry` / `claws` / `instance_poses` 快照字段以及 MuJoCo 专属 GUI 分支、演示与测试。
+- **动作语义**：`SimWorld.step` 只做关节按 `max_rate` 向目标插值（驱动快照与 3D 视觉）、纯视觉内部关节（`waist_*`、`attack_*`）计算、以及 `motion` 速度保持积分；不计算重力、支撑、倾斜、摩擦、接触或碰撞。关节动作不改变机身 `x/y/z/yaw/roll/pitch`。
+- **行走驱动**：`motion` 器件的 `+1` 前进 / `+3` 右向 / `+5` 偏航 / `+7` 高度寄存器是机身移动的唯一来源；`Motion.py` / `Steer.py` 扩展 `stop`/`halt` 一键清零。`demos/sim_hero` 与 `demos/sim_spider` 的动作脚本增加 `motion.forward` / `steer.yaw_rate` 列，`demos/sim_spider/scripts/walk-drive.mt` 与 `spider_scene.sql` 的 Daemon 演示驱动行走。
+- **测试**：`test_sim_physics.py` / `test_sim_physics_generic.py` 改为验证动作无物理效果；`test_world_spec.py` 验证旧物理字段严格拒绝；`test_sim_scscl.py` 验证英雄行走/转向/攻击纯视觉与 `motion`/`steer` 驱动；删除 `test_sim_mujoco.py` / `test_sim_biped.py`。

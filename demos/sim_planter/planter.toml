@@ -33,18 +33,9 @@ yaw = 0.0
 roll = 0.0
 pitch = 0.0
 
-# 独立轻量预览保持静止。刚体尺寸取自 view.pot，质量和摩擦仅作演示，未实测。
+# 表现层静态摆放，无物理模拟；刚体与碰撞字段已移除。
 [physics]
 model = "static_support"
-
-[physics.rigid_body]
-motion = "dynamic"
-shape = "cylinder"
-size = [0.05, 0.24] # 半径、全高（米），叶片不参与碰撞
-center = [0.0, 0.12, 0.0]
-mass = 0.35
-friction = 0.6
-rolling_friction = 0.010 # 滚动阻力长度（米），侧倒后逐渐停下
 
 # 没有关节。传感器走设备注册表，不走关节表。
 [[devices]]

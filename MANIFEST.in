@@ -20,12 +20,17 @@ include demos/*.sh
 include demos/multi_model_world.toml demos/autonomous_fuxi_world.toml demos/camera_calibration_world.toml
 include demos/instance_events_world.toml demos/sim_fuxi/pose.mt
 include demos/weather_world.toml demos/sim_spider/modules/RainSensor.py
-include demos/claw_world.toml demos/claw_block.toml
-include demos/mujoco_collision_world.toml demos/collision_push.mt
+include demos/sim_hero/hero.toml demos/sim_hero/hero_sim.sql demos/hero_world.toml
+include demos/sim_hero/scripts/walk.mt demos/sim_hero/scripts/left-turn.mt
+include demos/sim_hero/scripts/right-turn.mt demos/sim_hero/scripts/attack.mt
+include demos/sim_hero/scripts/stand.mt
 include demos/sim_fuxi/fuxi.toml demos/sim_fuxi/fuxi.sql demos/sim_fuxi/autonomous.sql demos/sim_fuxi/_wave.mt
 include demos/sim_planter/planter.toml
 include demos/sim_spider/README.md demos/sim_spider/spider_sim.sql demos/sim_spider/spider_world.toml
-include demos/sim_spider/modules/Camera.py demos/sim_spider/scripts/snap.mt
+include demos/sim_spider/spider_scene.sql
+include demos/sim_spider/modules/Camera.py demos/sim_spider/modules/Motion.py
+include demos/sim_spider/modules/Steer.py demos/sim_spider/scripts/snap.mt
+include demos/sim_spider/scripts/walk-drive.mt demos/sim_spider/scripts/walk-fl.mt
 include pymybot/py.typed
 recursive-include pymybot/gui/assets *.svg *.qml
 include .github/CONTRIBUTING.md

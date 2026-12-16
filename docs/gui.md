@@ -49,11 +49,11 @@ scene has most of the window. Use **展开设置** or **展开对话** to open e
   `[view.body]`/`[view.sensor_pod]`/`[view.gimbal]` tables, so moving a part in
   the spec moves it in the view; the QML defaults only apply when a world
   declares no view parts. `MYBOT_GUI_3D=0` or a headless/offscreen Qt platform
-  degrades it to a placeholder. A world using the optional MuJoCo backend
-  (`[physics].backend = "mujoco"`, needs `.[mujoco]`) renders the solved
-  chassis, link and finger transforms instead of joint-driven geometry; its
-  first-person captures additionally need an offscreen OpenGL context, while
-  the default light backend has no such requirement.
+  degrades it to a placeholder. Joint-driven geometry (including layered
+  `[view.articulated_parts]` nodes) is the only rendering path; the MuJoCo
+  solver-capsule branch and `robot_geometry`/`claws` snapshot fields are gone
+  in the game branch. The first-person camera always uses the lightweight
+  Pillow renderer.
 - **Hardware tree** — variables, driver type, configured metadata and activation status.
   Selecting a trusted SQL structure or restoring the configured selection activates
   it in the GUI backend, without a model or chat. F5 reloads it. Switching structures

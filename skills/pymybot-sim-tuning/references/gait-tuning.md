@@ -1,52 +1,67 @@
-# 仿真步态调优实战参考
+# 仿真动作与驱动调优参考（game 分支，纯表现层）
 
-Source: 运动学与支撑模型以 `pymybot/sim.py`（`SimWorld._advance` / `_leg_support` / `_planted` / `_foot` / `joint_max_rate`）为准；结构与关节/舵机约束以 `pymybot/world_spec.py`、`demos/sim_spider/spider_sim.sql`、`demos/sim_spider/spider_world.toml` 为准；真实驱动链路见 `pymybot/robot.py` 与 `tests/fixtures/basic`；示例步态见 [`demos/sim_spider/scripts/walk-fl.mt`](../../../demos/sim_spider/scripts/walk-fl.mt)。
+Source: 表现层插值与驱动语义以 `pymybot/sim.py`（`SimWorld._advance` / `_advance_joints` / `_update_visual_aux` / `command_velocity` / `MotionSim`）为准；结构与舵机约束以 `pymybot/world_spec.py`、`demos/sim_spider/spider_sim.sql`、`demos/sim_hero/hero_sim.sql` 及对应 world spec 为准；真实驱动链路见 `pymybot/robot.py` 与 `tests/fixtures/basic`；示例动作见 [`walk-fl.mt`](../../../demos/sim_spider/scripts/walk-fl.mt)、[`walk-drive.mt`](../../../demos/sim_spider/scripts/walk-drive.mt)、[`walk.mt`](../../../demos/sim_hero/scripts/walk.mt)。
 
 ## 1. 模型里必须知道的事实
 
-### 1.1 舵机指令 → 关节值
+### 1.1 舵机指令 -> 关节值
 
-结构 SQL 的 `Servo` 行按 `Servo.lua` 处理舵机指令 `c`：
+结构 SQL 的 `Servo` 行按 `Servo.lua` 处理指令 `c`：
 
 1. `a = c + offset`；
 2. 钳位到 `[abs(min), abs(max)]`（`min` 为 `-` 时按 0）；
 3. 若 `max < 0`：`a = 180 - a`；
 4. 再钳位到 `[0, 180]`。
 
-`PCA9685.lua` 把角度转成 12 位 off 计数，`PCA9685Sim.off_to_angle` 再解码回关节目标（约 ±0.1° 量化误差）。世界 spec 中 `mirror = true` 的关节在运动学里会用 `_commanded()`/`_driven()` 再还原安装方向；`neutral` 是静止角，实际位移是 `commanded - neutral`。
+`PCA9685.lua` 把角度转成 12 位 off 计数，`PCA9685Sim.off_to_angle` 解码回关节目标（约 ±0.1° 量化误差）；SCSCL 路径把 `0..1023` 映射到 `0..180°`（512 ≈ 90°）。世界 spec 里 `mirror = true` 的关节在运动学中按 `_commanded()`/`_driven()` 还原安装方向；`neutral` 是静止角。
 
-对示例蜘蛛：`s1/s5` 的 `max=90`，`s3/s7` 的 `max=-90`（反向），因此四条腿的髋指令有效范围都是 `0..90`，写 `>90` 会全部钳成 90；大腿 `s2/s4/s6/s8` 的中立角为 0，正值抬腿。
+示例蜘蛛：`s1/s5` 的 `max=90`，`s3/s7` 的 `max=-90`（反向），髋指令有效范围都是 `0..90`；大腿 `s2/s4/s6/s8` 中立角 0，正值表示抬腿。示例英雄：6 路 SCSCL 位置 512 对应 90°，`waist_roll`/`attack_*` 为纯视觉内部关节。
 
-### 1.2 运动学与支撑模型（kinematic 后端）
+### 1.2 动作语义：纯视觉，不产生物理效果
 
-`pymybot/sim.py`：
+本分支没有物理引擎（旧 `mujoco_backend` / `mujoco_camera`、`[physics.biped]`、`[physics.claw]`、`[physics.rigid_body]` 已移除，旧字段会在加载 world 时被严格拒绝）：
 
-- 髋摆角 `theta = commanded - neutral`；大腿抬升 `elevation = _thigh_lift(thigh, spec)`；`phi = splay + elevation`。
-- 脚在身体系的位置：
-  - `x` 在摆髋时**不变**（公式里只有 `hip_x + reach*cos(yaw)`）；
-  - `z` 变化 `-body_drop * sin(theta)`，所以**减小髋指令（从 90 往下）让脚相对身体向后（+z）移动**，着地脚会推机体向前（-z）。
-- 单腿支撑高度：
+- `SimWorld.step(dt)` 只按子步把关节 `joints[i]` 以 `joint_max_rate(i)` 向 `targets[i]` 插值；目标由舵机/驱动写入；
+- 视觉内部关节（`waist_roll`、`waist_pitch`、`attack_*`）由表现层根据关节目标计算（例如 `waist_roll = 0.20 * (左髋 - 右髋)`，双腿同时下蹲触发约 0.88 s 的长矛突刺时间线）；
+- 机身 `x/y/z/yaw/roll/pitch` 不因关节动作改变；`roll/pitch` 保持初始值，没有重力、支撑高度、倾侧、脚底摩擦/扭转、接触或碰撞；
+- 机身移动只来自模拟器专用 `motion` 器件：在 `sim://` 总线上的 I2C 访问写保持量，写入后每个子步积分；写 `0` 清除对应轴，或 `motion.stop`/`steer.stop` 清零速度/偏航。
 
-```text
-height = stand_height
-       - body_drop * (1 - cos(theta))
-       - limb * (cos(splay) - cos(splay + elevation))
+### 1.3 `motion` 寄存器
+
+大端有符号 16 位，`100` 计数/单位，相对 `base`（默认与 `address` 相同，如 `0x30`）：
+
+| 相对寄存器 | 含义 | 驱动参数（`Motion.py` / `Steer.py`） |
+| --- | --- | --- |
+| `base+1` | 前进速度 m/s（世界 +X 基向量按当前 yaw 投影） | `motion.forward` / `speed` / `walk` |
+| `base+3` | 右向速度 m/s | `motion.right` |
+| `base+5` | 偏航角速度 deg/s（正=左转，内部换算 rad/s） | `steer.yaw_rate` / `turn` / `left` / `right`，或 `motion.yaw_rate`/`turn` |
+| `base+7` | 离地高度 m（直接设置 `y = ground_height + height`，不改 `vy`） | `motion.height` |
+
+- `MotionSim._encode/_decode` 负责 100 倍缩放与 16 位补码；写入钳位到器件的 `max_speed` / `max_yaw_rate`；
+- `command_velocity(forward=..., right=..., yaw_rate=...)` 在写入时按当前 `world.yaw` 把机体前向/右向换算成世界系 `(vx, vz)` 并保存保持量；转向改变朝向后，若还要沿新朝向前进，应再次写 `motion.forward`（或每行同时写）；
+- `Motion.py` 只写动作里出现的轴，缺省列不会清除其他驱动持有的轴；`stop = 1`（或 `halt = 1`）一次清零 `+1/+3/+5`，不动 `+7`；`Steer.py` 的 `stop`/`halt` 只清零 `+5`；
+- 线性位移：`forward_dist = dx·cos(yaw) + dz·sin(yaw)`，`side = -dx·sin(yaw) + dz·cos(yaw)`；转向角 `dyaw = yaw_rate(rad/s) × 保持时间`（若持续写同一偏航量）。
+
+### 1.4 结构 SQL 中绑定 motion 驱动
+
+`hero_sim.sql` 与 `spider_scene.sql` 中示例：
+
+```sql
+CREATE TABLE I2C (name String, path String, proto String);
+INSERT INTO I2C (name, path, proto) VALUES ('i2c-hero', 'sim://hero', 'sim');
+CREATE TABLE Motion (name String, I2C String, address String, path String);
+INSERT INTO Motion (name, I2C, address, path)
+  VALUES ('motion', '$i2c-hero', '0x30', 'sim://hero');
+CREATE TABLE Steer (name String, I2C String, address String, path String);
+INSERT INTO Steer (name, I2C, address, path)
+  VALUES ('steer', '$i2c-hero', '0x30', 'sim://hero');
 ```
 
-  它被钳在 `[0.03*scale, 0.30*scale]`。髋偏离中立角也会降低支撑高度！如果一条腿髋角比其它站立腿大太多，支撑高度差超过 `stance_tolerance`（默认 0.003 m）时，`_planted()` 会把站立的腿误判成离地，导致推进/旋转异常。
-
-- `_support_height()`：`quadruped_kinematic` 取所有腿平均；`static_support` 取最大。`_planted()` 用 `_leg_support(i) >= support_height - stance_tolerance` 判定。
-- 着地腿用 `_solve_twist()` 解算刚体平移和 yaw：着地脚相对身体向后扫，机体向前（-z）；不对称的脚位移会产生 yaw 漂移。
-- 关节目标变化速度由 `joint_max_rate(index)` 限制：优先该关节 `[[joints]].max_rate`，否则 `[physics].max_rate`（示例蜘蛛 180 deg/s）；目标跳变超过限速时实际关节会滞后。
-
-### 1.3 两后端差异
-
-- `kinematic`：上面的解析模型，确定且快，适合批量搜索。
-- `mujoco`：真实刚体动力学；kinematic 里能走的步态（尤其只留下对角双腿支撑的 trot）在 MuJoCo 里可能因无平衡控制而原地不动或摔倒。改脚本前先确认目标场景 `[physics].backend`；`demos/sim_spider/spider_world.toml` 默认 kinematic。
+`path` 列传给 `Motion.py`/`Steer.py`；未提供时驱动默认 `sim://spider`（蜘蛛示例依赖该默认值，或显式加法 `path String` 更稳妥）。world spec 必须声明匹配的 `motion` 器件（`path` 必须是 `sim://`，`base`/`max_speed`/`max_yaw_rate` 可调）。
 
 ## 2. 可复现的评估工装骨架
 
-核心不是直接读脚本求导，而是复用真正的 `SimWorld`。下面是搜索阶段用的精简流程（评估时把速率/角度语义对齐）：
+复用真实的 `SimWorld`，同时驱动关节与 motion 器件（评估时把速率/角度语义对齐）：
 
 ```python
 import math
@@ -54,116 +69,88 @@ from pathlib import Path
 from pymybot.world_spec import load_world_spec, apply_structure
 from pymybot.sim import build_rig_from_spec
 
-root = Path(".")
-demo = root / "demos" / "sim_spider"
-sql = (demo / "spider_sim.sql").read_text(encoding="utf-8")
-spec = apply_structure(load_world_spec(demo / "spider_world.toml"), sql)
+spec = apply_structure(load_world_spec("demos/sim_spider/spider_world.toml"),
+                       Path("demos/sim_spider/spider_sim.sql").read_text(encoding="utf-8"))
+rig = build_rig_from_spec(spec)
+world = rig.world
+motion = rig.device("i2c", 0x30, "sim://spider")
 
-# 舵机名 -> 结构 max（按 spider_sim.sql）与关节下标
-MAXES = {"s1": 90, "s3": -90, "s5": 90, "s7": -90, **{f"s{i}": 180 for i in (2,4,6,8,9,10,11,12,13,14)}}
-NAMES = [f"s{i}" for i in range(1, 15)]
+def word(value):
+    raw = int(round(value * 100.0)) & 0xFFFF
+    return [raw >> 8, raw & 0xFF]
 
-def to_joint(name, command):
-    mx = MAXES[name]
-    a = max(0.0, min(abs(mx), float(command)))
-    if mx < 0:
-        a = 180.0 - a
-    a = max(0.0, min(180.0, a))
-    # 可省略 PCA9685 量化，或用 floor((0.5+2*a/180)*4096/20) 再解码
-    return a
-
-def run_rows(rows, delays_ms, cycles=50, discard=5):
-    rig = build_rig_from_spec(spec)  # 注意：apply_structure 后的 spec 不再传 structure
-    w = rig.world
-    idx = {name: w.shape.joint_index(name) for name in NAMES}
-    def apply(row):
-        for name, cmd in zip(NAMES, row):
-            w.set_joint(idx[name], to_joint(name, cmd))
-    apply(rows[0])
-    marks = []
-    for cyc in range(cycles):
-        x0, z0 = w.x, w.z
-        for i, (row, delay) in enumerate(zip(rows, delays_ms)):
-            if not (cyc == 0 and i == 0):
-                apply(row)
-            w.step(delay / 1000.0)
-        if cyc >= discard:
-            marks.append((x0 - w.x, z0 - w.z, math.degrees(w.yaw)))
-    # 每周期位移 = sum(-dz)/len；同时记录 w.roll/pitch/y 峰值
-    return marks
+# 示例：前进 0.4 m/s，同时把关节目标设为某个动作行
+world.set_joint(0, 58)
+motion.i2c_write(0x30, [0x31, *word(0.40)])
+for _ in range(60):
+    world.step(1 / 60)
+# 数值：world.x / world.z / world.yaw；保持量：world._motion_hold
+motion.i2c_write(0x30, [0x31, *word(0.0)])  # 清除前进保持
 ```
 
 要点：
 
-- 直接调用 `world.step(delay)` 复刻节拍；真实运行中每行还有驱动调用开销，最后要用 `Robot` 复核。
-- 每个候选都从干净世界开始；至少 50–100 周期才能发现慢性 yaw 漂移/发散。
-- 诊断时打印 `w.targets` vs `w.joints`、`w._planted()`、`w._foot(k)`；如果着地集合里出现比抬起腿更低的支撑，检查髋幅度导致的高度差。
+- 直接调用 `world.step(delay)` 复刻节拍；真实运行中每行还有驱动调用开销，最后要用 `Robot` 复核；
+- 每个候选都从干净世界开始；比较关节 `world.joints` 是否跟随目标（受 `max_rate` 限制）；
+- 用 `world.snapshot()["scene"]` / `joints` 检查视觉角度，不要把旧 `_planted()` / `_leg_support()` / `_tilt()` 当作评估目标（这些物理方法已移除）。
 
-## 3. 波 gait 参数化模板
+## 3. 视觉步态与驱动参数模板
 
-四腿 wave gait（相位差 90°，同一时刻一条腿摆动）的生成方式：
+四腿 wave gait（相位差 90°，同一时刻一条腿摆动）的视觉生成方式：
 
 ```text
-N 行/周期，行延时 = T/N；四腿相位 p[leg] ∈ {0, 0.25, 0.5, 0.75}
+N 行/周期，行延时 = T/N；四腿相位 p[leg] = {0, 0.25, 0.5, 0.75}
 对每行 k、每条腿：
   u = (k/N - p[leg]) % 1
   if u < swing_frac:          # 摆动（默认 0.25）
     phi = u / swing_frac      # 0..1
-    hip = low + (high-low) * 线性/smooth(phi)   # 低→高，脚向前复位
-    thigh = lift * 梯形或正弦包络              # 抬腿
-  else:                       # 支撑
+    hip = low + (high-low) * smooth(phi)   # 脚前摆（低->高）
+    thigh = lift * 包络(phi)               # 抬腿
+  else:                       # 支撑期视觉
     phi = (u - swing_frac) / (1 - swing_frac)
-    hip = high - (high-low) * phi             # 高→低，脚后蹬推机体
+    hip = high - (high-low) * phi          # 高->低
     thigh = 0
 ```
 
-`high` 取不超过 `abs(max)` 的值（蜘蛛 90），`low = high - dtheta` 不低于 0。腿的相位顺序可以尝试全部排列（固定第一条避免循环等价重复）；顺序会影响直行性/姿态。
+`high` 取不超过 `abs(max)` 的值（蜘蛛 90），`low = high - dtheta` 不低到 0。相位顺序可以尝试排列（固定第一条避免循环等价）；顺序会影响视觉节奏与脚本观感。
 
 ### 推荐搜索范围（示例蜘蛛）
 
 | 参数 | 试过范围 | 经验 |
 | --- | --- | --- |
-| `N` 行/周期 | 8 / 10 / 12 / 16 | 16 最平滑、速度最好；8 行太粗且在真实链路里每行调用开销占比更高 |
-| `T` | 0.4–1.2 s | 太短会撞上 `max_rate`（180°/s），太长则单位时间步数太少 |
-| `dtheta` | 10–44° | 超过约 32–36° 时支撑高度差容易让 `_planted()` 误判；先从 24–32° 扫 |
-| `lift` | 18–30° | 必须让摆动腿的支撑高度低于 `stance - tolerance`；26° 清晰可见且稳定 |
-| 腿序 | 24 排列（固定 rb 后 6 种） | 示例中 `rb → rf → lb → lf` 速度/直行综合最好 |
-| 包络 | 梯形/正弦/平台 | 离散采样下梯形/平台通常比正弦推进更足 |
+| `N` 行/周期 | 8 / 10 / 12 / 16 | 16 行视觉更平滑，单行延时 50 ms；行太少在真实链路里驱动调用开销占比更高 |
+| `T` | 0.4–1.2 s | 太短会导致相邻目标跳变受 `max_rate` 180°/s 限制而滞后；太长则循环节奏拖沓 |
+| `dtheta` | 10°–36° | 先取 24°–32°，避开 `[0, abs(max)]` 边界 |
+| `lift` | 18°–40° | 视觉清晰即可；26° 在演示中较平滑 |
+| 腿序 | 24 排列（固定首条 6 种） | 示例按 `rb -> rf -> lb -> lf`，节奏均匀 |
+| 包络 | 梯形/正弦/平台 | 离散采样下梯形/平台通常更平滑 |
+| `motion.forward` | 0.2–1.0 m/s（受 `max_speed` 钳位） | 与步态周期匹配；`walk-drive.mt` 取 0.40，`hero/walk.mt` 取 0.33 |
+| `steer.yaw_rate` | ±5–30 °/s | 目标角度 = 角速度 × 有效时间，示例英雄 `±10°/s × 1.44 s ≈ 15°` |
 
 评分示例（按稳态每周期平均）：
 
 ```text
-speed = mean(-dz) / (T)
-lat   = |mean(-dx)| / T
-score = speed - 0.5*lat - 0.03*|yaw_end| - 惩罚(roll/pitch/y_range 超阈值)
+forward = mean(dx*cos(yaw0) + dz*sin(yaw0)) / T
+lat     = |mean(-dx*sin(yaw0) + dz*cos(yaw0))| / T
+dyaw    = remainder(yaw_end - yaw0)
+score   = 目标位移/转角达成 - 0.5*lat - 0.03*|yaw 残差| - 惩罚(残留速度/关节滞后/超限)
 ```
 
-不要只看 `speed`：优化中曾出现更大的 `dtheta` 让 yaw/roll 发散或依赖错误着地判定；把稳定性作为硬约束/惩罚。
+不要只追求速度：还要检查动作视觉是否自然、末行是否清零、`stand.mt` 是否同时清除前进与转向保持。
 
-## 4. `walk-fl.mt` 实战案例
+## 4. `walk-fl.mt` / `walk-drive.mt` / 英雄 `walk.mt` 案例
 
-### 旧脚本（8 行 × 60 ms）
-
-- 髋指令包含 `94, 98, 102`，超过 `s1/s5` 的 90 上限；`s3/s7` 反向安装同样被钳到 90。
-- 实际有效髋摆幅只有约 12°，加上落地/抬腿边界不干净，稳态约 `3.05 cm/周期`、`0.064 m/s`（理想仿真）。
-- 每行重复写云台 `s9/s10` 和爪夹 `s11..s14`，真实 `Robot.run` 下每轮 120 次驱动调用额外拖慢节拍。
-
-### 新脚本（16 行 × 50 ms = 0.8 s）
-
-- 腿序 `rb → rf → lb → lf`；髋 `[58, 90]`（`dtheta = 32°`）；抬腿大腿 26°；梯形包络。
-- 只写 `s1..s8`（髋+大腿）；云台/爪夹由其它动作或初始姿态决定。
-- 整数化后 100 周期仿真：约 `6.5 cm/周期`、`0.082 m/s`；稳态 `x` 漂移很小，最大 roll ≈ `0.52°`、pitch ≈ `0.09°`，高度波动约 `9 mm`。
-- 真实 `Robot.from_file + Robot.run` 链路（解释执行）每周期约 `0.057–0.065 m`，比旧脚本约 `0.031 m/周期` 明显提升；墙钟每轮约 1 s（理想 0.8 s + 驱动调用开销）。
-
-新脚本内容可直接看 [`demos/sim_spider/scripts/walk-fl.mt`](../../../demos/sim_spider/scripts/walk-fl.mt)。
+- `demos/sim_spider/scripts/walk-fl.mt`：16 行 × 50 ms = 0.8 s，腿序 `rb -> rf -> lb -> lf`，髋 `[58, 90]`（`dtheta = 32°`），抬腿大腿 26°，只写 `s1..s8` 与 `spk.delay`。**只写动作、不产生位移**。
+- `demos/sim_spider/scripts/walk-drive.mt`：在同样的步态行上增加 `motion.forward` 列（0.40 m/s），末行 `motion.forward = 0`。`spider_scene.sql` 的 Daemon 周期执行它，步态视觉 + 驱动位移。
+- `demos/sim_hero/scripts/walk.mt`：6 路 SCSCL 步态视觉 + `motion.forward = 0.33`，末行停步归零；`left-turn.mt`/`right-turn.mt` 增加 `steer.yaw_rate = ±10°/s`，末行清零；`stand.mt` 同时清零 `motion.forward/right` 与 `steer.yaw_rate`；`attack.mt` 只驱动视觉内部关节与腿部姿态，不改机身位姿。
 
 ## 5. 定稿检查清单
 
 1. [ ] 所有舵机指令在 `[abs(min), abs(max)]` 内，反向安装列已按驱动语义核对。
-2. [ ] 抬腿阈值：`_planted()` 中只排除当前摆动腿（或预期的摆动组）。
-3. [ ] 目标变化速率 ≤ 各关节 `joint_max_rate()`（`[[joints]].max_rate` 或 `[physics].max_rate`）。
-4. [ ] 50+ 周期仿真：前进明显、横向/ yaw 漂移可接受、roll/pitch/高度波动稳定。
-5. [ ] 循环首尾连续（Daemon 重复执行无跳变）；必要时保留 `spk.delay` 节拍列。
-6. [ ] 用真实 `Robot` 链路跑至少 2–3 周期，确认实际位移与耗时；去掉无关驱动列。
+2. [ ] 需要位移的脚本已声明/使用 `motion` / `steer` 驱动列；不需要位移的纯动作脚本不含驱动列。
+3. [ ] 目标变化速率不超过各关节 `joint_max_rate()`（`[[joints]].max_rate` 或 `[physics].max_rate`）。
+4. [ ] 50+ 周期仿真：位移/转角与 `motion` 参数一致、无残留 `_motion_hold`、关节平滑跟随、视觉范围合理。
+5. [ ] 循环首尾连续（Daemon 重复执行无跳变）；必要时保留 `spk.delay`/`beat.delay` 节拍列。
+6. [ ] 用真实 `Robot` 链路跑至少 2–5 周期，确认实际位移与耗时；去掉无关驱动列。
 7. [ ] `python -m pymybot check --robot <sql> --input <mt> --module-path ... --module-path ...` 通过。
-8. [ ] 目标场景若是 MuJoCo，单独在 MuJoCo 后端验证；不要用 kinematic 结果代替。
+8. [ ] 相关 `tests/test_sim_physics.py`、`tests/test_sim_motion.py`、`tests/test_sim_scscl.py`、`tests/test_sim_demo.py` 通过。

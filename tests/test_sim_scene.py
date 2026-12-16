@@ -59,7 +59,7 @@ yaw_deg = 30
     pytest.importorskip("PySide6")
     np = pytest.importorskip("numpy")
     from pymybot.gui.scene3d import _scene_instances
-    from pymybot.mujoco_camera import _part_transforms
+    from pymybot.sim import articulated_part_transforms as _part_transforms
     qt = {p["id"]: p for p in _scene_instances([item])[0]["parts"]}
     for part, pos, rot in _part_transforms(nodes, ()):
         q = qt[part["id"]]
@@ -72,7 +72,7 @@ def test_structured_spider_instance_drives_pose_and_joints_in_both_views():
     pytest.importorskip("PySide6")
     np = pytest.importorskip("numpy")
     from pymybot.gui.scene3d import _articulated_transforms
-    from pymybot.mujoco_camera import _part_transforms
+    from pymybot.sim import articulated_part_transforms as _part_transforms
 
     spec = load_world_spec(CALIBRATION.parent / "hero_world.toml")
     rig = build_rig_from_spec(spec)
@@ -104,11 +104,11 @@ def test_structured_spider_instance_drives_pose_and_joints_in_both_views():
 
     live = _articulated_transforms(
         nodes, {"joints": snap["instance_joints"]["spider"], "t": snap["t"]})
-    mujoco = {part["id"]: (pos, rot) for part, pos, rot in
-              _part_transforms(nodes, snap["instance_joints"]["spider"], snap["t"])}
-    assert set(live) == set(mujoco) == visible
+    expected = {part["id"]: (pos, rot) for part, pos, rot in
+                _part_transforms(nodes, snap["instance_joints"]["spider"], snap["t"])}
+    assert set(live) == set(expected) == visible
     for ident, transform in live.items():
-        position, rotation = mujoco[ident]
+        position, rotation = expected[ident]
         np.testing.assert_allclose([value / 1000.0 for value in transform["position"]],
                                    position, atol=1e-6)
         w, x, y, z = transform["quat"]
@@ -139,7 +139,7 @@ def test_structured_spider_mirrored_hips_splay_outward():
     reading; the rendered hip axis must not undo it again, or those two legs
     swing inward while rb/lf swing outward for the same stand command."""
     pytest.importorskip("numpy")
-    from pymybot.mujoco_camera import _part_transforms
+    from pymybot.sim import articulated_part_transforms as _part_transforms
 
     demo = Path(__file__).resolve().parents[1] / "demos"
     rig = build_rig_from_spec(load_world_spec(demo / "hero_world.toml"))
@@ -163,7 +163,7 @@ def test_passive_structured_spider_accepts_a_cube_gimbal_placeholder():
     old placeholder). A structured passive instance still expands the two-axis
     gimbal assembly and drops the placeholder part, matching the active view."""
     np = pytest.importorskip("numpy")
-    from pymybot.mujoco_camera import _part_transforms
+    from pymybot.sim import articulated_part_transforms as _part_transforms
     from pymybot.world_spec import parse_world_spec
 
     demo = Path(__file__).resolve().parents[1] / "demos"
@@ -359,7 +359,6 @@ scale = 0.5
     for _ in range(120):
         world.step(1 / 60)
     assert world.y == pytest.approx(0.06, abs=0.005)
-    assert world._support_height() == pytest.approx(0.06)
     snapshot = world.snapshot()
     assert snapshot["scene"]["scale"] == 0.5
     leg = snapshot["scene"]["legs"][0]
@@ -409,8 +408,9 @@ def test_the_qml_draws_the_legs_the_world_sends():
     from pathlib import Path
     qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
            / "robot_scene.qml").read_text(encoding="utf-8")
-    assert "model: view.solved ? 0 : view.sceneLegs.length" in qml
-    assert "view.robotGeometry.links.length" in qml
+    assert "model: view.sceneLegs.length" in qml
+    assert "robotGeometry" not in qml
+    assert "view.solved" not in qml
     assert "!view.articulatedPrimary" in qml
     assert "view.sceneLegs[index]" in qml
     # The old literals: a fixed leg count and an inline mount table.

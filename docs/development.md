@@ -26,29 +26,17 @@ python -m venv .venv
 
 Use the platform paths under Windows (`.venv\Scripts\pip`).
 
-### Optional MuJoCo physics
+### Presentation-only simulation (game branch)
 
-The simulator runs on a light kinematic model by default and needs no extra
-dependency. A world may instead ask for the optional MuJoCo backend:
+The physics engine was removed in the `game` branch: there is no `mujoco`
+extra, no `[physics].biped` / `[physics.claw]` / `[physics.rigid_body]` schema,
+and `[physics].backend` accepts only `kinematic`. Legacy MuJoCo fields are
+rejected explicitly when a world is loaded.
 
-```sh
-.venv/bin/pip install -e ".[mujoco]"
-```
-
-```toml
-[physics]
-backend = "mujoco"   # omit, or "kinematic", for the lightweight model
-```
-
-- A world that names `mujoco` while the dependency is missing fails with an
-  explicit error. It never falls back to `kinematic` on its own.
-- MuJoCo steps at `1 / max(500, substep_hz)`; the 500 Hz floor is a numerical
-  stability setting and does not change the outer `dt`.
-- First-person captures on the MuJoCo backend need an offscreen OpenGL context.
-  The light backend renders with Pillow and has no such requirement.
-- Masses, servo gains, torque limits and contact parameters in the shipped
-  examples are demonstration assumptions, not measurements. Treat a MuJoCo
-  result as a plausibility check, not as a prediction of physical accuracy.
+Joint actions animate the 3D model and snapshot only; they never move, tilt or
+fall the body. Walking and turning are driven by simulator-only drivers
+(`Motion.py` / `Steer.py` writing the world `motion` device on a `sim://` bus).
+First-person captures always use the Pillow camera and need no OpenGL context.
 
 ## Everyday commands
 

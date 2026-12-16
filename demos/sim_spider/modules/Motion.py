@@ -6,11 +6,13 @@ this driver at the device address; the driver never touches real hardware
 because the HAL routes ``sim://`` to the in-process simulation world.
 
 Registers are big-endian signed 16-bit, scaled by 100: ``base+1`` forward
-speed (m/s), ``base+3`` lateral speed +right (m/s), ``base+7`` clearance above
-the support surface (m). This driver accepts the physical units directly and
-converts. It only writes the axes present in an action, so a separate
-``Steer.py`` (``base+5`` yaw rate, deg/s) can hold the heading at the same
-time; the legacy ``yaw_rate`` / ``turn`` parameters are still accepted here.
+speed (m/s), ``base+3`` lateral speed +right (m/s), ``base+5`` yaw rate
+(deg/s), ``base+7`` clearance above the ground (m). This driver accepts the
+physical units directly and converts. It only writes the axes present in an
+action so a separate ``Steer.py`` can hold the heading at the same time; the
+legacy ``speed`` / ``walk`` and ``yaw_rate`` / ``turn`` aliases are accepted.
+Pass ``stop = 1`` (or ``halt = 1``) to clear forward, lateral and yaw holds in
+one call without touching the height register.
 """
 
 
@@ -49,7 +51,12 @@ class Driver:
     def call(self, data):
         if self.fd < 0:
             return {"result": "ERR", "message": "Motion bus not opened (build first)"}
-        forward = data.get("forward", data.get("speed"))
+        if data.get("stop") or data.get("halt"):
+            self._write(self.base + 1, 0.0)
+            self._write(self.base + 3, 0.0)
+            self._write(self.base + 5, 0.0)
+            return {"result": "OK", "forward": 0.0, "right": 0.0, "yaw_rate": 0.0}
+        forward = data.get("forward", data.get("speed", data.get("walk")))
         right = data.get("right")
         yaw = data.get("yaw_rate", data.get("turn"))
         # Write only the axes named by this action. Writing defaults would

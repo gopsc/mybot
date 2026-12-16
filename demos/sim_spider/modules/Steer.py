@@ -12,9 +12,11 @@ Parameters (physical units, deg/s):
 - ``yaw_rate`` or ``turn``: signed rate, positive = left
 - ``left`` / ``right``: unsigned convenience rates; ``left - right`` is used
   when neither ``yaw_rate`` nor ``turn`` is present
+- ``stop = 1`` (or ``halt = 1``): clear only the yaw hold
 
-``Motion.py`` controls forward/lateral speed and only writes the axes named in
-an action, so both drivers can hold their own axes at the same time.
+``Motion.py`` controls forward/lateral speed and height and only writes the
+axes named in an action, so both drivers can hold their own axes at the same
+time.
 """
 
 
@@ -61,6 +63,9 @@ class Driver:
     def call(self, data):
         if self.fd < 0:
             return {"result": "ERR", "message": "Steering bus not opened (build first)"}
+        if data.get("stop") or data.get("halt"):
+            self._write(self.base + 5, 0.0)
+            return {"result": "OK", "yaw_rate": 0.0}
         rate = self._rate(data)
         self._write(self.base + 5, rate)
         return {"result": "OK", "yaw_rate": rate}
