@@ -10,7 +10,7 @@ primary = "hero"
 [view]
 background_color = "#a7a5a0"
 camera_distance = 4.4
-camera_height = 0.85
+camera_height = 0.65
 camera_pitch = -8.0
 
 # The hero is a two-legged character; its structure SQL owns the SCSCL bus.

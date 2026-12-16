@@ -374,12 +374,13 @@ def test_orbit_camera_stays_above_ground(monkeypatch):
 
     # Zooming out at the limit and panning down must also respect the floor.
     camera.setProperty("z", 4000)
+    assert camera.property("z") == pytest.approx(root.property("maxCameraDistance"))
     assert camera.property("scenePosition").y() == pytest.approx(2, abs=0.002)
     orbit.setProperty("position", QVector3D(10, -500, 20))
     assert orbit.property("position").toTuple() == pytest.approx((10, 2, 20))
     assert camera.property("scenePosition").y() >= 1.998
     camera.setProperty("z", -50)
-    assert camera.property("z") == 1
+    assert camera.property("z") == pytest.approx(root.property("minCameraDistance"))
 
     # A world can request an underground starting camera; reset must clamp it.
     root.setProperty("cameraPitch", 50)

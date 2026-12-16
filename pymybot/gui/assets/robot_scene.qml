@@ -219,6 +219,10 @@ View3D {
     property real cameraFollowX: 0
     property real cameraFollowZ: 0
     property real cameraDistance: 1100
+    // Zoom stays within half to one-and-a-half times the world's framing
+    // distance, so the robot can neither fill the viewport nor vanish.
+    readonly property real minCameraDistance: Math.max(1, view.cameraDistance * 0.5)
+    readonly property real maxCameraDistance: Math.max(view.minCameraDistance, view.cameraDistance * 1.5)
     property real cameraHeight: 150
     // Nothing is shown until a world has been loaded. A viewer that opens before
     // its robot is ready would otherwise draw the built-in profile and then swap
@@ -787,7 +791,7 @@ View3D {
         // The pivot and eye must both stay above the floor. For a positive
         // orbit radius d the eye is at y = pivotY - d * sin(pitch).
         orbit.y = Math.max(minCameraHeight, orbit.y)
-        camera.z = Math.max(1, camera.z)
+        camera.z = Math.min(view.maxCameraDistance, Math.max(view.minCameraDistance, camera.z))
         const available = (orbit.y - minCameraHeight) / camera.z
         const maxPitch = Math.asin(Math.min(1, available)) * 180 / Math.PI
         const angles = orbit.eulerRotation
