@@ -4,7 +4,7 @@ include CHANGELOG.md
 recursive-include modules *.py *.lua
 recursive-include robots *.sql
 recursive-include scripts *.mt
-recursive-include skills *.md
+recursive-include skills *.md *.py
 recursive-include prompts *.md *.json
 recursive-include docs *.md *.png
 include docs/config.toml.example docs/dnfs.toml.example docs/sim-world-spec.example.toml

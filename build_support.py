@@ -13,7 +13,7 @@ class BuildPy(build_py):
             rmtree(destination)
         for name, suffix in (
             ("modules", ".py"), ("modules", ".lua"),
-            ("robots", ".sql"), ("scripts", ".mt"), ("skills", ".md"),
+            ("robots", ".sql"), ("scripts", ".mt"), ("skills", ".md"), ("skills", ".py"),
             ("prompts", ".md"), ("prompts", ".json"),
         ):
             for source in sorted((root / name).rglob("*" + suffix)):

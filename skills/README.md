@@ -8,7 +8,7 @@ loaded only when the agent is enabled and is never executed.
 | [`pymybot-scripting/`](pymybot-scripting/SKILL.md) | Structure SQL, MT actions, Python/Lua drivers, daemon, virtbus and error workflow references |
 | [`pymybot-sim-tuning/`](pymybot-sim-tuning/SKILL.md) | Quantitatively diagnosing and tuning simulator gait/action scripts against servo limits, kinematics and real Robot verification |
 | [`amap-lbs/`](amap-lbs/SKILL.md) | Calling Amap (高德) Web services with coordinates: interfaces, query building, infocode handling, key injection and loopback testing |
-| [`pymybot-dnfs/`](pymybot-dnfs/SKILL.md) | Complete dnfs (qsont.me tree-notes) operations: dnfs.toml mapping, CLI/entry usage, cache and pull semantics, client/prompt APIs, Agent tools and troubleshooting |
+| [`pymybot-dnfs/`](pymybot-dnfs/SKILL.md) | Complete dnfs (qsont.me tree-notes) operations: dnfs.toml mapping, CLI/entry usage, cache and pull semantics, client/prompt APIs, Agent tools, troubleshooting and executable `scripts/` helpers |
 
 ## Single source of truth
 
@@ -30,6 +30,7 @@ already own. Each topic has exactly one authority:
 | dnfs client, pull/push and prompt API | `pymybot/qsont_notes.py`, `pymybot/prompt_dnfs.py` | [`references/client-api.md`](pymybot-dnfs/references/client-api.md) |
 | dnfs Agent tools and prompt layers | `pymybot/agent.py`, [`../docs/security.md`](../docs/security.md#system-prompt-ownership) | [`references/agent-tools.md`](pymybot-dnfs/references/agent-tools.md) |
 | dnfs errors and validation | [`../docs/faq.md`](../docs/faq.md) | [`references/troubleshooting.md`](pymybot-dnfs/references/troubleshooting.md) |
+| dnfs executable skill scripts | `skills/pymybot-dnfs/scripts/`, `pymybot/qsont_notes.py`, `pymybot/source.py`, `pymybot/prompt_dnfs.py` | [`references/scripts.md`](pymybot-dnfs/references/scripts.md) |
 
 The Amap skill has no prose authority in this repository: the upstream vendor
 documentation at `lbs.amap.com` owns the interface semantics, and the runtime

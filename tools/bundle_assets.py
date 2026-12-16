@@ -9,7 +9,7 @@ ASSET_SUFFIXES = {
     "modules": (".lua", ".py"),
     "robots": (".sql",),
     "scripts": (".mt",),
-    "skills": (".md",),
+    "skills": (".md", ".py"),
     "prompts": (".md", ".json"),
 }
 

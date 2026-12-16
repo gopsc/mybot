@@ -16,7 +16,7 @@ import tempfile
 
 
 ASSET_SUFFIXES = {"modules": (".lua", ".py"), "robots": (".sql",), "scripts": (".mt",),
-                  "skills": (".md",), "prompts": (".md", ".json")}
+                  "skills": (".md", ".py"), "prompts": (".md", ".json")}
 GUI_ASSETS = ("gui/assets/logo.svg", "gui/assets/robot_scene.qml")
 SDIST_REQUIRED_FILES = (
     *(f"pymybot/{path}" for path in GUI_ASSETS),
