@@ -29,6 +29,105 @@ def check_script(text):
     return text
 
 
+class _MonsterAnimation:
+    """Drive a monster child robot's walk-script loop while its AI is moving.
+
+    Monster steering lives in ``SimWorld`` and only commands the system motion
+    hold, so the model's forward-key animation needs a companion worker. The
+    worker cancels the loop when the AI stops and optionally runs the rule's
+    ``final`` script (for example stand) once. It deliberately skips actors that
+    already own a ``.mt`` Daemon, so legacy script-driven scenes keep their
+    existing worker without competing writers.
+    """
+
+    def __init__(self, ident, child, walk_text, walk_base, final_text=None, final_base=None, vars=None):
+        self.ident = ident
+        self.child = child
+        self.walk_text = walk_text
+        self.walk_base = walk_base
+        self.final_text = final_text
+        self.final_base = final_base
+        self.vars = dict(vars or {})
+        world = getattr(child.sim, "world", None)
+        self.rest_targets = list(world.targets) if world is not None and world.targets else []
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._monitor, name=f"pymybot-monster-{self.ident}",
+                                        daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=5.0)
+
+    def _is_moving(self):
+        world = self.child.sim.world
+        if world is None:
+            return False
+        with world._lock:
+            return (world.vx * world.vx + world.vz * world.vz > 1e-4
+                    or abs(world.yaw_rate) > 0.02)
+
+    def _reset_pose(self):
+        world = getattr(self.child.sim, "world", None)
+        if world is None or not self.rest_targets:
+            return
+        with world._lock:
+            world.targets[:len(self.rest_targets)] = self.rest_targets
+
+    def _run_walk(self, cancel):
+        while not cancel.is_set() and not self._stop.is_set() and self.child.state == "Active":
+            try:
+                self.child.run(self.walk_text, base_dir=self.walk_base, vars=self.vars,
+                               timeout=24 * 3600, cancel=cancel)
+            except BudgetExceeded:
+                break
+            except Exception:
+                # A broken animation must not spin the worker or stop the scene.
+                self._stop.wait(0.2)
+                break
+            if cancel.is_set() or self._stop.is_set():
+                break
+            time.sleep(0.02)
+
+    def _monitor(self):
+        runner = cancel = None
+        while not self._stop.is_set():
+            if runner is not None and not runner.is_alive():
+                runner = cancel = None
+            moving = self.child.state == "Active" and self._is_moving()
+            if moving and runner is None:
+                cancel = threading.Event()
+                runner = threading.Thread(target=self._run_walk, args=(cancel,),
+                                          name=f"pymybot-monster-walk-{self.ident}", daemon=True)
+                runner.start()
+            elif not moving and runner is not None:
+                cancel.set()
+                runner.join(timeout=2.0)
+                runner = cancel = None
+                if not self._stop.is_set() and not self._is_moving():
+                    if self.final_text and self.child.state == "Active":
+                        try:
+                            self.child.run(self.final_text, base_dir=self.final_base,
+                                           timeout=10, cancel=self._stop)
+                        except Exception:
+                            self._reset_pose()
+                    else:
+                        self._reset_pose()
+            self._stop.wait(0.03)
+        if cancel is not None:
+            cancel.set()
+        if runner is not None:
+            runner.join(timeout=2.0)
+
+
 def check_bindings(values):
     """Validate structure overrides: name → text, applied to Alias/Vars rows."""
     if values is None:
@@ -100,6 +199,11 @@ class Robot:
             except Exception as exc:
                 raise ScriptError(f"instance {ident!r}: {exc}") from exc
             self._instance_robots[ident] = child
+        self._monster_animations = []
+        for ident, child in self._instance_robots.items():
+            animation = self._monster_animation_plan(ident, child)
+            if animation is not None:
+                self._monster_animations.append(animation)
         self._structure_sql = sql_text
         self.hal = self._make_hal()
         self.state = "Loaded"
@@ -447,6 +551,53 @@ class Robot:
                 self._target_ticks -= 1
                 self._targets.notify_all()
 
+    def _monster_animation_plan(self, ident, child):
+        """Resolve the forward-key walk/final scripts for an AI monster child."""
+        world = getattr(self.sim, "world", None)
+        agents = getattr(world, "_monster_agents", ())
+        if not any(agent.ident == ident and agent.world is child.sim.world for agent in agents):
+            return None
+        # A legacy structure with its own `.mt` Daemon already animates this
+        # actor; running a second script would fight for the same bus.
+        for _name, (table, row) in child._rows(child.tables).items():
+            if table.name != "Daemon" or "target" not in table.header:
+                continue
+            target = table.inherited(row, table.header.index("target"))
+            if isinstance(target, str) and target.endswith(".mt"):
+                return None
+        rules = [rule for rule in getattr(child.sim, "event_rules", ())
+                 if rule.event in ("key", "combo") and rule.mode == "keep"
+                 and rule.script and rule.move.get("forward", 0) > 0]
+        rule = next((item for item in rules
+                     if item.event == "key" and item.key.lower() == "w"), None)
+        if rule is None and rules:
+            rule = rules[0]
+        if rule is None:
+            return None
+        try:
+            path = child._resolve_daemon_script(rule.script)
+            walk_text = read_file(path, cap=MAX_SCRIPT_BYTES)
+        except (OSError, ScriptError, ValueError):
+            return None
+        final_text = final_base = None
+        if rule.final:
+            try:
+                final_path = child._resolve_daemon_script(rule.final)
+                final_text = read_file(final_path, cap=MAX_SCRIPT_BYTES)
+                final_base = str(final_path.parent)
+            except (OSError, ScriptError, ValueError):
+                pass
+        return _MonsterAnimation(ident, child, walk_text, str(path.parent),
+                                 final_text, final_base, rule.vars)
+
+    def _start_monster_animations(self):
+        for animation in getattr(self, "_monster_animations", ()):
+            animation.start()
+
+    def _stop_monster_animations(self):
+        for animation in getattr(self, "_monster_animations", ()):
+            animation.stop()
+
     def active(self):
         if not self._instance_robots:
             return self._activate()
@@ -463,7 +614,9 @@ class Robot:
                 Budget(self.stop_event).check()
                 self.sim.start_clock(self)
                 gate.set()
+                self._start_monster_animations()
             except BaseException:
+                self._stop_monster_animations()
                 if self.stop_event.is_set():
                     self.abort("activation-stopped")
                 else:
@@ -600,6 +753,7 @@ class Robot:
                 return
             self.state = "Deactivating"
             try:
+                self._stop_monster_animations()
                 _, failures = self._stop_instance_robots()
                 _, own_failures = self._shutdown()
                 failures.extend(own_failures)
@@ -637,6 +791,7 @@ class Robot:
             self.state = "Aborting"
             safe_failures, destroy_failures = [], []
             try:
+                self._stop_monster_animations()
                 safe_failures, destroy_failures = self._stop_instance_robots(self.abort_reason)
                 own_safe, own_destroy = self._shutdown(safe_reason=self.abort_reason, grace_ms=self.abort_grace_ms)
                 safe_failures.extend(own_safe)

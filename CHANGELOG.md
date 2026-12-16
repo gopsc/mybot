@@ -8,6 +8,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed (game branch: presentation-only simulator)
 
+- **Monster movement plays its walk animation.** For AI-controlled structured
+  monsters (`role = "monster"`), the child `Robot` now runs the model's
+  forward-key `keep` event script (`key = "w"`, positive `move.forward`) as a
+  cancellable visual loop while the monster is moving or turning, then runs the
+  rule's `final` script (or restores neutral joint targets if it is missing) on
+  stop. Scenes whose structure already declares an `.mt` `Daemon` keep their
+  existing animation worker. This fixes spiders sliding in translation without
+  leg motion.
 - **Horizontal object collisions.** `SimWorld.step` now separates overlapping
   scene actors and static props on the XZ plane with deterministic circle
   colliders. Automatic radii come from visible model primitives times instance

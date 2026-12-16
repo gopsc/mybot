@@ -35,7 +35,10 @@
   在包含 `role = "human"` / `role = "npc"` 目标的场景（如
   [`monster_world.toml`](../monster_world.toml) 或 `hero_world.toml`）里，
   活动蜘蛛实例每个 `SimWorld` tick 会自动转向最近的人类/NPC 并靠近到
-  `stop_distance`；需挂载 `structure` 才能移动。玩家手动控制的场景可在实例上写
+  `stop_distance`；需挂载 `structure` 才能移动。AI 移动期间子 Robot 会自动
+  循环执行 `w` 事件绑定的 `scripts/walk-fl.mt` 行走动画，停下后执行
+  `final = "scripts/stand.mt"` 回到站姿；带 `.mt` Daemon 的旧场景
+  （`spider_scene.sql`）继续由原 Daemon 驱动动画。玩家手动控制的场景可在实例上写
   `role = "prop"` 关闭自动追击（`multi_model_world.toml` /
   `autonomous_fuxi_world.toml` 已如此设置）。
 
