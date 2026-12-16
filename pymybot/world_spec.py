@@ -270,6 +270,7 @@ class PropSpec:
     position: tuple[float, float, float]
     height: float | None = None
     color: str | None = None
+    collision_radius: float | None = None
 
 
 @dataclass(frozen=True)
@@ -332,6 +333,7 @@ class ModelInstance:
     structure: Path | None = None  # Explicit local opt-in to a separate Robot.
     role: str = "prop"
     monster: MonsterSpec = field(default_factory=MonsterSpec)
+    collision_radius: float | None = None
 
 
 @dataclass(frozen=True)
@@ -399,6 +401,7 @@ class WorldSpec:
     scale: float = 1.0
     role: str = "prop"
     monster: MonsterSpec = field(default_factory=MonsterSpec)
+    collision_radius: float | None = None
 
 
 # ---------------------------------------------------------------- parsing
@@ -406,7 +409,7 @@ class WorldSpec:
 _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
                    "limits", "state", "physics", "joints", "legs", "devices",
                    "bindings", "props", "camera", "view", "instances", "primary", "events", "weather",
-                   "role", "monster")
+                   "role", "monster", "collision_radius")
 _SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt",
                "physics", "view", "props", "weather")
 _ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
@@ -439,7 +442,7 @@ _DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base",
                 "temperature", "humidity", "pressure", "lux", "max_speed", "max_yaw_rate",
                 "step_distance", "heading_offset", "yaw_invert")
 _BINDING_KEYS = ("device", "channel", "joint")
-_PROP_KEYS = ("id", "kind", "position", "height", "color")
+_PROP_KEYS = ("id", "kind", "position", "height", "color", "collision_radius")
 _CAMERA_KEYS = ("id", "yaw_joint", "pitch_joint", "width", "height",
                 "eye_height", "focal_scale", "near", "grid_extent",
                 "yaw_neutral", "pitch_neutral", "pitch_scale", "pitch_offset",
@@ -752,8 +755,12 @@ def _parse_props(raw, limits, where):
         color = item.get("color")
         if color is not None:
             color = _enum(color, COLOR_NAMES, f"{where}[{position}].color")
+        radius = item.get("collision_radius")
+        if radius is not None:
+            radius = _number(radius, f"{where}[{position}].collision_radius",
+                             minimum=0.0, maximum=100.0)
         props.append(PropSpec(id=prop_id, kind=kind, position=position_value,
-                               height=height, color=color))
+                               height=height, color=color, collision_radius=radius))
     return tuple(props)
 
 
@@ -1157,7 +1164,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
         label = f"{where}[{index}]"
         instance = _require_table(raw_instance, label)
         _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure",
-                                   "role", "monster"), label)
+                                   "role", "monster", "collision_radius"), label)
         ident = _name(instance.get("id"), f"{label}.id")
         if ident in ids:
             raise WorldSpecError(f"{where} has duplicate id {ident!r}")
@@ -1169,6 +1176,10 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
         role = _parse_role(instance.get("role"), f"{label}.role") if "role" in instance else None
         monster_raw = (instance.get("monster")
                        if "monster" in instance else None)
+        collision_radius = (
+            _number(instance["collision_radius"], f"{label}.collision_radius",
+                    minimum=0.0, maximum=100.0)
+            if "collision_radius" in instance else None)
         structure = None
         if "structure" in instance:
             if ident == primary:
@@ -1176,7 +1187,8 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
             structure = _model_path(instance["structure"], f"{label}.structure", ".sql")
             if structure_resolver is None:
                 raise WorldSpecError(f"{label}.structure requires a local filesystem world")
-        placements.append((ident, model, position, yaw, scale, structure, role, monster_raw, label))
+        placements.append((ident, model, position, yaw, scale, structure, role, monster_raw,
+                           collision_radius, label))
     if primary is not None and primary not in ids:
         raise WorldSpecError(f"world spec.primary references unknown instance {primary!r}")
     if placements and resolver is None:
@@ -1192,7 +1204,8 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
             raise WorldSpecError(f"{where} has conflicting model paths")
     result = []
     raw_models = {}
-    for ident, model, position, yaw, scale, structure, raw_role, monster_raw, label in placements:
+    for (ident, model, position, yaw, scale, structure, raw_role, monster_raw,
+         raw_radius, label) in placements:
         active = ident == primary
         key = (model, active)
         if key not in models:
@@ -1221,8 +1234,10 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
                     and (source_spec is None
                          or not any(device.type == "motion" for device in source_spec.devices))):
                 raise WorldSpecError(f"{label}.role: monster requires a model with a motion device")
+        collision_radius = (raw_radius if raw_radius is not None
+                            else (source_spec.collision_radius if source_spec is not None else None))
         item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure,
-                             role=role, monster=monster)
+                             role=role, monster=monster, collision_radius=collision_radius)
         if structure is not None:
             if source_spec is None:
                 raise WorldSpecError(f"instance {ident!r}: structure requires a complete robot spec")
@@ -1449,6 +1464,7 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
                        shape=shape, camera=_scale_camera(robot.camera, scale),
                        primary=primary, weather=weather, scale=scale,
                        role=active.role, monster=active.monster,
+                       collision_radius=active.collision_radius,
                        instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
 
@@ -1498,11 +1514,16 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
     role = _parse_role(document.get("role"), "world spec.role", default="prop")
     monster = (_parse_monster(document["monster"], "world spec.monster")
                if "monster" in document else MonsterSpec())
+    collision_radius = (
+        _number(document["collision_radius"], "world spec.collision_radius",
+                minimum=0.0, maximum=100.0)
+        if "collision_radius" in document else None)
     shape = BodyShape(joints=joints, legs=legs, physics=physics)
     return WorldSpec(name=name, seed=seed, description=description, dt=dt, limits=limits,
                       state=state, shape=shape, devices=devices, bindings=bindings,
                       props=props, camera=camera, view=view, instances=instances, events=events,
-                      weather=weather, role=role, monster=monster)
+                      weather=weather, role=role, monster=monster,
+                      collision_radius=collision_radius)
 
 
 # ------------------------------------------------------- structure topology

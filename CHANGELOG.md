@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed (game branch: presentation-only simulator)
 
+- **Horizontal object collisions.** `SimWorld.step` now separates overlapping
+  scene actors and static props on the XZ plane with deterministic circle
+  colliders. Automatic radii come from visible model primitives times instance
+  `scale`; model/instance/prop `collision_radius` overrides them (`0`
+  disables), tall camera pillars default to `0.15 m`, and floor markers are
+  ignored unless they opt in. Movable primary/structured instances with a
+  `motion` device share inverse-square-radius separation and slide along static
+  obstacles; static instances are never pushed. This remains presentation-only
+  (no height collision, momentum transfer or rigid-body dynamics).
 - **Monster pursuit AI and actor roles.** Models/instances accept
   `role = "prop" | "human" | "npc" | "monster"` (hero defaults to `human`,
   Fuxi to `npc`, spider to `monster`) plus optional monster tuning

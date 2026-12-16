@@ -342,6 +342,58 @@ class _MonsterAgent:
 
 
 @dataclass
+class _SceneCollider:
+    """A horizontal circular collider for a scene actor or static prop."""
+
+    ident: str
+    radius: float
+    world: "SimWorld | None" = None
+    x: float = 0.0
+    z: float = 0.0
+    movable: bool = False
+
+
+def _footprint_radius(view=None, parts=None):
+    """Horizontal footprint radius in metres from visual primitive bounds.
+
+    Part positions are metres while primitive scale is in 0.1 m units. This is
+    deliberately a conservative circle around the model origin; callers can
+    override it with ``collision_radius`` when a character needs a different
+    gameplay footprint (for example long weapons or tails).
+    """
+    radius = 0.0
+    entries = []
+    if view is not None:
+        entries.extend(part for name, part in (view.parts or {}).items() if name != "floor")
+        entries.extend((view.articulated_parts or {}).values())
+    if parts:
+        entries.extend(part for name, part in parts.items() if name != "floor")
+    for part in entries:
+        if not isinstance(part, dict) or not part.get("primitive"):
+            continue
+        position = part.get("position") or (0.0, 0.0, 0.0)
+        scale = part.get("scale") or (1.0, 1.0, 1.0)
+        try:
+            x, z = abs(float(position[0])), abs(float(position[2]))
+            sx, sz = abs(float(scale[0])), abs(float(scale[2]))
+        except (IndexError, TypeError, ValueError):
+            continue
+        reach = math.hypot(x + sx * 0.05, z + sz * 0.05)
+        if reach > radius:
+            radius = reach
+    return radius
+
+
+def _instance_collision_radius(item):
+    if item.collision_radius is not None:
+        return float(item.collision_radius)
+    source = item.source_spec
+    base = (_footprint_radius(view=source.view) if source is not None
+            else _footprint_radius(parts=item.parts))
+    return base * float(item.scale or 1.0)
+
+
+@dataclass
 class SimWorld:
     """A small deterministic world: pose, joint targets and a gimbal.
 
@@ -378,6 +430,7 @@ class SimWorld:
     primary_role: str = "prop"
     instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _monster_agents: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _colliders: list = field(default_factory=list, init=False, repr=False, compare=False)
     # (vx, vz, yaw_rate) commanded by a sim-only MotionSim. The hold stays
     # active until the script writes zero to the same axis, or (for linear
     # motion) until the fixed step distance has been travelled.
@@ -527,6 +580,7 @@ class SimWorld:
                     world._step_locked(dt, clock=False)
                     world.t = self.t
                     world._last_strike, world._strikes = self._last_strike, self._strikes
+            self._resolve_collisions()
         return dt
 
     def configure_monsters(self, agents=(), *, primary_id="", primary_role="prop"):
@@ -540,6 +594,77 @@ class SimWorld:
             self.primary_id = str(primary_id or "")
             self.primary_role = str(primary_role or "prop")
             self._monster_agents = list(agents)
+
+    def configure_colliders(self, colliders=()):
+        """Install the scene's horizontal circle colliders (built once by the rig builder)."""
+        with self._lock:
+            self._colliders = list(colliders)
+
+    def _resolve_collisions(self):
+        """Keep actors and static scene props from overlapping on the XZ plane.
+
+        All movement stays presentation-only: collisions simply separate
+        overlapping circles after each world tick. Movable bodies (primary and
+        structured instances with a motion device) participate symmetrically,
+        static bodies only push movers out. Height and vertical motion are not
+        modelled; floor markers and other flat props are ignored unless they
+        declare a collision radius.
+        """
+        if not self._colliders:
+            return
+        bodies = []
+        for collider in self._colliders:
+            radius = float(collider.radius)
+            if radius <= 0.0:
+                continue
+            if collider.world is not None:
+                with collider.world._lock:
+                    x, z = collider.world.x, collider.world.z
+            else:
+                x, z = float(collider.x), float(collider.z)
+            bodies.append([collider, x, z, radius, bool(collider.movable)])
+        for _ in range(4):
+            moved = False
+            for index, first in enumerate(bodies):
+                for second in bodies[index + 1:]:
+                    dx, dz = second[1] - first[1], second[2] - first[2]
+                    min_distance = first[3] + second[3]
+                    distance_sq = dx * dx + dz * dz
+                    if distance_sq >= min_distance * min_distance:
+                        continue
+                    if distance_sq <= 1e-18:
+                        nx, nz, distance = 1.0, 0.0, 0.0
+                    else:
+                        distance = math.sqrt(distance_sq)
+                        nx, nz = dx / distance, dz / distance
+                    overlap = min_distance - distance
+                    first_movable, second_movable = first[4], second[4]
+                    if not first_movable and not second_movable:
+                        continue
+                    if first_movable and second_movable:
+                        wa = 1.0 / (first[3] * first[3])
+                        wb = 1.0 / (second[3] * second[3])
+                        total = wa + wb
+                        push_first = overlap * wa / total
+                        push_second = overlap * wb / total
+                    elif first_movable:
+                        push_first, push_second = overlap, 0.0
+                    else:
+                        push_first, push_second = 0.0, overlap
+                    first[1] -= nx * push_first
+                    first[2] -= nz * push_first
+                    second[1] += nx * push_second
+                    second[2] += nz * push_second
+                    moved = moved or push_first > 0.0 or push_second > 0.0
+            if not moved:
+                break
+        for collider, x, z, _radius, movable in bodies:
+            world = collider.world
+            if world is None or not movable:
+                continue
+            with world._lock:
+                if world.x != x or world.z != z:
+                    world.x, world.z = x, z
 
     def _monster_targets_locked(self):
         targets = []
@@ -1748,6 +1873,35 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
         if motion is None:
             raise WorldSpecError(f"instance {item.id!r}: role 'monster' requires a motion device")
         agents.append(_MonsterAgent(item.id, child.world, motion, item.monster))
+    colliders = []
+    if spec.primary:
+        radius = (float(spec.collision_radius) if spec.collision_radius is not None
+                  else _footprint_radius(view=spec.view))
+        if radius > 0.0:
+            colliders.append(_SceneCollider(spec.primary, radius, world=world,
+                                            movable=rig.motion() is not None))
+    for item in spec.instances:
+        radius = _instance_collision_radius(item)
+        if radius <= 0.0:
+            continue
+        entry = rig.instances.get(item.id)
+        if entry is not None:
+            child = entry[2]
+            colliders.append(_SceneCollider(item.id, radius, world=child.world,
+                                            movable=child.motion() is not None))
+        else:
+            colliders.append(_SceneCollider(item.id, radius,
+                                            x=float(item.position[0]), z=float(item.position[2]),
+                                            movable=False))
+    for prop in spec.props:
+        radius = prop.collision_radius
+        if radius is None:
+            radius = 0.15 if prop.height is not None and prop.kind == "camera_pillar" else 0.0
+        if radius > 0.0:
+            colliders.append(_SceneCollider(f"prop:{prop.id}", float(radius),
+                                            x=float(prop.position[0]), z=float(prop.position[2]),
+                                            movable=False))
+    world.configure_colliders(colliders)
     world.configure_monsters(agents, primary_id=spec.primary or "", primary_role=spec.role)
     return rig
 
