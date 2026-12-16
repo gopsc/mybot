@@ -303,6 +303,68 @@ def test_gui_camera_follow_turns_hero_while_action_script_is_busy(tmp_path, clie
     assert client.close() == 0
 
 
+def test_gui_move_drives_system_movement_while_action_script_is_busy(tmp_path, client_factory):
+    hero = ROOT / "demos" / "sim_hero"
+    # Local filesystem event scripts resolve beside the primary model file.
+    shutil.copy(hero / "hero.toml", tmp_path / "hero.toml")
+    (tmp_path / "hero").mkdir()
+    for name in ("walk.mt", "stand.mt"):
+        shutil.copy(hero / "scripts" / name, tmp_path / "hero" / name)
+    world = tmp_path / "world.toml"
+    world.write_text('spec_version = 1\nname = "hero-move"\nprimary = "hero"\n'
+                     '[[instances]]\nid = "hero"\nmodel = "hero.toml"\n'
+                     'position = [0.0, 0.88, 0.0]\n', encoding="utf-8")
+    client = client_factory(tmp_path, "--no-agent")
+    load = {"robot": str(hero / "hero_sim.sql"),
+            "world": str(world),
+            "generation": 1,
+            "modulePaths": [str(ROOT / "demos" / "sim_spider" / "modules"),
+                            str(ROOT / "tests" / "fixtures" / "basic")]}
+    state = client.call("gui.load", load)
+    assert state["state"] == "Active"
+    primary = state["instances"][0]
+    walk = next(rule for rule in primary["rules"] if rule.get("key") == "w")
+    assert walk["move"] == {"forward": 0.6}
+    assert walk["script"] == "hero/walk.mt"
+    client.call("sim.subscribe", {"intervalMs": 16})
+    args = {"input": str(hero / "scripts" / "walk.mt"), "generation": 1, "timeout": 15}
+    running = client.send("gui.run", args)
+    # gui.move does not wait for the busy action worker; simultaneous bindings
+    # combine their logical vectors and release axes independently.
+    reply = client.call("gui.move", {"generation": 1, "instance": "hero",
+                                     "source": "key:w", "active": True, "forward": 0.6})
+    assert reply["ok"] and reply["forward"] == pytest.approx(0.6)
+    reply = client.call("gui.move", {"generation": 1, "instance": "hero",
+                                     "source": "key:a", "active": True, "right": -0.3})
+    assert reply["forward"] == pytest.approx(0.6)
+    assert reply["right"] == pytest.approx(-0.3)
+    reply = client.call("gui.move", {"generation": 1, "instance": "hero",
+                                     "source": "key:w", "active": False})
+    assert reply["forward"] == pytest.approx(0.0)
+    assert reply["right"] == pytest.approx(-0.3)
+    deadline = time.monotonic() + 6
+    moved = None
+    while moved is None:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, "system movement did not move the hero"
+        message = client.notes.pop(0) if client.notes else client.next(remaining)
+        if message.get("method") == "sim.state":
+            pose = message["params"]["pose"]
+            if abs(pose["x"]) + abs(pose["z"]) > 0.02:
+                moved = pose
+    reply = client.call("gui.move", {"generation": 1, "instance": "hero",
+                                     "source": "key:a", "active": False})
+    assert reply["forward"] == pytest.approx(0.0)
+    assert reply["right"] == pytest.approx(0.0)
+    assert client.error("gui.move", {"generation": 9, "source": "key:w", "active": True})["code"] == serve.WRONG_STATE
+    wrong = client.error("gui.move", {"generation": 1, "instance": "missing",
+                                      "source": "key:w", "active": True, "forward": 0.6})
+    assert wrong["code"] == serve.WRONG_STATE
+    client.write(json.dumps({"jsonrpc": "2.0", "method": "cancel", "params": {"id": running}}))
+    assert client.wait(running, timeout=5)["error"]["code"] == serve.CANCELLED
+    assert client.close() == 0
+
+
 def test_gui_run_accepts_one_shot_event_vars(tmp_path, client_factory):
     """Camera/key bindings inject variables without changing the session's vars."""
     demo = ROOT / "demos" / "sim_spider"

@@ -64,6 +64,7 @@ class _Hold:
     token: object | None = None
     cancelled: bool = False
     want_final: bool = False
+    moving: bool = False
 
 
 def _typing(widget):
@@ -75,6 +76,20 @@ def _typing(widget):
 def _var_text(values):
     """Render one rule's literal variables as ``NAME=value`` pairs."""
     return ", ".join(f"{name}={text}" for name, text in values.items())
+
+
+def _move_text(move):
+    """Render a rule's system movement vector for the binding panel."""
+    return "系统移动 " + ", ".join(f"{name}={value:g}" for name, value in move.items())
+
+
+def _rule_label(rule):
+    """Short label for a rule's action in log notes."""
+    if rule.script:
+        return rule.script
+    if getattr(rule, "move", None):
+        return _move_text(rule.move)
+    return "binding"
 
 
 def _target_text(rule):
@@ -89,7 +104,9 @@ def _target_text(rule):
         detail = f"{rule.yaw_var},{rule.pitch_var} · {rule.throttle_ms}ms · {rule.deadzone_deg:g}°"
         literal = _var_text(rule.vars)
         return f"{rule.script} · {detail}" + (f" · {literal}" if literal else "")
-    parts = [rule.script]
+    parts = [rule.script] if rule.script else []
+    if rule.move:
+        parts.append(_move_text(rule.move))
     if rule.mode == "keep":
         parts.append("按住重复")
         if rule.final:
@@ -120,13 +137,15 @@ class BindingController(QObject):
     #: Emitted after the installed rules change, so a view can redraw.
     changed = Signal()
 
-    def __init__(self, window, scene, fire, *, cancel=None, follow=None, poll_interval_ms=40, log=None):
+    def __init__(self, window, scene, fire, *, cancel=None, follow=None, move=None,
+                 poll_interval_ms=40, log=None):
         super().__init__(window)
         self.window = window
         self.scene = scene
         self.fire = fire
         self.cancel = cancel
         self.follow = follow
+        self.move = move
         self.log = log
         self.rules = ()
         self.scripts_dir = None
@@ -219,6 +238,37 @@ class BindingController(QObject):
             target = QApplication.widgetAt(position.toPoint()) if position is not None else None
         return target is not None and (target is scene or scene.isAncestorOf(target))
 
+    def _activate_move(self, hold, rule):
+        """Ask the system to hold this rule's movement; False when dropped."""
+        if not rule.move or hold.moving:
+            return bool(hold.moving)
+        if not callable(self.move):
+            return False
+        try:
+            token = self.move(rule, True)
+        except Exception:
+            token = False
+        if not token:
+            label = _rule_label(rule)
+            note = f"{label}: movement skipped while busy"
+            if note not in self._notes:
+                self._notes.append(note)
+                self._note(f"{label}：系统移动被跳过")
+            return False
+        hold.moving = True
+        return True
+
+    def _stop_move(self, hold):
+        """Release this hold's system movement (idempotent)."""
+        if not hold.moving:
+            return
+        hold.moving = False
+        if callable(self.move):
+            try:
+                self.move(hold.rule, False)
+            except Exception:
+                pass
+
     def _press(self, sequence, rule):
         """Start a press-mode rule, or arm the hold of a keep-mode rule."""
         if rule.mode != "keep":
@@ -227,10 +277,19 @@ class BindingController(QObject):
         hold = self._holds[sequence]
         hold.held = True
         hold.want_final = False
+        if not rule.script:
+            # A movement-only rule has no animation run to wait for.
+            self._activate_move(hold, rule)
+            return
         if not hold.running:
             # A press while a run is in flight is not queued: the run's
             # completion is the only thing that starts the next one.
-            self._start(hold, rule.script)
+            if self._start(hold, rule.script) and rule.move:
+                self._activate_move(hold, rule)
+        elif rule.move and not hold.moving:
+            # Pressed again while the final action still runs: the animation
+            # resumes when it returns, but system movement starts now.
+            self._activate_move(hold, rule)
 
     def _cancel_hold(self, hold):
         """Ask the caller to cancel a hold's in-flight non-final run."""
@@ -252,6 +311,7 @@ class BindingController(QObject):
         if auto_repeat:
             return True  # Qt can send a synthetic release before a repeated press.
         was_held, hold.held = hold.held, False
+        self._stop_move(hold)
         if hold.running:
             if was_held and not hold.running_final:
                 self._cancel_hold(hold)
@@ -279,6 +339,8 @@ class BindingController(QObject):
 
     def _start(self, hold, script, *, final=False):
         """Run ``script`` for a hold and track its token; False when dropped."""
+        if not script:
+            return False
         rule = hold.rule
         target = rule if script == rule.script else replace(rule, script=script)
         token = self._dispatch(target, {})
@@ -291,12 +353,14 @@ class BindingController(QObject):
         self._inflight[token] = hold
         return True
 
-    def completed(self, token):
+    def completed(self, token, *, failed=False):
         """The run identified by ``token`` finished; advance its hold machine.
 
         Called by the caller that owns the RPC once the script ended, with the
         token ``fire`` returned. Unknown tokens are ignored, so a run that
         outlives a reload cannot restart a rule that is no longer installed.
+        A failed (non-cancelled) run stops the hold and its system movement
+        instead of retrying forever.
         """
         hold = self._inflight.pop(token, None)
         if hold is None:
@@ -304,7 +368,12 @@ class BindingController(QObject):
         hold.running = False
         hold.running_final = False
         hold.token = None
-        hold.cancelled = False
+        cancelled, hold.cancelled = hold.cancelled, False
+        if failed and not cancelled:
+            hold.held = False
+            hold.want_final = False
+            self._stop_move(hold)
+            return
         if hold.held:
             hold.want_final = False
             self._start(hold, hold.rule.script)  # still held: next repetition
@@ -316,16 +385,22 @@ class BindingController(QObject):
         """Drop every hold on focus loss, cancelling continuous runs."""
         self._mouse_down.clear()
         for hold in self._holds.values():
-            if hold.held or hold.want_final:
+            if hold.held or hold.want_final or hold.moving:
                 hold.held = False
                 hold.want_final = False
+                self._stop_move(hold)
                 if hold.running and not hold.running_final:
                     self._cancel_hold(hold)
-                self._note(f"{hold.rule.script}：窗口失去焦点，按住状态已清除")
+                self._note(f"{_rule_label(hold.rule)}：窗口失去焦点，按住状态已清除")
 
     def _clear(self):
         # Keep-mode runs may be continuous loops; do not orphan them when the
         # rules or target instance are replaced.
+        seen = set()
+        for hold in (*self._holds.values(), *self._inflight.values()):
+            if id(hold) not in seen:
+                seen.add(id(hold))
+                self._stop_move(hold)
         for token, hold in list(self._inflight.items()):
             if not hold.running_final:
                 try:
@@ -480,10 +555,11 @@ class BindingController(QObject):
         vars = {**rule.vars, **event_vars}
         token = self.fire(rule, vars)
         if not token:
-            note = f"{rule.script}: skipped while busy"
+            label = _rule_label(rule)
+            note = f"{label}: skipped while busy"
             if note not in self._notes:
                 self._notes.append(note)
-                self._note(f"{rule.script}：机器人忙或结构未激活，本次触发已跳过")
+                self._note(f"{label}：机器人忙或结构未激活，本次触发已跳过")
             return False
         return token
 

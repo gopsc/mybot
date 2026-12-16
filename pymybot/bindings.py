@@ -13,6 +13,12 @@ repetition is cancelled immediately and the optional ``final`` action runs
 once the cancelled run returns. The rule is still data — the state machine
 lives in the GUI dispatcher.
 
+A ``keep`` rule may also carry a ``move`` table (``forward`` / ``right`` in
+m/s, ``yaw_rate`` in deg/s). The simulator world applies that velocity hold
+while the key/button is held and clears it on release, focus loss or reload;
+the optional script then only plays the visual action (for example a gait
+loop) and never has to write motion registers itself.
+
 A ``camera_orbit`` rule either runs a script with the live camera yaw/pitch
 injected, or sets ``follow = true`` to align the simulated body with the
 camera view directly (without a script), keeping the camera behind it. The
@@ -21,6 +27,7 @@ another action script is running.
 """
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -39,6 +46,8 @@ MAX_NAME = 64
 KEY_MODES = ("press", "keep")
 #: Supported mouse buttons for ``event = "mouse"`` rules.
 MOUSE_BUTTONS = ("left", "middle", "right")
+#: Logical the simulator world accepts from a ``move`` table (abs axes bounds).
+MOVE_AXES = {"forward": 100.0, "right": 100.0, "yaw_rate": 3600.0}
 
 _KEY_PART = re.compile(r"(?:Ctrl|Control|Shift|Alt|Meta|[A-Za-z0-9]|F(?:[1-9]|1[0-9]|2[0-9]|3[0-5])|"
                        r"Return|Enter|Space|Tab|Esc|Escape|Backspace|Delete|Del|Insert|Home|End|"
@@ -63,13 +72,15 @@ class BindingRule:
     final: str = ""
     follow: bool = False
     button: str = ""
+    move: dict[str, float] = field(default_factory=dict)
 
     def as_dict(self):
         return {"event": self.event, "script": self.script, "key": self.key,
                 "button": self.button, "vars": dict(self.vars),
                 "throttle_ms": self.throttle_ms, "deadzone_deg": self.deadzone_deg,
                 "yaw_var": self.yaw_var, "pitch_var": self.pitch_var,
-                "mode": self.mode, "final": self.final, "follow": self.follow}
+                "mode": self.mode, "final": self.final, "follow": self.follow,
+                "move": dict(self.move)}
 
 
 def _table(value, where):
@@ -155,6 +166,24 @@ def _vars(value, where, *, cap=MAX_VARS):
     return checked
 
 
+def _move(value, where):
+    table = _table(value, where)
+    _reject_unknown(table, MOVE_AXES, where)
+    if not 1 <= len(table) <= len(MOVE_AXES):
+        raise BindingError(f"{where} requires 1..{len(MOVE_AXES)} entries")
+    checked = {}
+    for name, number in table.items():
+        if isinstance(number, bool) or not isinstance(number, (int, float)):
+            raise BindingError(f"{where}.{name} must be a finite number")
+        number = float(number)
+        if not math.isfinite(number) or abs(number) > MOVE_AXES[name]:
+            raise BindingError(f"{where}.{name} must be finite and within ±{MOVE_AXES[name]:g}")
+        checked[name] = number
+    if not any(checked.values()):
+        raise BindingError(f"{where} requires at least one nonzero axis")
+    return checked
+
+
 def parse_bindings(text, *, scripts_dir=None):
     """Parse and validate a bindings.toml document.
 
@@ -198,7 +227,7 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
         item = _table(item, where)
         _reject_unknown(item, ("event", "key", "button", "script", "vars", "throttle_ms",
                                "deadzone_deg", "yaw_var", "pitch_var", "mode",
-                               "final", "follow"), where)
+                               "final", "follow", "move"), where)
         event = item.get("event")
         if event not in ("key", "mouse", "camera_orbit"):
             raise BindingError(f"{where}.event must be 'key', 'mouse' or 'camera_orbit'")
@@ -221,18 +250,26 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
                 if button in seen_buttons:
                     raise BindingError(f"{where}.button duplicates another mouse binding: {button}")
                 seen_buttons.add(button)
-            script = _script(item.get("script"), f"{where}.script", scripts_dir)
-            static = _vars(item.get("vars", {}), f"{where}.vars")
+            move = _move(item["move"], f"{where}.move") if "move" in item else {}
             mode = item.get("mode", "press")
             if mode not in KEY_MODES:
                 raise BindingError(f"{where}.mode must be one of: {', '.join(KEY_MODES)}")
+            if move and mode != "keep":
+                raise BindingError(f"{where}: move requires mode = 'keep'")
+            if "script" in item:
+                script = _script(item["script"], f"{where}.script", scripts_dir)
+            elif move:
+                script = ""
+            else:
+                raise BindingError(f"{where} requires 'script' or 'move'")
+            static = _vars(item.get("vars", {}), f"{where}.vars")
             final = ""
             if "final" in item:
                 if mode != "keep":
                     raise BindingError(f"{where}.final requires mode = 'keep'")
                 final = _script(item["final"], f"{where}.final", scripts_dir)
             rules.append(BindingRule(event=event, script=script, key=key, button=button,
-                                     vars=static, mode=mode, final=final))
+                                     vars=static, mode=mode, final=final, move=move))
             continue
         if "key" in item:
             raise BindingError(f"{where}: key is not allowed on camera_orbit bindings")
@@ -240,6 +277,8 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
             raise BindingError(f"{where}: button is not allowed on camera_orbit bindings")
         if "mode" in item or "final" in item:
             raise BindingError(f"{where}: mode and final are not allowed on camera_orbit bindings")
+        if "move" in item:
+            raise BindingError(f"{where}: move is not allowed on camera_orbit bindings")
         follow = item.get("follow", False)
         if not isinstance(follow, bool):
             raise BindingError(f"{where}.follow must be true or false")

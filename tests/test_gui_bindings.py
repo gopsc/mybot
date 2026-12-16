@@ -550,6 +550,114 @@ def test_mouse_keep_binding_cancels_on_release_and_runs_final(app, tmp_path):
     controller.shutdown()
 
 
+def test_keep_move_binding_starts_and_stops_system_motion_with_script(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    moves = []
+
+    def move(rule, active):
+        moves.append((rule.key, active))
+        return True
+
+    controller = BindingController(window, FakeScene(), runner, cancel=[].append, move=move)
+    path = tmp_path / "bindings.toml"
+    for name in ("a.mt", "b.mt"):
+        (tmp_path / name).write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    path.write_text('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\nscript = "a.mt"\n'
+                    'mode = "keep"\nfinal = "b.mt"\nmove = { forward = 0.6 }\n', encoding="utf-8")
+    controller.configure(path, tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress, Qt.Key.Key_W,
+                                                    Qt.KeyboardModifier.NoModifier)) is True
+    assert runner.scripts() == ["a.mt"]
+    assert moves == [("w", True)]
+    token = runner.last_token()
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyRelease, Qt.Key.Key_W,
+                                                    Qt.KeyboardModifier.NoModifier)) is True
+    assert moves == [("w", True), ("w", False)]
+    controller.completed(token)
+    assert runner.scripts() == ["a.mt", "b.mt"]
+    # A new press during the final animation starts movement immediately; the
+    # gait script resumes when the final run returns.
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress, Qt.Key.Key_W,
+                                                    Qt.KeyboardModifier.NoModifier)) is True
+    assert moves == [("w", True), ("w", False), ("w", True)]
+    assert runner.scripts() == ["a.mt", "b.mt"]
+    controller.completed(runner.last_token())
+    assert runner.scripts() == ["a.mt", "b.mt", "a.mt"]
+    controller.shutdown()
+    assert moves[-1] == ("w", False)
+
+
+def test_move_only_keep_binding_skips_scripts_and_clears_on_focus_loss(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    fired, moves = [], []
+    controller = BindingController(window, FakeScene(), lambda rule, vars: fired.append(vars) or True,
+                                   move=lambda rule, active: moves.append((rule.button, active)) or True)
+    path = tmp_path / "bindings.toml"
+    path.write_text('spec_version = 1\n[[binding]]\nevent = "mouse"\nbutton = "middle"\n'
+                    'mode = "keep"\nmove = { right = 0.3 }\n', encoding="utf-8")
+    controller.configure(path, tmp_path)
+    scene = FakeScene()
+
+    assert controller.eventFilter(scene, mouse_event(QEvent.Type.MouseButtonPress,
+                                                     Qt.MouseButton.MiddleButton)) is True
+    assert fired == [] and moves == [("middle", True)]
+    assert controller.eventFilter(scene, QEvent(QEvent.Type.ApplicationDeactivate)) is False
+    assert moves == [("middle", True), ("middle", False)]
+    controller.shutdown()
+    assert moves == [("middle", True), ("middle", False)]
+
+
+def test_reconfigure_clears_active_system_motion(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    moves = []
+    controller = BindingController(window, FakeScene(), runner,
+                                   move=lambda rule, active: moves.append((rule.key, active)) or True)
+    path = tmp_path / "bindings.toml"
+    path.write_text('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\n'
+                    'mode = "keep"\nmove = { forward = 0.6 }\n', encoding="utf-8")
+    controller.configure(path, tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress)) is True
+    assert moves == [("Ctrl+1", True)]
+    controller.configure(path, tmp_path)
+    assert moves == [("Ctrl+1", True), ("Ctrl+1", False)]
+    controller.completed(999)  # stale token is ignored
+
+
+def test_script_failure_stops_held_system_motion(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    moves = []
+    controller = BindingController(window, FakeScene(), runner,
+                                   move=lambda rule, active: moves.append(active) or True)
+    path = tmp_path / "bindings.toml"
+    path.write_text('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n'
+                    'mode = "keep"\nmove = { forward = 0.6 }\n', encoding="utf-8")
+    (tmp_path / "a.mt").write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    controller.configure(path, tmp_path)
+    monkeypatch.setattr("PySide6.QtWidgets.QApplication.focusWidget", lambda: None)
+    assert controller.eventFilter(window, key_event(QKeyEvent.Type.KeyPress)) is True
+    token = runner.last_token()
+    assert moves == [True]
+    controller.completed(token, failed=True)
+    assert moves == [True, False]
+    controller.completed(token)  # already completed; ignored
+
+
+def test_panel_shows_move_rule(app):
+    from pymybot.bindings import parse_bindings
+    rules = parse_bindings('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\n'
+                           'script = "hero/walk.mt"\nmode = "keep"\nmove = { forward = 0.6 }')
+    panel = BindingPanel()
+    panel.set_rules(rules)
+    row = _rows(panel)[0]
+    assert "hero/walk.mt" in row and "forward=0.6" in row and "按住重复" in row
+
+
 def test_panel_shows_mouse_rule(app):
     panel = BindingPanel()
     panel.set_rules((BindingRule(event="mouse", button="right", script="hero/attack.mt"),))

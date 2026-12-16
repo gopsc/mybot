@@ -8,6 +8,19 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed (game branch: presentation-only simulator)
 
+- **Event bindings own movement; scripts only animate.** `mode = "keep"`
+  key/mouse rules accept `move = { forward, right, yaw_rate }`; the GUI sends
+  `gui.move` so the simulator world holds the summed logical velocity while
+  held and clears it on release, focus loss, reload or animation script
+  failure. `script` may be omitted for movement-only rules. Hero `w`/`s`/`a`/`d`
+  bindings use `move`; `walk.mt` / `backward.mt` / `left-move.mt` /
+  `right-move.mt` / `left-turn.mt` / `right-turn.mt` / `stand.mt` only drive
+  SCSCL servos and no longer write motion/steer registers (`Motion.py` /
+  `Steer.py` and register-driven scripts remain available for Daemons).
+- **Spider legs and structured instances rest on the floor.** Procedural legs
+  fit `dropLength`/`splay` from the world so neutral claws meet Y=0, and
+  structured legged instances treat `position.y` as body height clamped at
+  least to `stand_height` (both legacy `0` and `0.12` placements stay grounded).
 - **Removed the physics engine.** The MuJoCo backend/camera, optional
   `.[mujoco]` extra, `[physics].biped` / `[physics].claw` /
   `[physics.rigid_body]` / `[[instances]].rigid_body` / `chassis_*` / servo

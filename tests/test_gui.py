@@ -2190,6 +2190,41 @@ def test_camera_follow_binding_dispatches_while_action_or_agent_busy(ui, monkeyp
     app._editor_run = None
 
 
+def test_move_binding_dispatches_gui_move_and_stops_original_instance(ui, monkeypatch):
+    from pymybot.bindings import BindingRule
+
+    _gui, app = ui
+    client = FakeClient()
+    monkeypatch.setattr(app, "serve", client)
+    monkeypatch.setattr(app, "_gui_load", True)
+    monkeypatch.setattr(app, "_robot_active", True)
+    monkeypatch.setattr(app, "busy", False)
+    app._preview_id = 7
+    move = BindingRule(event="key", key="w", script="hero/walk.mt", mode="keep",
+                       final="hero/stand.mt", move={"forward": 0.6})
+    app._set_binding_instances({"instances": [
+        {"id": "hero", "model": "hero.toml", "runnable": True, "rules": [move.as_dict()]},
+    ]})
+    completions = []
+    monkeypatch.setattr(app, "_background", lambda fn, done=None, **kw: completions.append(done))
+    sequence = next(iter(app.bindings._keys))
+    app.bindings._press(sequence, app.bindings.rules[0])
+    assert [method for method, _params in client.requests] == ["gui.run", "gui.move"]
+    assert client.requests[1] == ("gui.move", {
+        "generation": 7, "source": "key:w", "active": True,
+        "instance": "hero", "forward": 0.6})
+    # Switching the event target while the key is still down releases motion
+    # against the original instance, not the newly selected one.
+    app.binding_instances.addItem("other")
+    app._instance_bindings.append({"id": "other", "model": "hero.toml",
+                                   "runnable": True, "rules": []})
+    app.binding_instances.setCurrentIndex(1)
+    assert client.requests[-1] == ("gui.move", {
+        "generation": 7, "source": "key:w", "instance": "hero", "active": False})
+    for done in completions:
+        done(None, None)
+
+
 def test_keep_binding_refires_only_after_its_run_completes(ui, tmp_path, monkeypatch):
     """A keep rule is driven by run completion, so the app must return its token."""
     _gui, app = ui

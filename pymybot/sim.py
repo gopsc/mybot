@@ -1014,6 +1014,27 @@ class MotionSim:
         return (forward * cos_a - right * sin_a,
                 forward * sin_a + right * cos_a)
 
+    def hold(self, *, forward=0.0, right=0.0, yaw_rate=0.0):
+        """Apply a continuous logical body-frame hold from the system event layer.
+
+        Shares the register interface's clamps, ``heading_offset`` frame and
+        ``yaw_invert`` convention, but sets all three axes together and never
+        applies the fixed ``step_distance``: the caller (GUI event binding)
+        keeps the hold until it calls ``hold(0, 0, 0)`` on release. Passing
+        all-zero axes clears the hold.
+        """
+        values = (forward, right, yaw_rate)
+        if any(not math.isfinite(float(value)) for value in values):
+            raise ValueError("motion hold must be finite")
+        logical_forward = max(-self.max_speed, min(self.max_speed, float(forward)))
+        logical_right = max(-self.max_speed, min(self.max_speed, float(right)))
+        logical_yaw = max(-self.max_yaw_rate, min(self.max_yaw_rate, float(yaw_rate)))
+        if self.yaw_invert:
+            logical_yaw = -logical_yaw
+        frame_forward, frame_right = self._frame_command(logical_forward, logical_right)
+        self.world.command_velocity(forward=frame_forward, right=frame_right,
+                                    yaw_rate=math.radians(logical_yaw))
+
     def _registers(self):
         world = self.world
         forward, right = self._logical_velocity()
@@ -1490,6 +1511,13 @@ class SimRig:
                 path = None
             rows.append((kind, path, identity, type(device).__name__))
         return sorted(rows, key=lambda row: (row[0], row[1] or "", row[2]))
+
+    def motion(self):
+        """The simulator-only motion source attached to this rig, if any."""
+        for device in self._devices.values():
+            if isinstance(device, MotionSim):
+                return device
+        return None
 
     def snapshot(self):
         return self.world.snapshot()

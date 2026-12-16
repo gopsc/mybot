@@ -167,6 +167,38 @@ def test_motion_heading_offset_and_yaw_invert_align_model_forward():
     assert motion.i2c_read(0x30, 6)[4:] == _enc(30.0)
 
 
+def test_motion_hold_shares_frame_limits_and_never_uses_fixed_step():
+    world = SimWorld()
+    motion = MotionSim(world, base=0x30, max_speed=2.0, max_yaw_rate=90.0,
+                       heading_offset=90.0, yaw_invert=True)
+    motion.hold(forward=5.0, right=0.3, yaw_rate=300.0)
+    # Logical +Z forward turns into simulator +Z? With heading_offset=90 the
+    # logical forward axis maps to the simulator's +X/+Z rotated frame, same
+    # as the register interface, and limits clamp both linear axes and yaw.
+    assert world.vx == pytest.approx(-0.3, abs=1e-9)
+    assert world.vz == pytest.approx(2.0, abs=1e-9)
+    assert world.yaw_rate == pytest.approx(-math.radians(90.0), abs=1e-9)
+    motion.hold(forward=0.5)
+    assert world.vx == pytest.approx(0.0, abs=1e-9)
+    assert world.vz == pytest.approx(0.5, abs=1e-9)
+    assert world.yaw_rate == pytest.approx(0.0, abs=1e-9)
+    motion.hold()
+    assert world._motion_hold is None
+    with pytest.raises(ValueError):
+        motion.hold(forward=float("nan"))
+
+    rig = build_rig_from_spec(_world_spec(step_distance=0.1))
+    device = rig.device("i2c", 0x30, "sim://spider")
+    device.hold(forward=0.5)
+    for _ in range(60):
+        rig.world.step(1 / 60)
+    # Unlike a register write, a system hold is continuous until released.
+    assert rig.world.x == pytest.approx(0.5, abs=0.03)
+    assert rig.world._motion_hold is not None
+    device.hold()
+    assert rig.world._motion_hold is None
+
+
 def test_face_camera_sets_heading_rotates_linear_hold_and_clears_yaw_hold():
     world = SimWorld()
     motion = MotionSim(world, base=0x30)

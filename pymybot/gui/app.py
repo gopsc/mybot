@@ -318,9 +318,11 @@ class App(QMainWindow):
         self.center_tabs.setObjectName("centerTabs")
         self.center_tabs.setMinimumWidth(260)
         self.scene3d = RobotScene3D()
+        self._active_moves = {}
         self.bindings = BindingController(self, self.scene3d, self._fire_binding,
                                           cancel=self._cancel_binding_run,
-                                          follow=self._follow_binding, log=self._log)
+                                          follow=self._follow_binding,
+                                          move=self._move_binding, log=self._log)
         self.bindings_panel = None
         self._event_instance = None
         self._legacy_bindings = (None, None)
@@ -788,6 +790,77 @@ class App(QMainWindow):
         future.add_done_callback(done)
         return request_id
 
+    @staticmethod
+    def _binding_source(rule):
+        """Stable per-binding key used to combine/release system movement."""
+        if rule.event == "key":
+            return f"key:{rule.key}"
+        if rule.event == "mouse":
+            return f"mouse:{rule.button}"
+        return f"{rule.event}:{rule.script or 'move'}"
+
+    def _move_binding(self, rule, active):
+        """Start or release a system-provided movement hold for a binding.
+
+        The simulator world owns the velocity, so this bypasses ``gui.run``
+        and does not occupy the action slot; animation scripts keep running
+        independently. Stops use the target/generation captured at start so a
+        rule reload or instance switch cannot leave motion behind.
+        """
+        source = self._binding_source(rule)
+        client = self.serve
+        if not active:
+            params = self._active_moves.pop(source, None)
+            if params is None or client is None:
+                return True
+            stop = {key: params[key] for key in ("generation", "source", "instance") if key in params}
+            stop["active"] = False
+            try:
+                _, future = client.start_request("gui.move", stop)
+            except RpcError:
+                return False
+
+            def finished(reply):
+                try:
+                    reply.result()
+                except Exception:
+                    pass
+
+            future.add_done_callback(finished)
+            return True
+        if (self._stopping or client is None or not self._gui_load
+                or self.busy or self._editor_run is not None or self.bindings_panel is not None
+                or self._loading_robot is not None or not self._robot_active
+                or self._dnfs_blocked() or self.hardware_toggle.isChecked()):
+            return False
+        params = {"generation": self._preview_id, "source": source, "active": True}
+        if self._event_instance is not None:
+            params["instance"] = self._event_instance
+        move = getattr(rule, "move", {}) or {}
+        if "forward" in move:
+            params["forward"] = float(move["forward"])
+        if "right" in move:
+            params["right"] = float(move["right"])
+        if "yaw_rate" in move:
+            params["yawRate"] = float(move["yaw_rate"])
+        try:
+            request_id, future = client.start_request("gui.move", params)
+        except RpcError as exc:
+            self._log(f"[binding] 系统移动：{exc}\n")
+            return False
+        self._active_moves[source] = params
+
+        def done(reply):
+            try:
+                reply.result()
+            except Exception as exc:
+                if client is self.serve:
+                    message = f"[binding] 系统移动：{exc}\n"
+                    self.post(lambda text=message: self._log(text))
+
+        future.add_done_callback(done)
+        return request_id
+
     def _fire_binding(self, rule, vars):
         """Dispatch a keyboard/mouse/camera binding on the active simulator robot.
 
@@ -823,10 +896,10 @@ class App(QMainWindow):
         def done(value, error):
             # Advance a held rule before reporting: a keep rule's next run is
             # driven by this completion, not by the key repeating.
-            self.bindings.completed(request_id)
+            cancelled = isinstance(error, RpcError) and error.code == CANCELLED
+            self.bindings.completed(request_id, failed=error is not None and not cancelled)
             # ``rule.script`` is the normalized relative path text, not a Path.
             name = Path(rule.script).name
-            cancelled = isinstance(error, RpcError) and error.code == CANCELLED
             if cancelled:
                 if client is self.serve:
                     self.scene3d.show_activity(f"绑定动作已停止：{name}", duration_ms=1500)

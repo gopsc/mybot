@@ -262,6 +262,7 @@ key = "w"
 script = "hero/walk.mt"
 mode = "keep"
 final = "hero/stand.mt"
+move = { forward = 0.6 }
 
 [[events]]
 event = "key"
@@ -269,6 +270,7 @@ key = "s"
 script = "hero/backward.mt"
 mode = "keep"
 final = "hero/stand.mt"
+move = { forward = -0.6 }
 
 [[events]]
 event = "key"
@@ -283,6 +285,7 @@ key = "a"
 script = "hero/left-move.mt"
 mode = "keep"
 final = "hero/stand.mt"
+move = { right = -0.3 }
 
 [[events]]
 event = "key"
@@ -290,6 +293,7 @@ key = "d"
 script = "hero/right-move.mt"
 mode = "keep"
 final = "hero/stand.mt"
+move = { right = 0.3 }
 
 [[events]]
 event = "mouse"

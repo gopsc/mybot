@@ -334,11 +334,11 @@ yaw_deg = 90
 
 **纯场景入口**：在顶层设置 `primary = "spider"`，指向一个 `[[instances]].id`。除 `spec_version`、`name`、`description`、`primary` 和 `instances` 外，还支持顶层 `dt` 与场景 `[physics]`（仅 `backend`、`gravity`、`friction`、`substep_hz`）。显式字段覆盖主模型同名值，未指定字段兼容旧入口继承规则，不允许在场景重定义物体质量、关节或布线。主实例必须引用完整机器人 spec：该 spec 供应关节、腿、设备、物理、道具和视图配置；实例的位置、朝向与 `scale` 覆盖/缩放主模型，其中位置是机身初始位置。结构 SQL 仍负责接线和校准。主实例走原有机器人渲染路径，不再重复画成静态模型。旧入口不写 `primary`，仍按原规则加载。
 
-**实例事件**：完整模型 TOML 可声明 `[[events]]`，支持按键 `key`、鼠标按钮 `mouse` 和视角转动 `camera_orbit`，不改变设备到关节的 `[[bindings]]`。`camera_orbit` 设 `follow = true` 时不写脚本，而由模拟世界直接按镜头方向旋转当前实例机身，使机身对齐镜头观察方向、镜头保持在身后（其它动作运行期间也生效）。纯场景入口不声明规则。加载场景时默认选主实例；在 GUI「事件目标实例」切换后，只装载该实例模型的规则，仍在已有的实例 Robot 上运行。静态实例没有 Robot，不回退到主实例。见[事件绑定用法](Introduce.md#事件绑定按键鼠标与相机)。
+**实例事件**：完整模型 TOML 可声明 `[[events]]`，支持按键 `key`、鼠标按钮 `mouse` 和视角转动 `camera_orbit`，不改变设备到关节的 `[[bindings]]`。`camera_orbit` 设 `follow = true` 时不写脚本，而由模拟世界直接按镜头方向旋转当前实例机身，使机身对齐镜头观察方向、镜头保持在身后（其它动作运行期间也生效）。`mode = "keep"` 的按键/鼠标规则可声明 `move = { forward = 0.6 }`（可选 `right`、`yaw_rate`），由系统通过 `gui.move` 保持/释放模拟世界速度，脚本只做视觉动作；松开、失焦、重载或脚本失败立即清零，同时按下的多个绑定向量相加。纯场景入口不声明规则。加载场景时默认选主实例；在 GUI「事件目标实例」切换后，只装载该实例模型的规则，仍在已有的实例 Robot 上运行。静态实例没有 Robot，不回退到主实例。见[事件绑定用法](Introduce.md#事件绑定按键鼠标与相机)。
 
 物理碰撞演示（`mujoco_collision_world.toml` / `collision_push.mt`）与抓取演示（`claw_world.toml` / `claw_block.toml`）已随物理引擎一起移除；结构实例的动作只驱动各自动作的视觉关节，不会推开会动的实体。
 
-带 `motion` 驱动的行走示例见 [`demos/sim_hero`](../demos/sim_hero/README.md) 与 [`demos/sim_spider`](../demos/sim_spider/README.md)：一次性动作脚本首行写 `motion.forward` 触发一次固定距离步进（默认 0.1 m，由 `motion` 器件的 `step_distance` 配置），后续行用 `?` 不重复触发，末行归零；英雄 `walk.mt` / `backward.mt` / `left-move.mt` / `right-move.mt` / `left-turn.mt` / `right-turn.mt` 为 `@while(1==1)` 持续循环，每行刷新 `motion.forward` / `motion.right` 或 `steer.yaw_rate`；当前 `w`/`s`/`a`/`d` 分别绑定前走/后退/左侧移/右侧移，由 `mode = "keep"` 事件在按住时持续移动、松开立即取消并运行 `final`（`stand.mt`）清零运动保持，腿舵机只做视觉动画、真实位移由模拟器 `motion` 器件提供。
+带 `motion` 驱动的行走示例见 [`demos/sim_hero`](../demos/sim_hero/README.md) 与 [`demos/sim_spider`](../demos/sim_spider/README.md)：脚本仍可直接写 `motion.forward` 触发固定距离步进（默认 0.1 m，由 `motion` 器件的 `step_distance` 配置）或供 Daemon 使用；GUI 按键/鼠标事件绑定则用 `move = { forward / right / yaw_rate }` 把位移交给系统 `gui.move` 保持，`sim_hero` 的 `walk.mt` / `backward.mt` / `left-move.mt` / `right-move.mt` / `left-turn.mt` / `right-turn.mt` 为 `@while(1==1)` 纯视觉循环，不再写 motion/steer 列；`w`/`s`/`a`/`d` 分别带 `move.forward = ±0.6`、`move.right = ∓0.3`，松开立即清掉系统速度保持并运行 `final`（`stand.mt`）回站姿。
 
 可运行示例：[`multi_model_world.toml`](../demos/multi_model_world.toml) 直接引用 [`sim_spider/spider_world.toml`](../demos/sim_spider/spider_world.toml) 与 [`sim_planter/planter.toml`](../demos/sim_planter/planter.toml)。DNFS 联调时，把入口放在两份现存 spec 的共同上级目录（也可以同目录），并按实际目录调整 `model`；无需重新上传现存模型。
 

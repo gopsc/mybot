@@ -135,6 +135,7 @@ key = "Ctrl+2"
 script = "spider/walk.mt"
 mode = "keep"
 final = "spider/stand.mt"
+move = { forward = 0.6 }
 vars = { SPEED = "30" }
 
 [[events]]
@@ -185,8 +186,17 @@ pitch_var = "V"
   accumulates a backlog. The script may also be a continuous loop such as the
   hero's `@while(1==1)` walk. **Releasing the key/button immediately cancels the
   in-flight repetition**; the optional `final` finish script then runs as soon
-  as the cancelled run returns (or immediately when idle), clearing any motion
-  hold so continuous walking stops at once. `final` requires `mode = "keep"`.
+  as the cancelled run returns (or immediately when idle). `final` requires
+  `mode = "keep"`.
+- A `mode = "keep"` rule may add a `move` table with `forward` / `right` (m/s)
+  and/or `yaw_rate` (deg/s, positive turns left). The simulator applies the
+  summed movement from all held bindings directly to the selected instance
+  through `gui.move` — without taking the action script slot — and clears it
+  immediately on release, focus loss, reload, or if the animation script fails.
+  The script then only plays the visual action (for example a gait loop) and
+  never writes motion registers itself; `script` may be omitted for a
+  movement-only rule. `move` requires `mode = "keep"` and is rejected on
+  camera rules.
 - A hold that outlives the window's focus is dropped and its in-flight keep run
   is cancelled without running `final`: Qt never delivers the release for a key
   held across an alt-tab, and starting a motion script behind the operator's

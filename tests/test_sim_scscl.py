@@ -274,6 +274,7 @@ def _forward_side(world, start_pose, yaw):
 @pytest.mark.parametrize("scale", [1.0, 0.25])
 def test_hero_walk_loop_moves_continuously_until_stand_stops(scale):
     assert "@while(1==1)" in WALK
+    assert "motion." not in WALK and "steer." not in WALK
     rig = build_rig_from_spec(_hero_scene("hero-scale", scale), structure=SQL)
     world = rig.world
     device = rig.device_on_bus("uart", "sim://hero")
@@ -287,6 +288,9 @@ def test_hero_walk_loop_moves_continuously_until_stand_stops(scale):
     waist_samples = []
     moving_frames = 0
     columns = [head.split(".") for head in matrix.header]
+    # System event binding owns the velocity hold while the key is held; the
+    # script only plays the servo animation.
+    motion.hold(forward=0.6)
     for row in matrix.data:
         delay = 0.0
         for (name, param), cell in zip(columns, row):
@@ -294,8 +298,6 @@ def test_hero_walk_loop_moves_continuously_until_stand_stops(scale):
                 delay = float(cell)
             elif param == "position":
                 _write_goal(device, SERVOS[name], int(float(cell)))
-            elif name == "motion":
-                _write_motion(motion, name, param, cell)
             else:
                 raise AssertionError(f"unexpected walk cell {name}.{param}={cell}")
         for _ in range(round(delay / 1000.0 / dt)):
@@ -304,16 +306,17 @@ def test_hero_walk_loop_moves_continuously_until_stand_stops(scale):
             if world._motion_hold is not None:
                 moving_frames += 1
     forward, side = _forward_side(world, start, start[3])
-    # While the key is held the loop refreshes forward every row: the body
-    # moves continuously for the whole cycle with no stopped frames.
     assert forward == pytest.approx(0.98, abs=0.03)
     assert abs(side) < 0.01
     assert moving_frames == len(waist_samples)
     assert world._motion_hold is not None
     # The waist joint visibly sways side to side while walking.
     assert max(waist_samples) - min(waist_samples) > 4.0
-    # Release/finish (stand.mt) stops the hold immediately and restores pose.
+    # Releasing the key clears the system hold immediately; stand.mt only
+    # restores the pose and never touches motion registers.
     before_stand = (world.x, world.z)
+    motion.hold()
+    assert world._motion_hold is None
     _run_hero_script(world, device, STAND, dt, motion)
     assert world._motion_hold is None
     assert (world.x, world.z) == pytest.approx(before_stand, abs=1e-9)
@@ -336,6 +339,7 @@ def test_hero_walk_loop_moves_continuously_until_stand_stops(scale):
 @pytest.mark.parametrize("scale", [1.0, 0.25])
 def test_hero_backward_loop_moves_backward_continuously_until_stand_stops(scale):
     assert "@while(1==1)" in BACKWARD
+    assert "motion." not in BACKWARD and "steer." not in BACKWARD
     rig = build_rig_from_spec(_hero_scene("hero-backward", scale), structure=SQL)
     world = rig.world
     device = rig.device_on_bus("uart", "sim://hero")
@@ -349,6 +353,7 @@ def test_hero_backward_loop_moves_backward_continuously_until_stand_stops(scale)
     columns = [head.split(".") for head in matrix.header]
     moving_frames = 0
     frames = 0
+    motion.hold(forward=-0.6)
     for row in matrix.data:
         delay = 0.0
         for (name, param), cell in zip(columns, row):
@@ -356,8 +361,6 @@ def test_hero_backward_loop_moves_backward_continuously_until_stand_stops(scale)
                 delay = float(cell)
             elif param == "position":
                 _write_goal(device, SERVOS[name], int(float(cell)))
-            elif name == "motion":
-                _write_motion(motion, name, param, cell)
             else:
                 raise AssertionError(f"unexpected backward cell {name}.{param}={cell}")
         for _ in range(round(delay / 1000.0 / dt)):
@@ -372,6 +375,8 @@ def test_hero_backward_loop_moves_backward_continuously_until_stand_stops(scale)
     assert world._motion_hold is not None
     assert world.y == pytest.approx(start[1], abs=1e-9)
     before_stand = (world.x, world.z)
+    motion.hold()
+    assert world._motion_hold is None
     _run_hero_script(world, device, STAND, dt, motion)
     assert world._motion_hold is None
     assert (world.x, world.z) == pytest.approx(before_stand, abs=1e-9)
@@ -389,6 +394,7 @@ def test_hero_side_move_scripts_strafe_continuously_until_stand_stops(scale, scr
     for _ in range(120):
         world.step(dt)
     assert "@while(1==1)" in script
+    assert "motion." not in script and "steer." not in script
     matrix = _loop_matrix(script)
     assert len(matrix.data) == 20
     # The alternating knee-lift visual loop has no both-feet preamble. Moving
@@ -400,10 +406,11 @@ def test_hero_side_move_scripts_strafe_continuously_until_stand_stops(scale, scr
     else:
         assert matrix.data[0][4] != "512" and matrix.data[0][1] == "512"
     start = (world.x, world.y, world.z, world.yaw)
+    motion.hold(right=-side_sign * 0.3)
     elapsed, frames = _run_hero_matrix(world, device, matrix, dt, motion)
     forward, side = _forward_side(world, start, start[3])
-    # The real displacement comes from motion.right in the simulator world;
-    # the script only animates the legs and refreshes that hold each row.
+    # The real displacement comes from the system movement hold; the script
+    # only animates the legs.
     assert abs(forward) < 0.02
     assert side == pytest.approx(side_sign * 0.4, abs=0.02)
     assert abs(math.remainder(world.yaw - start[3], math.tau)) < math.radians(0.5)
@@ -415,8 +422,10 @@ def test_hero_side_move_scripts_strafe_continuously_until_stand_stops(scale, scr
     right = (raw[2] << 8) | raw[3]
     assert (right - 0x10000 if right & 0x8000 else right) / 100.0 == pytest.approx(
         -side_sign * 0.3, abs=0.02)
-    # Release/finish clears the lateral hold at once and returns to stand pose.
+    # Releasing the key clears the lateral hold at once; stand.mt returns to pose.
     before_stand = (world.x, world.z, world.yaw)
+    motion.hold()
+    assert world._motion_hold is None
     _run_hero_script(world, device, STAND, dt, motion)
     assert world._motion_hold is None
     assert (world.x, world.z, world.yaw) == pytest.approx(before_stand, abs=1e-9)
@@ -435,6 +444,7 @@ def test_hero_turn_scripts_loop_continuously_without_double_foot_lift(scale, scr
     for _ in range(120):
         world.step(dt)
     assert "@while(1==1)" in script
+    assert "motion." not in script and "steer." not in script
     matrix = _loop_matrix(script)
     assert len(matrix.data) == 20
     # The old two-feet preamble (both feet rotated at once) is gone: only one
@@ -447,6 +457,7 @@ def test_hero_turn_scripts_loop_continuously_without_double_foot_lift(scale, scr
     else:
         assert matrix.data[0][4] != "512" and matrix.data[0][1] == "512"
     start = (world.x, world.y, world.z, world.yaw)
+    motion.hold(yaw_rate=-direction * 100.0)
     elapsed, _frames = _run_hero_matrix(world, device, matrix, dt, motion)
     dyaw = math.remainder(world.yaw - start[3], math.tau)
     assert direction * dyaw > math.radians(120.0)
@@ -457,8 +468,10 @@ def test_hero_turn_scripts_loop_continuously_without_double_foot_lift(scale, scr
     assert abs(world.x - start[0]) < 0.01 * scale
     assert abs(world.z - start[2]) < 0.01 * scale
     assert world.y == pytest.approx(start[1], abs=1e-9)
-    # Release/finish stops steering immediately and restores the neutral pose.
+    # Releasing the key stops steering immediately; stand.mt restores the pose.
     stopped_yaw = world.yaw
+    motion.hold()
+    assert world._motion_hold is None
     _run_hero_script(world, device, STAND, dt, motion)
     assert world._motion_hold is None
     assert world.yaw == pytest.approx(stopped_yaw, abs=1e-9)
@@ -475,16 +488,20 @@ def test_hero_walk_after_turn_keeps_new_heading(scale):
     dt = 1.0 / 60.0
     for _ in range(120):
         world.step(dt)
+    motion.hold(yaw_rate=100.0)
     _run_hero_matrix(world, device, _loop_matrix(TURN_LEFT), dt, motion)
+    motion.hold()
     _run_hero_script(world, device, STAND, dt, motion)
     assert world._motion_hold is None
     start = (world.x, world.y, world.z, world.yaw)
+    motion.hold(forward=0.6)
     _run_hero_matrix(world, device, _loop_matrix(WALK), dt, motion)
     forward, side = _forward_side(world, start, start[3])
     assert forward == pytest.approx(0.98, abs=0.03)
     assert abs(side) < 0.02
     assert abs(math.remainder(world.yaw - start[3], math.tau)) < math.radians(2.0)
     assert world.y == pytest.approx(start[1], abs=1e-9)
+    motion.hold()
     _run_hero_script(world, device, STAND, dt, motion)
     assert world._motion_hold is None
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
@@ -692,6 +709,7 @@ def test_hero_camera_follow_rotates_during_walk_and_turn_holds():
     # While the continuous walk hold is active, a camera orbit event turns the
     # body to match the camera view so the camera stays behind it, and the walk
     # keeps going along the new facing.
+    motion.hold(forward=0.6)
     _run_hero_matrix(world, device, _loop_matrix(WALK), dt, motion)
     assert world._motion_hold is not None
     world.face_camera(90.0)
@@ -702,8 +720,9 @@ def test_hero_camera_follow_rotates_during_walk_and_turn_holds():
     assert forward == pytest.approx(0.98, abs=0.03)
     assert abs(side) < 0.02
     assert math.remainder(world.yaw - start[3], math.tau) == pytest.approx(0.0, abs=1e-9)
-    # A turn loop's yaw-rate hold is overridden by a mid-action camera event:
+    # A turn hold's yaw rate is overridden by a mid-action camera event:
     # the camera-behind heading is not spun away on the following ticks.
+    motion.hold(yaw_rate=100.0)
     _run_hero_matrix(world, device, _loop_matrix(TURN_LEFT), dt, motion)
     assert world._motion_hold is not None and abs(world._motion_hold[2]) > 1.0
     world.face_camera(45.0)
@@ -713,17 +732,22 @@ def test_hero_camera_follow_rotates_during_walk_and_turn_holds():
     for _ in range(10):
         world.step(dt)
     assert math.remainder(world.yaw - expected, math.tau) == pytest.approx(0.0, abs=1e-9)
+    motion.hold()
     _run_hero_script(world, device, STAND, dt, motion)
 
 
 def test_hero_walk_and_turn_events_are_keep_with_stand_finish():
     spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
     rules = {rule.key: rule for rule in spec.events if rule.event == "key"}
+    moves = {"w": {"forward": 0.6}, "s": {"forward": -0.6},
+             "a": {"right": -0.3}, "d": {"right": 0.3}}
     for key, script in (("w", "hero/walk.mt"), ("s", "hero/backward.mt"),
                         ("a", "hero/left-move.mt"), ("d", "hero/right-move.mt")):
         assert rules[key].script == script
         assert rules[key].mode == "keep"
         assert rules[key].final == "hero/stand.mt"
+        assert rules[key].move == moves[key]
+    assert rules["Space"].move == {}
     assert "j" not in rules
     mouse = [rule for rule in spec.events if rule.event == "mouse"]
     assert len(mouse) == 1

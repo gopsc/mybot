@@ -531,6 +531,36 @@ class Server:
         except SecurityError as exc:
             raise RpcError(WRONG_STATE, str(exc)) from None
 
+    async def m_gui_move(self, ident, params, cancel):
+        """Apply or release a system movement binding without taking the action lock.
+
+        The simulator world owns the velocity hold (keyed by ``source`` and
+        summed across simultaneous bindings), so a gait/action script only
+        animates and stays busy-safe while the body moves.
+        """
+        generation = params.integer("generation", 1, 2**53, required=True)
+        source = params.text("source", required=True, cap=64)
+        if not source:
+            raise RpcError(INVALID_PARAMS, "'source' must not be empty")
+        active = params.flag("active")
+        instance = params.text("instance", cap=64)
+        command = None
+        if active:
+            command = {
+                "forward": params.number("forward", default=0.0, low=-100.0, high=100.0),
+                "right": params.number("right", default=0.0, low=-100.0, high=100.0),
+                "yaw_rate": params.number("yawRate", default=0.0, low=-3600.0, high=3600.0),
+            }
+        if generation != self.gui_generation:
+            raise RpcError(WRONG_STATE, "GUI simulator is inactive or changed; reload the structure first")
+        executor = self.gui_executor
+        if executor is None or self.active_rig is None:
+            raise RpcError(WRONG_STATE, "GUI simulator is inactive or changed; reload the structure first")
+        try:
+            return executor.gui_move(instance, source, command)
+        except SecurityError as exc:
+            raise RpcError(WRONG_STATE, str(exc)) from None
+
     def status(self):
         if self.gui_executor is not None:
             return {"state": "Active" if self.gui_executor.status()["active"] else "Inactive",

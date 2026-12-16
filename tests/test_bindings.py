@@ -93,6 +93,52 @@ vars = {SPEED = "30"}
     assert walk.vars == {"SPEED": "30"}
 
 
+def test_parse_keep_movement_rule_with_and_without_animation_script(tmp_path):
+    (tmp_path / "walk.mt").write_text("@Action\nx;1;@\n", encoding="utf-8")
+    rules = parse_bindings("""
+spec_version = 1
+
+[[binding]]
+event = "key"
+key = "w"
+script = "walk.mt"
+mode = "keep"
+final = "walk.mt"
+move = { forward = 0.6 }
+
+[[binding]]
+event = "mouse"
+button = "middle"
+mode = "keep"
+move = { right = -0.3, yaw_rate = 100 }
+""", scripts_dir=tmp_path)
+    walk, strafe = rules
+    assert walk.move == {"forward": 0.6}
+    assert walk.script == "walk.mt" and walk.final == "walk.mt"
+    assert walk.as_dict()["move"] == {"forward": 0.6}
+    assert strafe.script == "" and strafe.final == ""
+    assert strafe.move == {"right": -0.3, "yaw_rate": 100.0}
+
+
+@pytest.mark.parametrize("document", [
+    # Movement is a held control, never a press-mode one-shot.
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\nscript = "a.mt"\nmove = { forward = 0.6 }',
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\nmove = { forward = 0.6 }',
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\nmode = "keep"',
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\nmode = "keep"\nmove = { sideways = 1 }',
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\nmode = "keep"\nmove = { forward = true }',
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\nmode = "keep"\nmove = { forward = nan }',
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\nmode = "keep"\nmove = { forward = 0 }',
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\nmode = "keep"\nmove = { forward = 101 }',
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "w"\nmode = "keep"\nmove = { yaw_rate = 3601 }',
+    'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\nmove = { forward = 1 }',
+    'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nfollow = true\nmove = { forward = 1 }',
+])
+def test_rejects_bad_move_rules(document):
+    with pytest.raises(BindingError):
+        parse_bindings(document)
+
+
 def test_parse_camera_follow_rule_without_script():
     rules = parse_bindings("""
 spec_version = 1

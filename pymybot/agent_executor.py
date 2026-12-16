@@ -460,6 +460,8 @@ class RobotExecutor:
         self._camera_src_root = camera_src_root
         self._allow_hardware = allow_hardware is True
         self._sim = sim
+        self._moves_lock = threading.Lock()
+        self._moves = {}
         self._read_vars = frozenset(read_vars)
         self._camera_vars = frozenset(camera_vars)
         self._stop = stop_event if stop_event is not None else threading.Event()
@@ -693,7 +695,7 @@ class RobotExecutor:
                 root = self._event_script_root(rig.event_model)
                 for rule in rig.event_rules:
                     try:
-                        if not rule.follow:
+                        if not rule.follow and rule.script:
                             resolve_binding_script(root, rule.script)
                         if rule.final:
                             resolve_binding_script(root, rule.final)
@@ -738,6 +740,51 @@ class RobotExecutor:
             raise SecurityError("Camera follow is not bound to this instance")
         rig.world.face_camera(yaw_deg)
         return {"ok": True, "yaw": round(rig.world.yaw, 6)}
+
+    def gui_move(self, instance, source, command):
+        """Apply or release one binding's system-provided movement hold.
+
+        Called from the serve event loop like ``camera_follow``: the world
+        holds the summed logical velocity from all active bindings for the
+        selected instance, while action scripts only animate. ``command`` is a
+        dict with ``forward`` / ``right`` / ``yaw_rate`` or None to release
+        this source.
+        """
+        if self._allow_hardware:
+            raise SecurityError("Disable physical hardware and reload before running in the simulator")
+        if not self._active or self._closing or self._faulted or self._stop.is_set():
+            raise SecurityError("GUI robot is inactive; reload the structure first")
+        sim = self._sim
+        if sim is None:
+            raise SecurityError("GUI simulator is inactive")
+        target = "" if instance is None else instance
+        if target == (sim.primary or ""):
+            rig = sim
+        elif target in sim.instances:
+            rig = sim.instances[target][2]
+        else:
+            raise SecurityError(f"Instance {target!r} has no active robot")
+        if command is not None and not any(rule.move for rule in rig.event_rules):
+            raise SecurityError("Movement is not bound to this instance")
+        motion = rig.motion()
+        if command is not None and motion is None:
+            raise SecurityError(f"Instance {target!r} has no motion device")
+        axes = ("forward", "right", "yaw_rate")
+        with self._moves_lock:
+            key = (target, source)
+            if command is None:
+                if key not in self._moves:
+                    return {"ok": True, "active": False}
+                del self._moves[key]
+            else:
+                self._moves[key] = {axis: float(command.get(axis, 0.0)) for axis in axes}
+            totals = {axis: sum(values[axis] for (ident, _source), values in self._moves.items()
+                                if ident == target)
+                      for axis in axes}
+            if motion is not None:
+                motion.hold(**totals)
+            return {"ok": True, "active": command is not None,
+                    **{axis: round(totals[axis], 6) for axis in axes}}
 
     async def run_gui_event(self, instance, action, *, timeout, cancel, vars=None, **schedule):
         """Resolve only a declared action and execute in the selected live Robot."""
@@ -1171,6 +1218,8 @@ class RobotExecutor:
             # Conversation resources are separate; only the GUI owns the worker and devices.
             self._closing = True
             return
+        with self._moves_lock:
+            self._moves.clear()
         if self._close_task is None:
             self._closing = True
             owner_cleanup = self._pool.submit(self._close_owner)

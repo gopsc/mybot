@@ -94,6 +94,7 @@ def pytest_collection_modifyitems(config, items):
         "test_startup_skips_dnfs_sync_when_cache_ready",
         "test_binding_selection_routes_only_current_instance",
         "test_camera_follow_binding_dispatches_while_action_or_agent_busy",
+        "test_move_binding_dispatches_gui_move_and_stops_original_instance",
         "test_keep_binding_refires_only_after_its_run_completes",
     }
     for item in items:
