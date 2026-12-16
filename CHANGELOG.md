@@ -106,15 +106,18 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Hero spear attack: new `attack.mt` action (bound to `j` in `hero.toml`) is a
   ~1.25 s two-handed thrust. The script squats both knees and leans the body in
   through the physical `waist_pitch` joint, while the biped backend detects the
-  bilateral crouch and drives new visual internal joints `attack_yaw` /
-  `attack_pitch` (`strike_slide` / `strike_aim` / `strike_pivot` carriers
-  shared by both arms and the spear) through wind-up, fast forward strike and
-  recovery. `attack_stance` blades the torso/head ~70° sideways and
-  `attack_side` slides the carrier ~0.10 m aside (via a new per-joint `slide`
-  visual offset), so the leveled spear passes beside the body instead of
-  through the torso; the sleeves stay on the chest as shoulder pieces. Both
+  bilateral crouch and drives the visual internal `attack_yaw` / `attack_pitch`
+  carrier (`strike_aim` / `strike_pivot`, shared by both arms and the spear)
+  through a brief backward wind-up, a fast forward jab and recovery. The robe,
+  belt and waist wrap now hang from the chest pivot with the upper body, so
+  the `waist_pitch` forward lunge leans the whole torso coherently;
+  `attack_stance` and `attack_side` stay neutral (no separate torso twist or
+  carrier slide). Shirt, sleeves, arms and spear therefore keep their attached
+  placement and the shaft clears the torso, robe and legs throughout; both
   hands remain on the spear shaft and walk/turn scripts never trigger the
-  attack. The hero spear is also thicker (shaft diameter 7.5 -> 20 mm, thicker
+  attack. (Earlier builds twisted the torso and slid the carrier aside, which
+  let sleeves and arms separate from the body and the shaft cross the robe.)
+  The hero spear is also thicker (shaft diameter 7.5 -> 20 mm, thicker
   grip/neck/head) with a longer spearhead (tip ~0.29 m higher) while the shaft
   center is raised to keep the same butt ground clearance.
 

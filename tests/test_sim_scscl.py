@@ -525,15 +525,106 @@ def test_hero_attack_script_thrusts_spear_and_recovers(scale):
             peak_stance = max(peak_stance, world.joints[10])
             peak_side = max(peak_side, world.joints[11])
     assert 1.0 < elapsed < 1.4
-    assert peak_pitch > 80.0
-    assert peak_yaw < -8.0
-    assert peak_waist > 8.0
-    assert peak_stance > 65.0
-    assert peak_side > 90.0
+    assert 1.0 < peak_pitch <= 2.5
+    assert -13.0 < peak_yaw < -10.0
+    assert 23.0 < peak_waist <= 25.5
+    # The torso twist and lateral carrier slide stay neutral, so no upper-body
+    # part separates from its attached torso/sleeve/arm rig.
+    assert peak_stance == pytest.approx(0.0, abs=1e-9)
+    assert peak_side == pytest.approx(0.0, abs=1e-9)
     # The whole attack is visual-only: pose stays fixed throughout.
     assert (world.x, world.y, world.z, world.yaw) == pytest.approx(start)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
     assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
+
+
+def test_hero_attack_keeps_parts_attached_and_spear_clear_of_torso():
+    np = pytest.importorskip("numpy")
+    from pymybot.sim import articulated_part_transforms
+
+    rig = build_rig_from_spec(_hero_scene("hero-attack-attached", 1.0), structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    dt = 1.0 / 60.0
+    for _ in range(120):
+        world.step(dt)
+    nodes = world.snapshot()["scene"]["articulatedParts"]
+    rest_joints = list(world.joints)
+    rest = {part["id"]: (pos, rot, part)
+            for part, pos, rot in articulated_part_transforms(nodes, rest_joints)}
+    matrix = parse_matrices(ATTACK)[0]
+    columns = [head.split(".") for head in matrix.header]
+    frames = []
+    for row in matrix.data:
+        delay = 0.0
+        for (name, param), cell in zip(columns, row):
+            if name == "beat":
+                delay = float(cell)
+            elif param == "position":
+                _write_goal(device, SERVOS[name], int(float(cell)))
+            else:
+                raise AssertionError(f"unexpected attack cell {name}.{param}={cell}")
+        for _ in range(round(delay / 1000.0 / dt)):
+            world.step(dt)
+            frames.append(list(world.joints))
+    peak_joints = max(frames, key=lambda values: values[7])
+    assert peak_joints[7] > 20.0
+    peak = {part["id"]: (pos, rot, part)
+            for part, pos, rot in articulated_part_transforms(nodes, peak_joints)}
+    shirt_pos, shirt_rot, _ = peak["shirt"]
+    rest_shirt_pos, rest_shirt_rot, _ = rest["shirt"]
+    # The shirt and both sleeves keep their exact attached relative placement:
+    # no torso twist can pull the shoulder pieces away from the body.
+    for sleeve in ("left_sleeve", "right_sleeve"):
+        rest_rel = rest_shirt_rot.T @ (rest[sleeve][0] - rest_shirt_pos)
+        peak_rel = shirt_rot.T @ (peak[sleeve][0] - shirt_pos)
+        assert peak_rel == pytest.approx(rest_rel, abs=1e-6)
+    # Sleeves stay wrapped around the shoulder ends of the upper arms.
+    for sleeve, upper in (("left_sleeve", "left_upper_arm"),
+                          ("right_sleeve", "right_upper_arm")):
+        rest_gap = np.linalg.norm(rest[sleeve][0] - rest[upper][0])
+        peak_gap = np.linalg.norm(peak[sleeve][0] - peak[upper][0])
+        assert peak_gap <= rest_gap + 0.04
+    # Both hands remain on the spear shaft.
+    shaft_pos, shaft_rot, shaft_part = peak["spear_shaft"]
+    axis = shaft_rot @ np.array([0.0, 1.0, 0.0])
+    for hand in ("left_hand", "right_hand"):
+        offset = peak[hand][0] - shaft_pos
+        distance = float(np.linalg.norm(offset - np.dot(offset, axis) * axis))
+        rest_offset = rest[hand][0] - rest["spear_shaft"][0]
+        rest_axis = rest["spear_shaft"][1] @ np.array([0.0, 1.0, 0.0])
+        rest_distance = float(np.linalg.norm(rest_offset - np.dot(rest_offset, rest_axis) * rest_axis))
+        assert distance == pytest.approx(rest_distance, abs=1e-6)
+    # The spear never crosses the torso, robe, waist or leg shapes during the
+    # whole attack animation.
+    shaft_half = float(shaft_part["scale"][1]) * 0.1 / 2.0
+    offsets = list(np.linspace(-shaft_half, shaft_half, 81))
+    body_names = ("shirt", "tunic_front", "collar_left", "collar_right", "neck", "head",
+                  "robe_back", "robe_left_panel", "robe_right_panel", "robe_front_fold",
+                  "robe_core", "waist_wrap", "belt_lower", "belt_upper",
+                  "left_trouser", "right_trouser", "left_ankle", "right_ankle")
+    for index, joints in enumerate(frames):
+        if index % 2:
+            continue
+        frame = {part["id"]: (pos, rot, part)
+                 for part, pos, rot in articulated_part_transforms(nodes, joints)}
+        shaft_pos, shaft_rot, _ = frame["spear_shaft"]
+        axis = shaft_rot @ np.array([0.0, 1.0, 0.0])
+        for name in body_names:
+            if name not in frame:
+                continue
+            center, rotation, body_part = frame[name]
+            extents = np.array(body_part["scale"]) * 0.1 / 2.0
+            for offset in offsets:
+                local = rotation.T @ (shaft_pos + axis * offset - center)
+                if body_part["primitive"] == "cylinder":
+                    inside = ((local[0] / extents[0]) ** 2 + (local[2] / extents[2]) ** 2 < 0.99
+                              and abs(local[1]) < extents[1] * 0.99)
+                elif body_part["primitive"] == "cube":
+                    inside = all(abs(local[i]) < extents[i] * 0.99 for i in range(3))
+                else:
+                    inside = float(np.sum((local / extents) ** 2)) < 0.99
+                assert not inside, f"spear intersects {name} during attack frame {index}"
 
 
 def test_hero_structure_wires_sim_only_motion_drivers():

@@ -10,8 +10,9 @@
 
 - **动作脚本（SCSCL）**：`left_hip/left_knee/left_foot/right_hip/right_knee/right_foot`
   六路位置只改变 3D 关节角度；`attack.mt` 的双腿下蹲信号会触发纯视觉的
-  长矛突刺时间线（`attack_yaw` / `attack_pitch` / `attack_stance` / `attack_side`），
-  不产生任何物理效果。
+  长矛突刺时间线（`attack_yaw` / `attack_pitch` 小幅蓄力前刺、`waist_pitch` 前倾
+  形成突刺弓步；`attack_stance` / `attack_side` 保持 0，长袍、腰带和上身共用胸腔
+  枢轴一起前倾，避免肩袖、手臂与躯干脱节或长矛穿模），不产生任何物理效果。
 - **视觉内部关节**：`waist_roll` 随左右髋目标差摆动，`waist_pitch` 在突刺时前倾，
   均由 `SimWorld` 的表现层计算并写入 `snapshot().joints`，供
   `[view.articulated_parts]` 分层绘制；`internal = true` 使结构合并时不要求
