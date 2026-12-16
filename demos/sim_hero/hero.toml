@@ -4,6 +4,7 @@ spec_version = 1
 name = "wayfarer-hero"
 seed = 0
 description = "A weathered wayfarer in layered charcoal robes, carrying a long spear"
+role = "human"
 
 # Two walking legs. Each leg has a hip (fore/aft swing), a knee (lift/reach)
 # and a foot servo; the simulation reads hip/knee, the foot is a real bus

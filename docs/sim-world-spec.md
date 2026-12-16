@@ -68,6 +68,8 @@
 | `name` | str | 是 | — | `[A-Za-z0-9_-]{1,64}`；用于日志与 `doctor` |
 | `seed` | int | 是 | — | 确定性随机源，固定步长复现用 |
 | `description` | str | 否 | `""` | ≤ 256 字符，纯文本 |
+| `role` | str | 否 | `prop` | 角色：`prop` / `human` / `npc` / `monster`；模型可声明默认值，`[[instances]]` 可覆盖 |
+| `monster` | table | 否 | 见下 | `role = "monster"` 的追击参数：`speed`、`turn_rate`、`stop_distance` |
 | `dt` | float | 否 | `1/60` | `0 < dt <= 0.1` |
 | `[limits]` | table | 否 | 见下 | 上限约束 |
 | `[state]` | table | 否 | 见下 | 初始位姿与速度 |
@@ -298,6 +300,8 @@ tile_size = 0.5                # 一张图平铺的边长，单位米
 
 一个世界最多 32 个实例（含主实例）。`primary` 指定玩家默认控制的物体；本地世界中的非主实例可通过 `structure` 独立启动自己的设备和 Daemon。未挂载结构的实例仍是道具。
 
+实例可选 `role` 覆盖模型默认角色（`prop` / `human` / `npc` / `monster`），并可写 `monster = { speed = 0.4, turn_rate = 90.0, stop_distance = 0.45 }` 覆盖模型的怪物参数（未写的字段继承模型值）。`role = "monster"` 的可运行实例必须挂载 `structure` 且模型声明 `motion` 器件；没有结构的被动实例即使模型默认角色是 `monster` 也只作静态外观。显式给无结构实例写 `role = "monster"` 会在解析时被拒绝。
+
 物理刚体字段（`[physics.rigid_body]`、`[[instances]].rigid_body`、`chassis_size/chassis_mass/hip_mass/thigh_mass/servo_kp/servo_kv/max_torque` 等）已在 game 分支移除，出现时会报未知键错误。腿式模型 `[physics]` 仍保留 `hip_radius` / `thigh_radius`（米）用于 3D 腿部件外观尺寸。
 
 ```toml
@@ -336,11 +340,13 @@ yaw_deg = 90
 
 **实例事件**：完整模型 TOML 可声明 `[[events]]`，支持按键 `key`、鼠标按钮 `mouse`、组合键 `combo`（`keys = ["w", "a"]`，同时按住一个上下键和一个左右键触发独立斜向动作并接管位移）和视角转动 `camera_orbit`，不改变设备到关节的 `[[bindings]]`。`camera_orbit` 设 `follow = true` 时不写脚本，而由模拟世界直接按镜头方向旋转当前实例机身，使机身对齐镜头观察方向、镜头保持在身后（其它动作运行期间也生效）。`mode = "keep"` 的按键/鼠标规则可声明 `move = { forward = 0.6 }`（可选 `right`、`yaw_rate`），由系统通过 `gui.move` 保持/释放模拟世界速度，脚本只做视觉动作；松开、失焦、重载或脚本失败立即清零，同时按下的多个绑定向量相加。纯场景入口不声明规则。加载场景时默认选主实例；在 GUI「事件目标实例」切换后，只装载该实例模型的规则，仍在已有的实例 Robot 上运行。静态实例没有 Robot，不回退到主实例。见[事件绑定用法](Introduce.md#事件绑定按键鼠标与相机)。
 
+**怪物追击逻辑**：`SimWorld.step` 会为每个 `role = "monster"` 的活动实例（主实例或挂载结构的附属实例）运行追击 AI：每个 tick 在当前场景中按水平距离选择最近的 `role = "human"` 或 `role = "npc"` 目标（主实例位姿、结构化子世界位姿或静态实例初始位置），按模型 `motion` 器件的 `heading_offset`/`yaw_invert` 计算视觉朝向，以 `turn_rate` 为上限转向目标并用 `speed` 前进接近；距离不大于 `stop_distance` 时停止线速度并继续面对目标，目标消失时释放 `motion` 保持。速度和转向上限同时受 `motion` 器件 `max_speed` / `max_yaw_rate` 限制。示例见 [`monster_world.toml`](../demos/monster_world.toml)；`sim_hero/hero.toml` 默认 `role = "human"`、`sim_fuxi/fuxi.toml` 默认 `role = "npc"`、`sim_spider/spider_world.toml` 默认 `role = "monster"`。玩家控制的场景可在实例上写 `role = "prop"` 关闭自动追击（如 `multi_model_world.toml` / `autonomous_fuxi_world.toml`）。
+
 物理碰撞演示（`mujoco_collision_world.toml` / `collision_push.mt`）与抓取演示（`claw_world.toml` / `claw_block.toml`）已随物理引擎一起移除；结构实例的动作只驱动各自动作的视觉关节，不会推开会动的实体。
 
 带 `motion` 驱动的行走示例见 [`demos/sim_hero`](../demos/sim_hero/README.md) 与 [`demos/sim_spider`](../demos/sim_spider/README.md)：脚本仍可直接写 `motion.forward` 触发固定距离步进（默认 0.1 m，由 `motion` 器件的 `step_distance` 配置）或供 Daemon 使用；GUI 按键/鼠标事件绑定则用 `move = { forward / right / yaw_rate }` 把位移交给系统 `gui.move` 保持，`sim_hero` 与 `sim_spider` 的直行/后退/侧移脚本为 `@while(1==1)` 纯视觉循环，转向脚本也只做视觉动作，不再写 motion/steer 列。`sim_hero` 的 `w`/`s`/`a`/`d` 分别带 `move.forward = ±0.6`、`move.right = ±0.3`，`sim_spider` 对应为 `±0.4`、`±0.2`；同时按住一个上下键和一个左右键触发 `combo` 事件，接管成员键位移并播放独立斜向脚本（`sim_hero` 四组 `forward = ±0.4, right = ±0.2`，`sim_spider` 四组 `forward = ±0.24, right = ±0.12`）。松开立即清掉系统速度保持并运行 `final`（`stand.mt`）回站姿。
 
-可运行示例：[`multi_model_world.toml`](../demos/multi_model_world.toml) 直接引用 [`sim_spider/spider_world.toml`](../demos/sim_spider/spider_world.toml) 与 [`sim_planter/planter.toml`](../demos/sim_planter/planter.toml)。DNFS 联调时，把入口放在两份现存 spec 的共同上级目录（也可以同目录），并按实际目录调整 `model`；无需重新上传现存模型。
+可运行示例：[`multi_model_world.toml`](../demos/multi_model_world.toml) 直接引用 [`sim_spider/spider_world.toml`](../demos/sim_spider/spider_world.toml) 与 [`sim_planter/planter.toml`](../demos/sim_planter/planter.toml)；[`monster_world.toml`](../demos/monster_world.toml) 以主实例英雄（human）和伏羲 NPC 为目标，蜘蛛怪物（monster）自动转向最近目标并接近。DNFS 联调时，把入口放在两份现存 spec 的共同上级目录（也可以同目录），并按实际目录调整 `model`；无需重新上传现存模型。
 
 ## 5. Snapshot v2 契约
 

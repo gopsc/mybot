@@ -1,0 +1,251 @@
+"""Monster pursuit AI: turns toward the nearest human/NPC and approaches."""
+import math
+from pathlib import Path
+
+import pytest
+
+from pymybot.sim import build_rig_from_spec
+from pymybot.world_spec import (MonsterSpec, WorldSpecError, load_world_spec,
+                                parse_world_spec)
+
+ROOT = Path(__file__).resolve().parents[1]
+DEMO = ROOT / "demos"
+
+
+def _parse_scene(text):
+    return parse_world_spec(text, model_resolver=lambda path: (DEMO / path).read_bytes(),
+                            structure_resolver=lambda path: DEMO / path)
+
+
+def _build(text):
+    return build_rig_from_spec(_parse_scene(text))
+
+
+def _facing_error(world, motion, tx, tz):
+    forward = math.radians(motion.heading_offset) + world.yaw
+    desired = math.atan2(tz - world.z, tx - world.x)
+    return abs(math.remainder(desired - forward, math.tau))
+
+
+def _distance(world, tx, tz):
+    return math.hypot(tx - world.x, tz - world.z)
+
+
+def test_actor_roles_and_monster_options_parse_with_instance_override():
+    spec = load_world_spec(DEMO / "monster_world.toml")
+    assert spec.primary == "hero" and spec.role == "human"
+    by_id = {item.id: item for item in spec.instances}
+    assert by_id["fuxi"].role == "npc"
+    assert by_id["spider"].role == "monster"
+    assert by_id["spider"].monster == MonsterSpec(speed=0.4, turn_rate=120.0,
+                                                   stop_distance=0.45)
+
+    world = load_world_spec(DEMO / "multi_model_world.toml")
+    assert world.primary == "spider" and world.role == "prop"
+    spider = next(item for item in world.instances if item.id == "fuxi")
+    assert spider.role == "npc"
+
+    scene = '''spec_version = 1
+name = "role-override"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.88, 0.0]
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+position = [0.5, 0.0, 0.0]
+role = "human"
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_sim.sql"
+position = [-0.85, 0.0, 0.18]
+role = "prop"
+monster = { speed = 0.8, stop_distance = 0.8 }
+'''
+    parsed = _parse_scene(scene)
+    items = {item.id: item for item in parsed.instances}
+    assert items["fuxi"].role == "human"
+    assert items["spider"].role == "prop"
+    # An instance override keeps unspecified monster fields from the model.
+    assert items["spider"].monster == MonsterSpec(speed=0.8, turn_rate=120.0,
+                                                  stop_distance=0.8)
+
+
+@pytest.mark.parametrize("document", [
+    '''spec_version = 1
+name = "bad-role"
+role = "dragon"
+''',
+    '''spec_version = 1
+name = "bad-monster-speed"
+role = "monster"
+monster = { speed = 0 }
+''',
+    '''spec_version = 1
+name = "bad-monster-key"
+role = "monster"
+monster = { jump = 1.0 }
+''',
+    '''spec_version = 1
+name = "bad-monster-turn"
+role = "monster"
+monster = { turn_rate = -1.0 }
+''',
+])
+def test_rejects_bad_actor_roles_and_monster_options(document):
+    with pytest.raises(WorldSpecError):
+        parse_world_spec(document)
+
+
+def test_explicit_monster_role_requires_structure_and_motion_device():
+    scene = '''spec_version = 1
+name = "unstructured-monster"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.88, 0.0]
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [-0.85, 0.0, 0.18]
+role = "monster"
+'''
+    with pytest.raises(WorldSpecError, match="requires an instance structure"):
+        _parse_scene(scene)
+
+    bad_actor = '''spec_version = 1
+name = "motionless-monster"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.88, 0.0]
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+structure = "sim_fuxi/fuxi.sql"
+position = [0.5, 0.0, 0.0]
+role = "monster"
+'''
+    with pytest.raises(WorldSpecError, match="requires a model with a motion device"):
+        _parse_scene(bad_actor)
+
+
+def test_monster_turns_toward_and_approaches_nearest_human_with_pure_visual_roles():
+    rig = build_rig_from_spec(load_world_spec(DEMO / "monster_world.toml"))
+    world = rig.world
+    assert [(agent.ident, "human" if agent.world is world else "monster")
+            for agent in world._monster_agents] == [("spider", "monster")]
+    spider = world.instance_worlds["spider"]
+    motion = rig.instances["spider"][2].motion()
+    assert motion is not None and motion.heading_offset == -90.0
+    start_to_hero = _distance(spider, world.x, world.z)
+    start_to_fuxi = _distance(spider, 0.7, 0.5)
+    assert start_to_hero < start_to_fuxi
+
+    for _ in range(120):
+        world.step(1.0 / 60.0)
+    assert _distance(spider, world.x, world.z) == pytest.approx(0.445, abs=0.03)
+    assert _distance(spider, world.x, world.z) < start_to_hero - 0.3
+    assert _facing_error(spider, motion, world.x, world.z) < math.radians(6.0)
+    assert spider._motion_hold is None
+
+    stopped = (spider.x, spider.z, spider.yaw)
+    for _ in range(60):
+        world.step(1.0 / 60.0)
+    assert (spider.x, spider.z, spider.yaw) == pytest.approx(stopped, abs=1e-6)
+
+
+def test_monster_retargets_nearest_npc_or_human_when_targets_move():
+    rig = build_rig_from_spec(load_world_spec(DEMO / "monster_world.toml"))
+    world = rig.world
+    spider = world.instance_worlds["spider"]
+    motion = rig.instances["spider"][2].motion()
+    # Move the human/primary far away; Fuxi (NPC) becomes the nearest target.
+    with world._lock:
+        world.x, world.z = 4.0, 4.0
+    with spider._lock:
+        spider._motion_hold = None
+    for _ in range(300):
+        world.step(1.0 / 60.0)
+    npc_distance = _distance(spider, 0.7, 0.5)
+    assert npc_distance == pytest.approx(0.445, abs=0.03)
+    assert _facing_error(spider, motion, 0.7, 0.5) < math.radians(6.0)
+
+
+def test_monster_without_targets_or_with_prop_role_stays_put():
+    weather = build_rig_from_spec(load_world_spec(DEMO / "weather_world.toml"))
+    world = weather.world
+    assert [(agent.ident, agent.world is world) for agent in world._monster_agents] == [
+        ("spider", True)]
+    before = (world.x, world.z, world.yaw)
+    for _ in range(60):
+        world.step(1.0 / 60.0)
+    assert (world.x, world.z, world.yaw) == pytest.approx(before, abs=1e-9)
+    assert world._motion_hold is None
+
+    # The multi-model demo overrides spider to a player-controlled prop.
+    multi = build_rig_from_spec(load_world_spec(DEMO / "multi_model_world.toml"))
+    assert multi.world._monster_agents == []
+    before = (multi.world.x, multi.world.z, multi.world.yaw)
+    for _ in range(60):
+        multi.world.step(1.0 / 60.0)
+    assert (multi.world.x, multi.world.z, multi.world.yaw) == pytest.approx(before, abs=1e-9)
+
+
+def test_primary_monster_can_pursue_a_structured_npc_target():
+    scene = '''spec_version = 1
+name = "primary-monster"
+primary = "spider"
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [-0.85, 0.0, 0.18]
+yaw_deg = 0
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+structure = "sim_fuxi/fuxi.sql"
+position = [0.7, 0.0, 0.5]
+scale = 0.25
+'''
+    rig = _build(scene)
+    world = rig.world
+    assert [(agent.ident, agent.world is world) for agent in world._monster_agents] == [
+        ("spider", True)]
+    target = world.instance_worlds["fuxi"]
+    for _ in range(300):
+        world.step(1.0 / 60.0)
+    assert _distance(world, target.x, target.z) == pytest.approx(0.445, abs=0.03)
+    assert world._motion_hold is None
+
+
+def test_monster_speed_and_stop_distance_tuning_apply():
+    scene = '''spec_version = 1
+name = "slow-monster"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.88, 0.0]
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_sim.sql"
+position = [-0.85, 0.0, 0.18]
+role = "monster"
+monster = { speed = 0.2, turn_rate = 45.0, stop_distance = 0.7 }
+'''
+    rig = _build(scene)
+    world = rig.world
+    spider = world.instance_worlds["spider"]
+    motion = rig.instances["spider"][2].motion()
+    assert motion is not None
+    for _ in range(300):
+        world.step(1.0 / 60.0)
+    assert _distance(spider, world.x, world.z) == pytest.approx(0.7, abs=0.03)
+    assert _facing_error(spider, motion, world.x, world.z) < math.radians(6.0)

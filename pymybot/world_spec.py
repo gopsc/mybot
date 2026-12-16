@@ -39,6 +39,10 @@ _STRUCTURE_SENSORS = (("BME280", "bme280"), ("BH1750", "bh1750"), ("RainSensor",
 # Scene prop kinds a spec may declare.
 PROP_KINDS = ("camera_pillar", "floor_marker")
 
+# Actor roles used by scene AI: monsters seek the nearest human or NPC.
+ACTOR_ROLES = ("prop", "human", "npc", "monster")
+MONSTER_TARGET_ROLES = ("human", "npc")
+
 # Joint roles the kinematics understand.
 JOINT_ROLES = ("hip", "thigh", "claw", "gimbal_yaw", "gimbal_pitch", "aux")
 
@@ -309,6 +313,15 @@ class ViewSpec:
 
 
 @dataclass(frozen=True)
+class MonsterSpec:
+    """Autonomous pursuit tuning for an actor with ``role = "monster"``."""
+
+    speed: float = 0.4
+    turn_rate: float = 90.0
+    stop_distance: float = 0.45
+
+
+@dataclass(frozen=True)
 class ModelInstance:
     id: str
     position: tuple[float, float, float]
@@ -317,6 +330,8 @@ class ModelInstance:
     source_spec: WorldSpec | None = None
     scale: float = 1.0
     structure: Path | None = None  # Explicit local opt-in to a separate Robot.
+    role: str = "prop"
+    monster: MonsterSpec = field(default_factory=MonsterSpec)
 
 
 @dataclass(frozen=True)
@@ -335,6 +350,29 @@ def _parse_weather(raw):
         raise WorldSpecError("weather.thunder_mean_s must be zero or at least 2 seconds")
     seed = _integer(table.get("seed", 0), "weather.seed", minimum=0, maximum=2**31 - 1)
     return WeatherSpec(rain, mean, seed)
+
+
+def _parse_role(value, where, *, default=None):
+    if value is None:
+        return default
+    return _enum(value, ACTOR_ROLES, where)
+
+
+def _parse_monster(raw, where, *, base=None):
+    table = _require_table(raw, where)
+    _reject_unknown(table, ("speed", "turn_rate", "stop_distance"), where)
+    base = MonsterSpec() if base is None else base
+    changes = {}
+    if "speed" in table:
+        changes["speed"] = _number(table["speed"], f"{where}.speed",
+                                   minimum=0.01, maximum=100.0)
+    if "turn_rate" in table:
+        changes["turn_rate"] = _number(table["turn_rate"], f"{where}.turn_rate",
+                                       minimum=0.01, maximum=3600.0)
+    if "stop_distance" in table:
+        changes["stop_distance"] = _number(table["stop_distance"], f"{where}.stop_distance",
+                                           minimum=0.0, maximum=100.0)
+    return replace(base, **changes)
 
 
 @dataclass(frozen=True)
@@ -359,13 +397,16 @@ class WorldSpec:
     model_path: str | None = None
     weather: WeatherSpec = field(default_factory=WeatherSpec)
     scale: float = 1.0
+    role: str = "prop"
+    monster: MonsterSpec = field(default_factory=MonsterSpec)
 
 
 # ---------------------------------------------------------------- parsing
 
 _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
                    "limits", "state", "physics", "joints", "legs", "devices",
-                   "bindings", "props", "camera", "view", "instances", "primary", "events", "weather")
+                   "bindings", "props", "camera", "view", "instances", "primary", "events", "weather",
+                   "role", "monster")
 _SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt",
                "physics", "view", "props", "weather")
 _ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
@@ -1115,7 +1156,8 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
     for index, raw_instance in enumerate(items):
         label = f"{where}[{index}]"
         instance = _require_table(raw_instance, label)
-        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure"), label)
+        _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure",
+                                   "role", "monster"), label)
         ident = _name(instance.get("id"), f"{label}.id")
         if ident in ids:
             raise WorldSpecError(f"{where} has duplicate id {ident!r}")
@@ -1124,6 +1166,9 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
         position = _vector(instance.get("position"), f"{label}.position", length=3)
         yaw = _number(instance.get("yaw_deg", 0), f"{label}.yaw_deg", minimum=-360, maximum=360)
         scale = _number(instance.get("scale", 1.0), f"{label}.scale", minimum=0.01, maximum=100)
+        role = _parse_role(instance.get("role"), f"{label}.role") if "role" in instance else None
+        monster_raw = (instance.get("monster")
+                       if "monster" in instance else None)
         structure = None
         if "structure" in instance:
             if ident == primary:
@@ -1131,7 +1176,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
             structure = _model_path(instance["structure"], f"{label}.structure", ".sql")
             if structure_resolver is None:
                 raise WorldSpecError(f"{label}.structure requires a local filesystem world")
-        placements.append((ident, model, position, yaw, scale, structure))
+        placements.append((ident, model, position, yaw, scale, structure, role, monster_raw, label))
     if primary is not None and primary not in ids:
         raise WorldSpecError(f"world spec.primary references unknown instance {primary!r}")
     if placements and resolver is None:
@@ -1147,7 +1192,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
             raise WorldSpecError(f"{where} has conflicting model paths")
     result = []
     raw_models = {}
-    for ident, model, position, yaw, scale, structure in placements:
+    for ident, model, position, yaw, scale, structure, raw_role, monster_raw, label in placements:
         active = ident == primary
         key = (model, active)
         if key not in models:
@@ -1165,7 +1210,19 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
                 source_spec = replace(source_spec, view=_passive_robot_view(source_spec, parts))
             models[key] = (parts, replace(source_spec, model_path=model) if source_spec else None)
         parts, source_spec = models[key]
-        item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure)
+        role = raw_role if raw_role is not None else (source_spec.role if source_spec else "prop")
+        base_monster = source_spec.monster if source_spec is not None else MonsterSpec()
+        monster = (_parse_monster(monster_raw, f"{label}.monster", base=base_monster)
+                   if monster_raw is not None else base_monster)
+        if role == "monster":
+            if raw_role == "monster" and structure is None and ident != primary:
+                raise WorldSpecError(f"{label}.role: monster requires an instance structure")
+            if ((structure is not None or ident == primary)
+                    and (source_spec is None
+                         or not any(device.type == "motion" for device in source_spec.devices))):
+                raise WorldSpecError(f"{label}.role: monster requires a model with a motion device")
+        item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure,
+                             role=role, monster=monster)
         if structure is not None:
             if source_spec is None:
                 raise WorldSpecError(f"instance {ident!r}: structure requires a complete robot spec")
@@ -1391,6 +1448,7 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
                        view=replace(model_view, parts=parts, **overrides),
                        shape=shape, camera=_scale_camera(robot.camera, scale),
                        primary=primary, weather=weather, scale=scale,
+                       role=active.role, monster=active.monster,
                        instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
 
@@ -1437,10 +1495,14 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         events = parse_binding_rules(document["events"], label="model.events") if "events" in document else ()
     except BindingError as exc:
         raise WorldSpecError(str(exc)) from None
+    role = _parse_role(document.get("role"), "world spec.role", default="prop")
+    monster = (_parse_monster(document["monster"], "world spec.monster")
+               if "monster" in document else MonsterSpec())
     shape = BodyShape(joints=joints, legs=legs, physics=physics)
     return WorldSpec(name=name, seed=seed, description=description, dt=dt, limits=limits,
                       state=state, shape=shape, devices=devices, bindings=bindings,
-                      props=props, camera=camera, view=view, instances=instances, events=events, weather=weather)
+                      props=props, camera=camera, view=view, instances=instances, events=events,
+                      weather=weather, role=role, monster=monster)
 
 
 # ------------------------------------------------------- structure topology

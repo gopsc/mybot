@@ -30,11 +30,19 @@
   `w+a` / `w+d` / `s+a` / `s+d` 各有独立斜向视觉动作与斜向速度
   （`forward = ±0.24`、`right = ±0.12` m/s，合速度约为普通前进的 2/3）。
   松开其中一个键立即回到仍按住的单键动作，全部松开后回站姿。
+- **怪物追击**：`spider_world.toml` 默认 `role = "monster"`，并配置
+  `monster = { speed = 0.4, turn_rate = 120.0, stop_distance = 0.45 }`。
+  在包含 `role = "human"` / `role = "npc"` 目标的场景（如
+  [`monster_world.toml`](../monster_world.toml) 或 `hero_world.toml`）里，
+  活动蜘蛛实例每个 `SimWorld` tick 会自动转向最近的人类/NPC 并靠近到
+  `stop_distance`；需挂载 `structure` 才能移动。玩家手动控制的场景可在实例上写
+  `role = "prop"` 关闭自动追击（`multi_model_world.toml` /
+  `autonomous_fuxi_world.toml` 已如此设置）。
 
 | 文件 | 作用 |
 | --- | --- |
 | `spider_sim.sql` | `sim://spider` 总线 + PCA9685 + 14 路舵机 + Timer + 相机 |
-| `spider_world.toml` | 蜘蛛世界 spec：关节/腿/设备/呈现；声明 `motion` 器件（`sim://spider`，地址 `0x30`，`heading_offset = -90` + `yaw_invert = true` 对齐 -Z 视觉正面）与事件绑定 |
+| `spider_world.toml` | 蜘蛛世界 spec：关节/腿/设备/呈现；声明 `motion` 器件（`sim://spider`，地址 `0x30`，`heading_offset = -90` + `yaw_invert = true` 对齐 -Z 视觉正面）、事件绑定与默认 `role = "monster"` / `monster` 追击参数 |
 | `spider_scene.sql` | 场景附属实例薄包装：`INCLUDE 'spider_sim.sql'`，追加 `Motion`/`Steer` 表与 Daemon（执行 `scripts/walk-drive.mt`） |
 | `scripts/walk-fl.mt` | 前进 wave gait 纯视觉循环（16 行 × 50 ms，只驱动 s1..s8；绑定 `w`） |
 | `scripts/backward.mt` | 后退纯视觉循环（反向 wave gait，16 行 × 50 ms；绑定 `s`） |

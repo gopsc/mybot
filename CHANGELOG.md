@@ -8,6 +8,15 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed (game branch: presentation-only simulator)
 
+- **Monster pursuit AI and actor roles.** Models/instances accept
+  `role = "prop" | "human" | "npc" | "monster"` (hero defaults to `human`,
+  Fuxi to `npc`, spider to `monster`) plus optional monster tuning
+  `{ speed, turn_rate, stop_distance }` (defaults `0.4`, `90`, `0.45`).
+  During `SimWorld.step`, every active structured monster turns toward the
+  nearest human/NPC (primary, structured child-world or static instance) using
+  its `motion` device orientation frame and approaches until `stop_distance`,
+  then stops facing it. Player-controlled scenes can set `role = "prop"`;
+  `monster_world.toml` demonstrates the pursuit.
 - **Spider character event bindings and diagonal actions.** The spider demo
   `spider_world.toml` now declares `w`/`s`/`a`/`d` system `move` events
   (0.4 m/s forward/backward, 0.2 m/s sideways), `Space` stand, and four

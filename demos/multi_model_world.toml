@@ -20,6 +20,7 @@ id = "spider"
 model = "sim_spider/spider_world.toml"
 position = [-0.45, 0.12, -0.65]
 yaw_deg = 180 # 蜘蛛原来的正面朝 -Z；转向场景前方的伏羲
+role = "prop"  # 本场景蜘蛛由玩家控制，关闭自动怪物追击
 
 [[instances]]
 id = "planter-a"

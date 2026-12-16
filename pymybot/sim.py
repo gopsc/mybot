@@ -14,9 +14,10 @@ import time
 from dataclasses import dataclass, field, replace
 
 from .security import SecurityError, read_file
-from .world_spec import (BindingSpec, BodyShape, CameraSpec, DeviceSpec,
-                         JointSpec, LegSpec, PhysicsSpec, PropSpec, ViewSpec, WeatherSpec,
-                         WorldSpec, WorldSpecError, apply_structure, validate_topology)
+from .world_spec import (MONSTER_TARGET_ROLES, BindingSpec, BodyShape, CameraSpec, DeviceSpec,
+                         JointSpec, LegSpec, MonsterSpec, PhysicsSpec, PropSpec, ViewSpec,
+                         WeatherSpec, WorldSpec, WorldSpecError, apply_structure,
+                         validate_topology)
 
 MAX_JOINTS = 16
 DEFAULT_JOINTS = 4
@@ -330,6 +331,17 @@ def articulated_part_transforms(nodes, joints, t=0.0):
 
 
 @dataclass
+class _MonsterAgent:
+    """One live monster steering source attached to a child or primary world."""
+
+    ident: str
+    world: "SimWorld"
+    motion: "MotionSim"
+    spec: MonsterSpec
+    owns_hold: bool = False
+
+
+@dataclass
 class SimWorld:
     """A small deterministic world: pose, joint targets and a gimbal.
 
@@ -362,7 +374,10 @@ class SimWorld:
     instances: tuple = ()
     weather: WeatherSpec = field(default_factory=WeatherSpec)
     scale: float = 1.0
+    primary_id: str = ""
+    primary_role: str = "prop"
     instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _monster_agents: list = field(default_factory=list, init=False, repr=False, compare=False)
     # (vx, vz, yaw_rate) commanded by a sim-only MotionSim. The hold stays
     # active until the script writes zero to the same axis, or (for linear
     # motion) until the fixed step distance has been travelled.
@@ -502,6 +517,7 @@ class SimWorld:
             raise ValueError("simulation step must be finite")
         dt = max(0.0, dt)
         with self._lock:
+            self._step_monsters()
             self._step_locked(dt)
             for world in self.instance_worlds.values():
                 with world._lock:
@@ -512,6 +528,72 @@ class SimWorld:
                     world.t = self.t
                     world._last_strike, world._strikes = self._last_strike, self._strikes
         return dt
+
+    def configure_monsters(self, agents=(), *, primary_id="", primary_role="prop"):
+        """Install the scene's monster controllers and target-role metadata.
+
+        Called once by the rig builder after child worlds and their motion
+        devices exist. A primary actor is player-controlled by default; their
+        role still lets monsters target it.
+        """
+        with self._lock:
+            self.primary_id = str(primary_id or "")
+            self.primary_role = str(primary_role or "prop")
+            self._monster_agents = list(agents)
+
+    def _monster_targets_locked(self):
+        targets = []
+        if self.primary_id and self.primary_role in MONSTER_TARGET_ROLES:
+            targets.append((self.x, self.z))
+        for item in self.instances:
+            if item.role not in MONSTER_TARGET_ROLES:
+                continue
+            world = self.instance_worlds.get(item.id)
+            if world is None:
+                targets.append((float(item.position[0]), float(item.position[2])))
+                continue
+            with world._lock:
+                targets.append((world.x, world.z))
+        return targets
+
+    def _step_monsters(self):
+        if not self._monster_agents:
+            return
+        targets = self._monster_targets_locked()
+        for agent in self._monster_agents:
+            world, motion = agent.world, agent.motion
+            if world is None or motion is None:
+                continue
+            with world._lock:
+                if not targets:
+                    if agent.owns_hold:
+                        motion.hold()
+                        agent.owns_hold = False
+                    continue
+                mx, mz = world.x, world.z
+                nearest = min(targets, key=lambda target: (
+                    (target[0] - mx) ** 2 + (target[1] - mz) ** 2))
+                dx, dz = nearest[0] - mx, nearest[1] - mz
+                distance = math.hypot(dx, dz)
+                forward = math.radians(motion.heading_offset) + world.yaw
+                if abs(dx) + abs(dz) > 1e-12:
+                    desired = math.atan2(dz, dx)
+                else:
+                    desired = forward
+                error = math.remainder(desired - forward, math.tau)
+                turn_limit = min(float(agent.spec.turn_rate), float(motion.max_yaw_rate))
+                turn = max(-turn_limit, min(turn_limit, math.degrees(error) * 4.0))
+                if abs(error) <= math.radians(0.5):
+                    turn = 0.0
+                speed = 0.0
+                if distance > float(agent.spec.stop_distance):
+                    speed = min(float(agent.spec.speed), float(motion.max_speed))
+                if speed <= 0.0 and turn == 0.0:
+                    motion.hold()
+                else:
+                    logical_turn = -turn if motion.yaw_invert else turn
+                    motion.hold(forward=speed, yaw_rate=logical_turn)
+                agent.owns_hold = True
 
     def _step_locked(self, dt, *, clock=True):
         remaining = dt
@@ -1649,6 +1731,24 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
         rig.instances[item.id] = (item.structure, text, child, modules)
     world.instance_worlds.update({ident: child.world
                                   for ident, (_path, _text, child, _modules) in rig.instances.items()})
+    agents = []
+    if spec.primary and spec.role == "monster":
+        motion = rig.motion()
+        if motion is None:
+            raise WorldSpecError(f"primary {spec.primary!r}: role 'monster' requires a motion device")
+        agents.append(_MonsterAgent(spec.primary, world, motion, spec.monster))
+    for item in spec.instances:
+        if item.role != "monster":
+            continue
+        entry = rig.instances.get(item.id)
+        if entry is None:
+            continue  # A passive visual monster has no structure to drive.
+        child = entry[2]
+        motion = child.motion()
+        if motion is None:
+            raise WorldSpecError(f"instance {item.id!r}: role 'monster' requires a motion device")
+        agents.append(_MonsterAgent(item.id, child.world, motion, item.monster))
+    world.configure_monsters(agents, primary_id=spec.primary or "", primary_role=spec.role)
     return rig
 
 

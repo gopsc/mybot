@@ -5,6 +5,7 @@
 spec_version = 1
 name = "fuxi"
 description = "Fuxi: dark robes, coiled serpent body and independently articulated arms"
+role = "npc"
 
 [[events]]
 event = "key"

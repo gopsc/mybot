@@ -97,6 +97,8 @@ python -m pymybot gui --source filesystem \
   --module-path tests/fixtures/basic
 ```
 
+模型默认 `role = "human"`，因此怪物 AI 会把英雄当作最近的“人类”目标追击。
+
 事件绑定为：`w` 前进、`s` 后退、`a`/`d` 左右侧移、`w+a`/`w+d`/`s+a`/`s+d` 四向斜走组合事件、3D 场景内点击鼠标右键持矛攻击、`Space` 回中站立；拖动 3D 视角会通过 `camera_orbit` 的 `follow = true` 绑定让游侠对齐镜头观察方向（镜头保持在身后）。
 旧版含 `[physics.biped]` / `backend = "mujoco"` 的模型或场景会被世界校验器
 明确拒绝；请使用本目录更新后的文件。

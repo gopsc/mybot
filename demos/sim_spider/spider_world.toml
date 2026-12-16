@@ -16,6 +16,8 @@ spec_version = 1
 name = "sim-spider"
 seed = 0
 description = "Four-legged spider with a 2-DOF gimbal camera (sim://spider)"
+role = "monster"
+monster = { speed = 0.4, turn_rate = 120.0, stop_distance = 0.45 }
 dt = 0.0166666667
 
 # 关节：结构与 spec 各说一半。结构给行程(limit)和安装偏差(offset)，
