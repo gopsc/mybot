@@ -21,8 +21,9 @@
   `motion` 器件（`sim://hero` 上的 I2C 地址 `0x30`）写速度保持量：
   - `motion.forward`：前进速度（m/s）；`hero.toml` 的 `motion` 器件配置
     `step_distance = 0.1`，每次非零写入只移动固定 0.1 米并自动停下，速度值只决定
-    走完这 0.1 米需要多久（`walk.mt` 用 `0.33 m/s`，约 0.30 s）；后续行用 `?`
-    不重复触发；
+    走完这 0.1 米需要多久；`walk.mt` 只走一步（7 行 × 120 ms = 0.84 s），用
+    `0.12 m/s` 让这 0.1 米在整个步行期间持续移动（约 0.83 s 走完并自动停下），
+    后续行用 `?` 不重复触发；
   - `motion.right`：侧向速度（同样受固定 `step_distance` 限制）；
   - `motion.height`：离地高度；
   - `steer.yaw_rate`（或 `steer.left` / `steer.right`）：偏航角速度（deg/s，正值左转），
@@ -36,7 +37,7 @@
 | --- | --- |
 | `hero.toml` | 游侠模型：6 路 SCSCL 腿关节 + 6 个视觉内部关节、`motion` 器件、分层服饰与长矛视觉；无物理求解参数 |
 | `hero_sim.sql` | 仿真结构：`sim://hero` UART + 6 路 SCSCL、同一总线上的 `I2C` + `Motion` + `Steer` 表、`Timer beat` |
-| `scripts/walk.mt` | 腿部步行视觉动作 + 首行 `motion.forward = 0.33` 触发一次固定 0.1 m 步进（后续行 `?`），末行归零 |
+| `scripts/walk.mt` | 只走一步（7 行 × 120 ms 步行视觉）+ 首行 `motion.forward = 0.12` 在整个步行期间持续走完固定 0.1 m（后续行 `?`），末行回中立站姿并等待收步 |
 | `scripts/left-turn.mt` | 腿部视觉动作 + `steer.yaw_rate = 10°/s`（按键 `a`） |
 | `scripts/right-turn.mt` | 腿部视觉动作 + `steer.yaw_rate = -10°/s`（按键 `d`） |
 | `scripts/attack.mt` | 持矛突刺纯视觉动作（按键 `j`），不改机身位姿 |

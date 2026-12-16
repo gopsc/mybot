@@ -261,6 +261,7 @@ def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
     start = (world.x, world.y, world.z, world.yaw)
     matrix = parse_matrices(WALK)[0]
     waist_samples = []
+    moving_frames = 0
     elapsed = 0.0
     for row in matrix.data:
         delay = 0.0
@@ -278,11 +279,16 @@ def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
         for _ in range(round(delay / 1000.0 / dt)):
             world.step(dt)
             waist_samples.append(world.joints[6])
+            if world._motion_hold is not None:
+                moving_frames += 1
     forward, side = _forward_side(world, start, start[3])
-    # One action run moves one fixed 0.1 m step, independent of script length.
+    # One action run is a single step: it moves one fixed 0.1 m continuously
+    # across the ~0.84 s walking period, not in a short burst.
     assert forward == pytest.approx(0.1, abs=0.01)
     assert abs(side) < 0.01
     assert world._motion_hold is None
+    assert moving_frames >= 40
+    assert 1.3 < elapsed < 1.9
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
     assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
     # The waist joint visibly sways side to side while walking and settles.

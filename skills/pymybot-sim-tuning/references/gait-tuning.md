@@ -126,7 +126,7 @@ N 行/周期，行延时 = T/N；四腿相位 p[leg] = {0, 0.25, 0.5, 0.75}
 | 腿序 | 24 排列（固定首条 6 种） | 示例按 `rb -> rf -> lb -> lf`，节奏均匀 |
 | 包络 | 梯形/正弦/平台 | 离散采样下梯形/平台通常更平滑 |
 | `step_distance` | 0.02–0.5 m（默认 0.1；0=连续） | 每次非零前进/侧向写入的固定移动距离；0.1 m 为“小步”默认 |
-| `motion.forward` | 0.2–1.0 m/s（受 `max_speed` 钳位） | 只决定完成 `step_distance` 的耗时（0.1 m / 0.4 m/s = 0.25 s）；`walk-drive.mt` 取 0.40，`hero/walk.mt` 取 0.33 |
+| `motion.forward` | 0.05–1.0 m/s（受 `max_speed` 钳位） | 只决定完成 `step_distance` 的耗时；要让 0.1 m 覆盖整段步行 0.84 s，取约 `0.12 m/s`；`walk-drive.mt` 取 0.40，`hero/walk.mt` 取 0.12 |
 | `steer.yaw_rate` | ±5–30 °/s | 目标角度 = 角速度 × 有效时间，示例英雄 `±10°/s × 1.44 s ≈ 15°` |
 
 评分示例（按稳态每周期平均）：
@@ -144,7 +144,7 @@ score   = 目标位移/转角达成 - 0.5*lat - 0.03*|yaw 残差| - 惩罚(残�
 
 - `demos/sim_spider/scripts/walk-fl.mt`：16 行 × 50 ms = 0.8 s，腿序 `rb -> rf -> lb -> lf`，髋 `[58, 90]`（`dtheta = 32°`），抬腿大腿 26°，只写 `s1..s8` 与 `spk.delay`。**只写动作、不产生位移**。
 - `demos/sim_spider/scripts/walk-drive.mt`：在同样的步态行上增加 `motion.forward` 列，首行 `0.40 m/s` 触发一次固定 0.1 m 步进，中间行 `?` 不重复触发，末行 `0`。`spider_scene.sql` 的 Daemon 每轮执行一次固定小步。
-- `demos/sim_hero/scripts/walk.mt`：6 路 SCSCL 步态视觉 + 首行 `motion.forward = 0.33`（0.1 m 约 0.30 s 走完并自动停下），中间行 `?`，末行归零；`left-turn.mt`/`right-turn.mt` 增加 `steer.yaw_rate = ±10°/s`，末行清零；`stand.mt` 同时清零 `motion.forward/right` 与 `steer.yaw_rate`；`attack.mt` 只驱动视觉内部关节与腿部姿态，不改机身位姿。
+- `demos/sim_hero/scripts/walk.mt`：只走一步（7 行 × 120 ms = 0.84 s 步行视觉 + 800 ms 收步），首行 `motion.forward = 0.12` 使固定 0.1 m 在整个步行期间持续移动（约 0.83 s 完成并自动停下），中间行 `?`，末行回中立站姿并用 `?` 等待自动停下；`left-turn.mt`/`right-turn.mt` 增加 `steer.yaw_rate = ±10°/s`，末行清零；`stand.mt` 同时清零 `motion.forward/right` 与 `steer.yaw_rate`；`attack.mt` 只驱动视觉内部关节与腿部姿态，不改机身位姿。
 
 ## 5. 定稿检查清单
 

@@ -34,6 +34,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only control how quickly the fixed step completes. Hero `walk.mt` and spider
   `walk-drive.mt` write `motion.forward` only on the first row (`?` on later
   rows) and clear it on the last row.
+- **Hero walks one step per action.** `demos/sim_hero/scripts/walk.mt` is now
+  a single 7-row, 0.84 s step plus a short settle row. Its `motion.forward`
+  speed is `0.12 m/s` so the fixed 0.1 m step lasts the whole walking period
+  (about 0.83 s) and stops automatically when the single step finishes.
 
 ### Added
 
