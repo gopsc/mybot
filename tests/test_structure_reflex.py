@@ -153,6 +153,28 @@ def test_target_snapshot_and_shutdown(root, name):
         worker.read()
 
 
+def test_daemon_target_runs_relative_action_script(root):
+    scripts = root / "scripts"
+    scripts.mkdir()
+    (scripts / "walk.mt").write_text("@Action\ndev.value;\n7;\n@\n", encoding="utf-8")
+    sql = (DEVICE + DAEMON
+           + "INSERT INTO Daemon(name,target,interval) VALUES ('worker','scripts/walk.mt',5);")
+    with make(root, sql) as robot:
+        worker = robot.registry["worker"]
+        assert worker.target == "scripts/walk.mt"
+        first = worker.wait_for_sample(timeout=2)
+        assert first["v0"] == 7
+        assert first["last"]["result"] == "OK"
+        second = worker.wait_for_sample(first["count"], timeout=2)
+        assert second["v0"] == 7 and second["count"] > first["count"]
+    assert worker._done.is_set()
+    missing = make(root, DEVICE + DAEMON
+                   + "INSERT INTO Daemon(name,target,interval) VALUES ('worker','missing.mt',5);")
+    with pytest.raises(ScriptError, match="Daemon script not found"):
+        missing.active()
+    assert missing.state == "Loaded" and not missing.registry.values()
+
+
 def test_lua_driver_and_custom_legacy_chunk(root):
     (root / "Pulse.lua").write_text('''
 function build(d) return {result="OK"} end
@@ -172,7 +194,7 @@ function daemon_tick() __daemon_call("publish", DAEMON_SLOT_ADDR, {17}) end
 
 def test_target_validation_and_legacy_config():
     assert validate_config({"chunk": "foo.lua", "target": "custom"})["target"] == "custom"
-    for invalid in ("$dev", "worker", "", "dev.value"):
+    for invalid in ("$dev", "worker", "", "dev.value", "../escape.mt", "missing.txt"):
         with pytest.raises(ScriptError):
             validate_config({"name": "worker", "target": invalid, "interval": 5})
     with pytest.raises(ScriptError, match="interval"):

@@ -279,7 +279,8 @@ def test_gui_run_accepts_one_shot_event_vars(tmp_path, client_factory):
     assert client.call("gui.run", args)["outputs"] == [{"result": "OK"}]
     bad = client.error("gui.run", dict(args, vars={"1bad": "37"}))
     assert "Unsafe identifier" in bad["message"]
-    assert client.close() == 0
+    returncode = client.close()
+    assert returncode == 0
 
 
 def test_gui_model_event_runs_on_only_the_requested_live_instance(tmp_path, client_factory):
@@ -315,7 +316,27 @@ def test_gui_model_event_runs_on_only_the_requested_live_instance(tmp_path, clie
     both = observe(lambda state: state["joints"][0] > 110
                    and state["instance_joints"]["fuxi-right"][0] > 130)
     assert both["joints"][0] <= 115
-    assert client.close() == 0
+    returncode = client.close()
+    assert returncode == 0
+
+
+def test_idle_fuxi_streams_time_for_tail_without_servo_changes(tmp_path, client_factory):
+    demo = ROOT / "demos" / "sim_fuxi"
+    client = client_factory(tmp_path, "--no-agent")
+    client.call("gui.load", {"robot": str(demo / "fuxi.sql"), "generation": 1,
+                             "world": str(demo / "fuxi.toml"),
+                             "modulePaths": [str(ROOT / "tests" / "fixtures" / "basic")]})
+    client.call("sim.subscribe", {"intervalMs": 40})
+    frames = []
+    deadline = time.monotonic() + 5
+    while len(frames) < 3:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0
+        message = client.notes.pop(0) if client.notes else client.next(remaining)
+        if message.get("method") == "sim.state" and message["params"]["scene"].get("timeAnimated"):
+            frames.append(message["params"])
+    assert frames[-1]["t"] > frames[0]["t"]
+    assert frames[-1]["joints"] == frames[0]["joints"]
 
 
 def test_gui_scene_streams_autonomous_joint_motion_without_a_player_script(tmp_path, client_factory):

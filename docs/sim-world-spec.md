@@ -93,7 +93,7 @@
 | `physics.model` | str | `quadruped_kinematic` | 轻量支撑算法；`static_support` 仅供 `kinematic` 使用 |
 | `physics.gravity/friction` | float | `9.81/2.5` | 对齐 `SimWorld` |
 | `physics.substep_hz` | float | `120` | 固定子步。**MuJoCo 后端另设 500 Hz 数值稳定性下限**：实际步长取 `1 / max(500, substep_hz)`，不改变外层 `dt`（见 §4.2） |
-| `physics.max_rate` | float | `180.0` | 关节角速度上限（deg/s） |
+| `physics.max_rate` | float | `180.0` | 世界默认关节角速度上限（deg/s）；关节自己的 `max_rate` 优先 |
 | `physics.stance_tolerance` | float | `0.003` | 落足判定 |
 | `physics.hip_arm/limb/body_drop` | float | `0.080/0.068/0.10` | 连杆尺寸（米） |
 | `physics.splay` | float | `10.0` | 中立姿态外倾角（deg） |
@@ -105,7 +105,7 @@
 
 在仓库根目录执行 `python -m pip install -e ".[mujoco]"`。将 `demos/multi_model_world.toml` 中的 `[physics]` 下的 `backend` 改为 `"mujoco"`，用 `--world demos/multi_model_world.toml` 加载场景；不需要修改共享物体文件。单模型旧入口仍支持直接设置后端。未指定仍走 `kinematic`，显式指定但依赖不可用会报错，不回退。
 
-- `pymybot/mujoco_backend.py` 根据 `legs`、`hip_arm`、`limb`、`splay` 和 `stand_height` 生成浮动机身和每腿两个铰链。Y 向上，地面为 Y=0，长度用米，姿态用弧度，舵机读数用度。`max_rate` 限制位置指令变化率，不硬截实际速度。`friction` 在此后端是地面滑动摩擦系数，不是轻量模型的速度衰减率。
+- `pymybot/mujoco_backend.py` 根据 `legs`、`hip_arm`、`limb`、`splay` 和 `stand_height` 生成浮动机身和每腿两个铰链。Y 向上，地面为 Y=0，长度用米，姿态用弧度，舵机读数用度。`max_rate`（或关节自己的 `max_rate`）限制位置指令变化率，不硬截实际速度。`friction` 在此后端是地面滑动摩擦系数，不是轻量模型的速度衰减率。
 - 每次 `step(dt)` 等分为不超过 `1 / max(500, substep_hz)` 秒的小步。500 Hz 是本实现的数值稳定性设置，不改变外层时钟。机身尺寸参考蜘蛛示例；质量、伺服增益、扭矩限制和接触参数是演示假设，未按真机标定。
 - 不使用 `body_drop`、`ground_height`、`stance_tolerance` 等轻量支撑规则；非空 `support_groups` 与 MuJoCo 不兼容，带 `rigid_body` 的模型可保留旧 `static_support` 配置供轻量预览。主机器人与声明碰撞体的实例共用求解器；模型可选双指物理爪夹，云台仍限速更新，无机器人自碰撞。MuJoCo 第一人称 PNG 需要可用的离屏 OpenGL 上下文。抓图时复制当前模型和关节状态，不推进时钟。相机随机身旋转，云台中位朝局部 -Z，正向水平舵量绕 +Y；水平安装偏移取 `view.gimbal.position` 的 X/Z，高度、焦距、俯仰校准和近裁剪取 `camera`。轻量后端仍用原 Pillow 相机。
 - 验证：`python -m pytest -q tests/test_sim_mujoco.py`。未装可选依赖时，动力学测试跳过。
@@ -131,7 +131,7 @@ seed = 7              # 0–2147483647；默认 0，可复现雷电时序
 
 两种事件互相独立，省略的字段均为 0。第一次和后续雷电均在平均间隔的 0.5–1.5 倍之间均匀随机取样，例中为 4–12 秒。只在世界步进时推进，暂停、截图或读取传感器不会触发新事件。天气启用时快照顶层 `weather` 给出 `rain_mm_h`、累计雷击序号 `strike` 和闪光强度 `flash`（约 0.8 秒衰减至 0）。
 
-雨丝使用屏幕空间绘制。闪电由 Qt 第三人称与 MuJoCo 第一人称的斜上方冷白定向光照亮地面和物体，迎光面更亮，物体按当前几何和姿态向地面及其他受光表面投影，闪光衰减结束后关闭阴影。Pillow 仅近似调整地面和可见道具的亮度，不计算三维投影。降雨不模拟遮雨、积水、摩擦或湿度变化。GUI 在降雨时循环播放合成雨声，`rain_mm_h` 越大，雨点越密、背景雨声越响；雷声独立叠加。停雨、切换场景或关闭模拟器时停止原雨声。无音频输出时仍显示天气，PNG 图传不带音轨。低帧率相机可能错过短暂闪光。
+雨丝使用屏幕空间绘制。Qt 第三人称与 MuJoCo 第一人称始终启用来自主光的阴影，不打雷时物品也会按主光方向向地面及其他受光表面投影。闪电另以斜上方冷白定向光照亮地面和物体，迎光面更亮，并按当前几何和姿态叠加动态投影，闪光衰减结束后只关闭闪电投影。Pillow 仅近似调整地面和可见道具的亮度，不计算三维投影。降雨不模拟遮雨、积水、摩擦或湿度变化。GUI 在降雨时循环播放合成雨声，`rain_mm_h` 越大，雨点越密、背景雨声越响；雷声独立叠加。停雨、切换场景或关闭模拟器时停止原雨声。同步或激活 dnfs 资源、模拟器后端未就绪/重启/退出等非正常运行阶段，雨丝、闪电与雷雨声暂停显示和播放，模拟器恢复正常后随世界状态恢复。无音频输出时仍显示天气，PNG 图传不带音轨。低帧率相机可能错过短暂闪光。
 
 从仓库根目录运行：
 
@@ -159,6 +159,7 @@ INSERT INTO RainSensor (name, I2C, address) VALUES ('rain', '$i2c-sim', '0x31');
 | `mirror` | bool | 否 `false` | 该关节是否前向安装，取代 `THIGH_MIRROR` |
 | `leg` | str | 否 | 所属 leg id；`gimbal_*` 与 `aux` 可省略 |
 | `limits` | `[float,float]` | 否 | 角度钳制；不写则不钳制（由驱动侧保留钳制职责） |
+| `max_rate` | float | 否 | 该关节的角速度上限（deg/s，`0`–`100000`）；不写则继承 `[physics].max_rate`。适用于腿部、云台与 `aux` 关节，以及 kinematic 和 MuJoCo 两个后端；`0` 冻结该关节 |
 
 ### 4.4 `[[legs]]`
 
@@ -180,6 +181,50 @@ v1 注册表：
 | `pose_sensor` | `PoseSensor` | `base` |
 | `servo_bank` | `ServoBank` | — |
 | `pca9685` | `PCA9685Sim` | `frame = "pca9685_v1"` |
+| `rain_sensor` | `RainSensorSim` | — |
+| `bme280` | `Bme280Sim` | `temperature` / `humidity` / `pressure`（可选） |
+| `bh1750` | `Bh1750Sim` | `lux`（可选） |
+| `motion` | `MotionSim` | `base` / `max_speed` / `max_yaw_rate`（可选） |
+| `scscl` | `SCSCLSim` | `bus = "uart"`，`path` 为 `sim://` UART 总线（`address` 可省，默认 0） |
+
+`scscl` 是总线舵机（飞特 FT-SCS 协议）的仿真端点：结构 SQL 的 `UART` 表接在
+`sim://` 路径上，`SCSCL` 表每行声明一个舵机站号 `id`（1..253），世界 spec 的
+`[[bindings]]` 以 `channel = 站号` 把舵机绑定到关节（PCA9685 仍是 `0..15` 通道）。
+`SCSCLSim` 接受与 `SCSCL.lua` 相同的 `FF FF ID LEN INST 参数 CS` 帧，应答 PING、读取
+反馈块（0x38 起 11 字节）并把 `0x2A/0x2B` 大端目标位置（0..1023）线性映射为关节目标
+角度（512 约 90°）；`speed` / `time` 只写入寄存器，实际逼近仍受 `max_rate` 约束。
+结构 SQL 的 `UART` + `SCSCL` 表由 `parse_structure_topology` / `apply_structure` 推导出
+`type = "scscl"` 的设备（每 UART 总线一个）和上述绑定；非 `sim://` 的 UART 路径需
+`bus_map` 显式映射。示例见 [`demos/sim_hero/hero_sim.sql`](../demos/sim_hero/hero_sim.sql)
+与 [`demos/sim_hero/hero.toml`](../demos/sim_hero/hero.toml)。
+
+`motion` 是**仅模拟器可用**的速度来源：校验器要求它的 `path` 必须是 `sim://` 总线，真实硬件不存在这套寄存器，因此任何结构打开它都只会落到进程内的 `SimWorld`。寄存器为大端有符号 16 位、`100/单位`，相对 `base` 的固定偏移：`+1` 前进速度（m/s×100）、`+3` 右向速度（m/s×100）、`+5` 偏航角速度（deg/s×100，内部换算为 rad/s）、`+7` 离支撑面高度（m×100）。写入 `+1/+3/+5` 之后该速度成为保持量：`kinematic` 后端在每拍钳制摩擦后重新施加，MuJoCo 后端在子步写入自由关节速度；写 `0` 清除该轴。结构 SQL 在 `i2c-sim` 总线上打开这个 bus 并用普通驱动表读写即可，例如 `demos/sim_spider/modules/Motion.py` 负责前进/侧向速度与高度，`demos/sim_spider/modules/Steer.py` 负责转向：它只写 `base+5` 偏航角速度，接受有符号 `yaw_rate`/`turn`（deg/s，正值左转）或无符号 `left`/`right`。`Motion.py` 只写动作里出现的轴，因此两个驱动可在同一动作行里分别保持移动与转向：
+
+```toml
+[[devices]]
+id = "motion"
+type = "motion"
+bus = "i2c"
+path = "sim://spider"
+address = "0x30"
+base = "0x30"
+max_speed = 2.0
+max_yaw_rate = 90.0
+```
+
+```sql
+CREATE TABLE Motion (name String, I2C String, address String);
+INSERT INTO Motion (name, I2C, address) VALUES ('motion', '$i2c-sim', '0x30');
+```
+
+```mt
+@Action
+motion.forward;
+0.5;
+@
+```
+
+动作示例见 `tests/test_sim_motion.py`。未声明 `motion` 的世界行为不变；当前由 `demos/sim_spider/spider_world.toml` 声明该设备，其他场景以蜘蛛为主模型时会随模型继承，蜘蛛作为挂载结构的场景实例时则在子世界内生效。
 
 > 仿真**相机不属于 `[[devices]]`**：现有 `hal.py:1172-1176` 的 `camera_capture` 分支直接调 `render_camera()`，不经过 `SimRig.device()`。它由独立的 `[camera]` 段描述。
 
@@ -203,7 +248,26 @@ v1 注册表：
 
 可视部件可选 `texture = "textures/example.png"`：完整模型用 `[view.<部件名>]` 或 `[view.articulated_parts.<部件名>]`；轻量模型用 `[parts.<部件名>]`。相对路径从该模型 TOML 所在目录解析，不从场景入口解析。默认使用原来的纯色；不改变碰撞、驱动、质量或关节。支持 PNG 和 JPEG（`.jpg`、`.jpeg`），扩展名须与实际格式一致。在 DNFS 中将图片作为文件节点和模型一起存放，同步时自动下载，离线使用缓存。每张最多 2 MiB、1024×1024 像素，每场景最多 64 张，DNFS 同步总大小最多 16 MiB；缺失或无效的引用会报错。
 
+**物品贴图默认按物理尺寸重复平铺**，已有只写 `texture` 的模型也适用。以下部件的正面宽 40 cm、高 10 cm（`scale` 是 100 mm 基础图元的倍数，不是米）：
+
+```toml
+[view.body]
+primitive = "cube"
+scale = [4.0, 1.0, 2.0]
+texture = "textures/wood.png"
+texture_mode = "repeat"  # 默认值；整张标志用 "stretch"，此时移除 tile_size
+tile_size = 0.1          # 每张图片宽度，单位米，默认 0.1，范围 0.01–100
+```
+
+- 图片高度按原图比例换算：2:1 的图在上例每张占 10 × 5 cm，正面铺 4 × 2 张。边缘不满一张时裁切，实例缩放只改变重复次数。拼接是否有明显接缝取决于原图边缘是否连续。
+- 长方体各面独立计算；圆柱侧面按周长和高度展开，端盖平面映射。球面和胶囊端部按经纬展开，靠近极点会有收缩。`stretch` 使用归一化坐标铺满各面。两项配置都要求同部件声明 `texture`，不影响地面配置。
+- `[view.textures]` 也支持内联表，例如 `"lf.hip" = { texture = "textures/leg.png", tile_size = 0.02 }` 或 `body = { texture = "textures/logo.png", texture_mode = "stretch" }`。同名项优先于 `[view.body]` 等部件定义的贴图及其参数。
+
 主蜘蛛的程序化表面使用 `[view.textures]`，例如 `body = "textures/shell.png"`、`"lf.hip" = "textures/leg.png"`。腿 ID 来自 `[[legs]]`，角色为 `hip`、`thigh`、`palm`、`left`、`right`；MuJoCo 相机只会在实际存在的几何上显示，物理爪未启用时没有对应的爪碰撞几何。Qt 和 MuJoCo 共用图片，但原生图元的 UV、光照不保证逐像素一致。轻量运动学的 Pillow 相机不绘制 3D 贴图。
+
+#### 关节模型的自动摆动
+
+`[view.articulated_parts]` 的节点可加 `sway = { amplitude = [0, 6, 0], period = 3.2, lag = 65 }`。`amplitude` 是局部 X、Y、Z 三轴转角振幅（度），`period` 是仿真秒数（最小 0.01），`lag` 是滞后角（度，默认 0）。每个轴在原 `rotation` 上叠加 `amplitude × sin(360° × t / period − lag)`。父节点带动子节点，逐节增大滞后角就能形成从根部向末端传递的波。示例见 `demos/sim_fuxi/fuxi.toml` 的 `tail_root` 至 `tail_end`。摆动只影响显示，随仿真暂停，不占用舵机通道，也不改变碰撞体。
 
 #### World 地面与背景
 
@@ -220,7 +284,7 @@ tile_size = 0.5                # 一张图平铺的边长，单位米
 ```
 
 - `texture` 相对 **World 入口目录**，不是主模型目录。需提供实际图片，校验、数量、大小限制和 DNFS 缓存规则同部件贴图。`tile_size` 默认 1 米，范围 0.01–100 米，必须搭配贴图；非正方形图片会映射到正方形。贴图替换白砖及黑缝，不覆盖场景标记，也不改变碰撞或摩擦。未设置贴图时保留默认砖面。
-- Qt 第三人称和 MuJoCo 第一人称的贴图地面参与场景光照。轻量相机对地面单独做透视投影和亮度缩放，远处用平均色简化，不模拟阴影。不同渲染器不保证纹理方向、曝光和像素完全相同。
+- Qt 第三人称和 MuJoCo 第一人称的贴图地面参与场景光照，不打雷时也保留主光投影；闪电只叠加短暂投影。轻量相机对地面单独做透视投影和亮度缩放，远处用平均色简化，不模拟阴影。不同渲染器不保证纹理方向、曝光和像素完全相同。
 - `background_color` 可独立配置，影响空白区域，不受 `light_intensity` 控制。省略时沿用原浅灰背景；历史模型中的 `clear_color` 不会覆盖场景背景。闪电不会改变背景色，也不叠加全屏白色遮罩。
 
 ### 4.7 `[[instances]]`：可复用的模型与碰撞体
@@ -240,15 +304,15 @@ yaw_deg = 90
 ```
 
 - `id` 在世界内唯一；同一个模型可引用多次。`position = [x, y, z]` 必填，单位米，Y 向上。`yaw_deg` 默认为 0，按 Qt Quick 3D 的右手规则绕 Y 轴旋转。不会自动避让；位置相同会共享原点，位置不同但间距不足也可能穿插。
-- 附属实例可用 `scale` 绕实例原点等比缩放，默认 `1.0`，范围 `0.01`–`100`；不改变摆放位置、朝向或模型文件。已声明的 MuJoCo 刚体碰撞尺寸和中心偏移随之缩放，质量仍取模型声明值。主实例不支持非 `1.0` 的缩放。
+- 附属实例和主实例都可用 `scale` 绕模型原点等比缩放，默认 `1.0`，范围 `0.01`–`100`；不改变摆放位置、朝向或模型文件。已声明的 MuJoCo 刚体碰撞尺寸和中心偏移随之缩放，质量仍取模型声明值。主实例缩放还会同步缩放 `[view]` 几何、`[view.articulated_parts]`、`[camera]` 的 `eye_height`/`near`，以及 `[physics]` 的长度量（腿几何、`hip_arm`/`limb`/`body_drop`/`stand_height`/`ground_height`/`stance_tolerance`、半径、`chassis_size` 与爪夹几何），使 kinematic 与 MuJoCo 的物理与 3D 画面一致；角度、时间、质量、摩擦、增益和扭矩保持声明值。带腿的主实例静止高度会随缩放变化，必要时请同时调整实例 `position` 的 `y` 初始高度。
 - `model` 相对入口世界所在目录，路径须与实际节点大小写一致（同一入口不能引用仅大小写不同的两个文件）；不允许 URL、绝对路径、`..` 或引用目录外的文件。DNFS 在入口节点所在目录下解析并下载依赖，保留相对路径；配置仍只需映射入口 world。
 - 可以直接引用完整的 `spec_version = 1` world：读取并校验整份配置，实例化 `[view]` 中除 `floor` 外的几何以及可选的 `[physics.rigid_body]`。不允许嵌套实例。未挂载 `structure` 时只使用模型数据，不注册其设备。
 - 纯几何文件仍支持 `model_version = 1` 和 `[parts.<id>]`，最多 64 个零件。`primitive` 支持 `cube`、`cylinder` 和 `sphere`；`position` 是模型局部坐标（米）；`scale` 以 0.1 米基本几何体为基准；`color` 沿用命名色板。
-- `structure` 是相对的 `.sql` 路径：本地场景从场景目录解析，DNFS 场景按机器人 `root` 下的 dnfs 节点路径解析（下载后落在 `instances/<id>/`）。两种来源都不允许跳出各自根目录；`INCLUDE` 相对 SQL 所在目录。支持无腿的固定底座 `kinematic` / `static_support` 模型；在 MuJoCo 场景中可有静态碰撞外壳，外壳不跟随挥手等关节动作。主实例仍由入口提供结构 SQL。
+- `structure` 是相对的 `.sql` 路径：本地场景从场景目录解析，DNFS 场景按机器人 `root` 下的 dnfs 节点路径解析（下载后落在 `instances/<id>/`）。两种来源都不允许跳出各自根目录；`INCLUDE` 相对 SQL 所在目录。支持完整机器人 spec（包括带腿的 `quadruped_kinematic` 模型）：结构 SQL 提供拓扑、通道、限幅与安装反向，模型提供空间、腿与云台几何、物理参数和外观，合并规则与主实例一致。无腿模型仍可用作固定底座；在 MuJoCo 场景中可有静态碰撞外壳，外壳不跟随挥手等关节动作。主实例仍由入口提供结构 SQL。
 - 非主实例可用 `[instances.rigid_body]` 为当前摆放声明静态碰撞体，字段与 `[physics.rigid_body]` 相同，只支持 `motion = "static"`。它替换该实例的模型碰撞体，不修改模型本身，也不改变视觉几何；尺寸和中心同样随实例缩放。主实例仍在模型中声明碰撞体。
 - 挂载结构的实例用入口配置的驱动目录，但各有独立的变量、设备、Reflex 和 Daemon。设备全部构建后才开始执行 Daemon；预览和静态检查不启动。实例 HAL 不允许真机、宿主网络或命令执行；只使用可信驱动，Python 驱动不因此变成沙箱。
-- DNFS 下实例结构可自行解析：按 `root` 解析节点路径并下载到该机器人自己的缓存，驱动仍只能取自 `dnfs.toml` 里该机器人的 `modules` 组；结构需要的驱动在组内找不到时 `prepare` 直接失败，不会启动半套实例。结构里的 `INCLUDE` 从该结构的 dnfs 同名目录下载到 `instances/<id>/` 下，保持相对路径；若缓存缺少这些脚本，`prepare` 会重新下载。CLI 的 `--world` 也以世界文件所在目录为根解析缓存实例，避免 `check` 与服务端加载路径不一致。
-- 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角。Qt 更新位姿但不重建场景。MuJoCo 的 `instance_poses` 仍只给出求解器里的刚体位姿；相机可绘制自主实例的实时关节，但这些关节不进入碰撞求解。轻量后端的第一人称抓图仍不渲染附属实例。
+- DNFS 下实例结构可自行解析：按 `root` 解析节点路径并下载到该机器人自己的缓存，驱动仍只能取自 `dnfs.toml` 里该机器人的 `modules` 组；结构需要的驱动在组内找不到时 `prepare` 直接失败，不会启动半套实例。结构里的 `INCLUDE` 从该结构的 dnfs 同名目录下载到 `instances/<id>/` 下，保持相对路径；若缓存缺少这些脚本或实例的驱动副本，`prepare` 会重新下载。CLI 的 `--world` 也以世界文件所在目录为根解析缓存实例，避免 `check` 与服务端加载路径不一致。
+- 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角，`instance_world_poses` 给出结构化子世界的场景位姿（带腿模型的位置已扣除站立基准高度）和四元数。父世界每个 tick 用子世界自己的 `SimWorld` 推进关节、支撑、倾斜、摩擦和 `motion` 保持，但不推进父时钟。Qt 更新实例位姿和关节节点而不重建场景；MuJoCo 抓图使用同一子世界位姿与关节绘制这些实例。结构化实例不进入父世界的刚体碰撞求解；`instance_poses` 仍只给求解器内刚体实例的位姿。轻量后端的第一人称抓图仍不渲染附属实例。
 - 示例：[`autonomous_fuxi_world.toml`](../demos/autonomous_fuxi_world.toml)，主结构仍用 `sim_spider/spider_sim.sql`；两只伏羲加载同一份结构，各自运行 `idle_wave`。在仓库根目录启动：
 
   ```sh
@@ -257,7 +321,13 @@ yaw_deg = 90
 
   `gui --world` 仅覆盖此次启动时选中的本地机器人，不写入配置；切到其他机器人按其各自的世界加载。
 
-**纯场景入口**：在顶层设置 `primary = "spider"`，指向一个 `[[instances]].id`。除 `spec_version`、`name`、`description`、`primary` 和 `instances` 外，还支持顶层 `dt` 与场景 `[physics]`（仅 `backend`、`gravity`、`friction`、`substep_hz`）。显式字段覆盖主模型同名值，未指定字段兼容旧入口继承规则，不允许在场景重定义物体质量、关节或布线。主实例必须引用完整机器人 spec：该 spec 供应关节、腿、设备、物理、道具和视图配置；实例的位置与朝向覆盖其初始位置和朝向（主实例的位置是机身初始位置）。结构 SQL 仍负责接线和校准。主实例走原有机器人渲染路径，不再重复画成静态模型。旧入口不写 `primary`，仍按原规则加载。
+- 结构化动态实例示例：[`hero_world.toml`](../demos/hero_world.toml) 以英雄为主实例、蜘蛛为挂载 `sim_spider/spider_scene.sql` 的附属实例。蜘蛛包装结构用 `INCLUDE 'spider_sim.sql';` 直接复用原结构的 14 路舵机与 PCA9685，仅追加一条 `Daemon(target = 'scripts/walk-fl.mt')` 周期执行现有动作脚本，不复制拓扑、不另造步态。`Daemon.target` 支持驱动名、公共 Reflex 名，或相对结构目录／脚本根解析的 `.mt` 动作脚本路径。腿部模型的可视化位姿扣除了站立基准高度，静止时脚爪落在地面。启动方式：
+
+  ```sh
+  python -m pymybot gui --source filesystem --robot demos/sim_spider/spider_sim.sql --world demos/hero_world.toml --module-path demos/sim_spider/modules --module-path tests/fixtures/basic
+  ```
+
+**纯场景入口**：在顶层设置 `primary = "spider"`，指向一个 `[[instances]].id`。除 `spec_version`、`name`、`description`、`primary` 和 `instances` 外，还支持顶层 `dt` 与场景 `[physics]`（仅 `backend`、`gravity`、`friction`、`substep_hz`）。显式字段覆盖主模型同名值，未指定字段兼容旧入口继承规则，不允许在场景重定义物体质量、关节或布线。主实例必须引用完整机器人 spec：该 spec 供应关节、腿、设备、物理、道具和视图配置；实例的位置、朝向与 `scale` 覆盖/缩放主模型，其中位置是机身初始位置。结构 SQL 仍负责接线和校准。主实例走原有机器人渲染路径，不再重复画成静态模型。旧入口不写 `primary`，仍按原规则加载。
 
 **实例事件**：完整模型 TOML 可声明 `[[events]]`，支持按键 `key` 和视角转动 `camera_orbit`，不改变设备到关节的 `[[bindings]]`。纯场景入口不声明规则。加载场景时默认选主实例；在 GUI「事件目标实例」切换后，只装载该实例模型的规则，仍在已有的实例 Robot 上运行。静态实例没有 Robot，不回退到主实例。见[事件绑定用法](Introduce.md#事件绑定按键与相机)。
 

@@ -1,7 +1,8 @@
 # Agent roles
 
-A role is a self-contained Agent profile under `~/.mybot/roles` (or
-`$MYBOT_HOME/roles`). It binds a personality/prompt library, reference skills,
+A role is a self-contained Agent profile under the runtime root's `roles/`
+(default `~/.mybot/roles`; `$MYBOT_HOME/roles`, or `.mybot/roles` beside the
+executable/script when present). It binds a personality/prompt library, reference skills,
 an optional external MCP configuration and resumable model history. Robot
 structures, action scripts, hardware permissions and approval grants remain
 operator/session settings; a role never grants them.

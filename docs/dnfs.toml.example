@@ -2,7 +2,8 @@
 #
 # This mapping is written by the OPERATOR, never by the remote tree, so a hostile
 # node title can never change which code runs as a driver.
-# Default location: ~/.mybot/dnfs.toml
+# Default location: dnfs.toml in the runtime root ($MYBOT_HOME, else a .mybot
+# beside the executable/script, else ~/.mybot)
 #   override path with:  --dnfs-config PATH  or env MYBOT_DNFS_CONFIG
 #
 # Read-only loading needs no credentials; the whole [server] table is optional.

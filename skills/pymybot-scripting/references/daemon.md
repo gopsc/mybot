@@ -16,7 +16,7 @@ CREATE TABLE Daemon (name String, target String, interval Number);
 INSERT INTO Daemon (name, target, interval) VALUES ('heartbeat', 'Tick', 100);
 ```
 
-- `target` 是已声明的普通 Python / Lua 驱动变量名，或结构 `INCLUDE` 导入的 `@Reflex` 名。不是 `$` 引用、模块名或文件名。不得指向标量或另一 Daemon。普通变量优先，避免与公共 Reflex 同名。
+- `target` 可以是已声明的普通 Python / Lua 驱动变量名、结构 `INCLUDE` 导入的 `@Reflex` 名，或相对 `.mt` 动作脚本路径（如 `scripts/walk-fl.mt`）。不是 `$` 引用或模块名；不得指向标量或另一 Daemon。普通变量优先，避免与公共 Reflex 同名。脚本路径禁止绝对路径、`..`、反斜杠、冒号和软链，按结构目录与脚本根解析，每轮按普通动作脚本执行一次并用最后一行回执发布样本；脚本内可用 `spk.delay` 控制节拍。
 - 目标无参调用：驱动走正常 `call`（仍有元数据、trigger、controller），Reflex 用块内默认值，条件用 `@if`。各轮不共享局部变量，后台 `?` 不输出到协议流。
 - `interval` 为必填整数毫秒，1..3600000。激活成功后开始，单次执行完成后再等相应间隔，不重入，不积压。每轮有 30 秒协作预算。`NOT_READY` 跳过本轮；其他执行失败停止并保留错误，停用机器人会终止任务。
 - `read()`、`sample` 读取快照，不会主动重跑。`count` 是成功发布次数，`last` 是最后一条驱动回执（尚无样本时为 null，空 Reflex 返回 `{"result":"OK"}`）；连续数值字段 `v0` 起最多 64 项映射到原数值槽。Agent/MCP 的 `read_variables` 不转发 `last`。

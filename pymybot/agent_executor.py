@@ -242,8 +242,8 @@ class _Scripts:
             dirs[:] = sorted(allowed)
             for name in sorted(files):
                 if not name.endswith(".mt") or name.startswith("_"):
-                    # A leading underscore marks an Include/Merge fragment: it is
-                    # not an entry script, so the agent should not see it listed.
+                    # A leading underscore marks an Include/Merge/Replay fragment:
+                    # it is not an entry script, so the agent should not see it listed.
                     continue
                 path = Path(base) / name
                 try:
@@ -293,7 +293,7 @@ class _Scripts:
         directives = False
         while pending:
             matrix = pending.pop()
-            directives |= matrix.name.strip() in {"Include", "Merge"}
+            directives |= matrix.name.strip() in {"Include", "Merge", "Replay"}
             pending.extend(matrix.children)
         matrices = (_PinnedExpander(path.parent, self, check, bindings).run(matrices) if directives
                     else expand_includes(matrices, path.parent, bindings))
@@ -628,8 +628,8 @@ class RobotExecutor:
                     return _PinnedExpander(library.path, library, lambda: self._check(deadline))
 
                 extra["structure_expander"] = library_expander
-            self._robot = self._factory(sql, module_paths=self._module_paths, **extra,
-                                        camera_src_root=self._camera_src_root,
+            self._robot = self._factory(sql, module_paths=self._module_paths, base_dir=self._structure_base,
+                                        **extra, camera_src_root=self._camera_src_root,
                                         stop_event=self._stop, allow_hardware=self._allow_hardware,
                                         vars=self._vars, sim=self._sim)
         # Construction may already have consumed the whole budget; do not

@@ -24,6 +24,31 @@ def test_scene3d_falls_back_offscreen(monkeypatch):
     widget.close()
 
 
+def test_qml_accepts_primary_scale_for_hardcoded_geometry(monkeypatch):
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from pymybot.gui.scene3d import _QML
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    assert root.property("primaryScale") == 1
+    assert root.setProperty("primaryScale", 0.5)
+    assert root.property("primaryScale") == pytest.approx(0.5)
+    assert root.setProperty("sceneLegs", [{
+        "id": "lf", "x": 36.0, "z": 44.0, "y": 60.0, "yaw": 0.0,
+        "armLength": 40.0, "limbLength": 34.0, "clawLength": 13.0,
+        "hipNeutral": 90.0, "thighNeutral": 0.0, "clawNeutral": 25.0,
+        "hipMirror": False, "thighMirror": False,
+    }])
+    _app().processEvents()
+    root.deleteLater()
+
+
 def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
     from PySide6.QtCore import QUrl
     from PySide6.QtQml import QQmlComponent, QQmlEngine
@@ -93,16 +118,21 @@ def test_qml_parts_bind_distinct_textures(monkeypatch, tmp_path):
     assert storm.property("brightness") == 0
     assert not storm.property("castsShadow")
     assert root.findChild(QObject, "worldFloor").property("receivesShadows")
+    key = root.findChild(QObject, "worldKeyLight")
+    assert key.property("castsShadow")
+    assert key.property("shadowFactor") > 0
+    assert root.findChild(QObject, "pot").property("castsShadows")
     assert root.setProperty("lightning", 0.5)
     assert storm.property("castsShadow")
     assert storm.property("brightness") == pytest.approx(1.6)
     assert root.property("backgroundColor").name() == "#5498af"
     assert root.setProperty("lightning", 0.0)
     assert not storm.property("castsShadow")
+    assert key.property("castsShadow")
     assert storm.property("brightness") == 0
     assert root.setProperty("floorTexture", "")
     assert root.findChild(QObject, "floorSeams").property("visible")
-    assert root.findChild(QObject, "worldKeyLight").property("brightness") == pytest.approx(0.35)
+    assert key.property("brightness") == pytest.approx(0.35)
     assert root.findChild(QObject, "worldFillLight").property("brightness") == pytest.approx(0.125)
     for name in parts:
         node = root.findChild(QObject, name)
@@ -155,7 +185,14 @@ def test_fuxi_arm_pivots_follow_simulated_servos(monkeypatch):
         assert moved[1] > left[1] + 100
         assert moved[2] > left[2] + 200
         assert xyz("right_hand") == pytest.approx(right)
+        assert xyz("coil_tip") != pytest.approx(tail)
+        assert xyz("coil_08") == pytest.approx((360, 90, -250), abs=0.01)
+        # At the same time the arms can move without affecting the tail.
+        snapshot = rig.snapshot()
+        snapshot["t"] = 0.0
+        assert view.set_scene(snapshot)
         assert xyz("coil_tip") == pytest.approx(tail)
+        assert xyz("left_hand") == pytest.approx(moved)
         assert root.findChild(QObject, "articulated-left_hand") is left_node
     finally:
         view.close()
@@ -242,7 +279,7 @@ def test_simulator_side_columns_collapse_independently(monkeypatch, tmp_path):
     try:
         app.show()
         qapp.processEvents()
-        splitter = app.center_tabs.parentWidget()
+        splitter = app.sim_pages.parentWidget()
         settings = splitter.widget(0).findChild(QToolButton)
         dialogue = splitter.widget(2).findChild(QToolButton)
         assert settings.text() == "展开设置" and dialogue.text() == "展开对话"
@@ -310,6 +347,48 @@ def test_camera_direction_uses_the_gimbal_frame(monkeypatch):
     assert widget.camera_direction() == (-90.0, -24.0)
     widget.canvas = None
     assert widget.camera_direction() is None
+
+
+def test_orbit_camera_stays_above_ground(monkeypatch):
+    from PySide6.QtCore import QMetaObject, QObject, QUrl
+    from PySide6.QtGui import QVector3D
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from pymybot.gui.scene3d import _QML
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    root = component.create()
+    assert root is not None, component.errorString()
+    orbit = root.findChild(QObject, "cameraOrbit")
+    camera = root.findChild(QObject, "orbitCamera")
+
+    # Low angles are allowed until the camera actually reaches the floor.
+    orbit.setProperty("eulerRotation", QVector3D(4, 35, 0))
+    assert root.property("cameraPitchDeg") == pytest.approx(4)
+    orbit.setProperty("eulerRotation", QVector3D(45, 35, 0))
+    assert camera.property("scenePosition").y() == pytest.approx(2, abs=0.002)
+    assert root.property("cameraYawDeg") == pytest.approx(35)
+    assert root.property("cameraPitchDeg") < 10
+
+    # Zooming out at the limit and panning down must also respect the floor.
+    camera.setProperty("z", 4000)
+    assert camera.property("scenePosition").y() == pytest.approx(2, abs=0.002)
+    orbit.setProperty("position", QVector3D(10, -500, 20))
+    assert orbit.property("position").toTuple() == pytest.approx((10, 2, 20))
+    assert camera.property("scenePosition").y() >= 1.998
+    camera.setProperty("z", -50)
+    assert camera.property("z") == 1
+
+    # A world can request an underground starting camera; reset must clamp it.
+    root.setProperty("cameraPitch", 50)
+    root.setProperty("cameraHeight", -100)
+    assert QMetaObject.invokeMethod(root, "resetView")
+    assert camera.property("scenePosition").y() >= 1.998
+    assert root.property("cameraPitchDeg") == pytest.approx(0)
+    root.deleteLater()
+    app.processEvents()
 
 
 class _Recorder:
@@ -470,6 +549,72 @@ def test_set_scene_keeps_defaults_without_view_parts(monkeypatch):
         widget.close()
 
 
+def test_primary_scale_reaches_scene_view_and_stand_height(monkeypatch):
+    widget, recorder = _patched_scene(monkeypatch)
+    frame = _scene_snapshot(parts={
+        "body": {"primitive": "cube", "position": [0.0, 0.075, 0.0],
+                 "scale": [0.8, 0.3, 1.0]},
+        "gimbal": {"primitive": "gimbal_2dof", "position": [0.0, 0.107, -0.0275]},
+    })
+    frame["scene"]["scale"] = 0.5
+    frame["scene"]["legs"] = [{"id": "lf", "x": 0.1, "z": 0.1, "yaw": 0.0, "y": 60.0}]
+    try:
+        assert widget.set_scene(frame) is True
+        assert recorder.values["primaryScale"] == pytest.approx(0.5)
+        assert recorder.values["bodyPartY"] == pytest.approx(75.0)
+        assert recorder.values["gimbalY"] == pytest.approx(107.0)
+        # The built-in 5 mm pedestal gap scales with the model.
+        assert recorder.values["gimbalBaseY"] == pytest.approx(104.5)
+        widget.set_pose(height=0.06)
+        assert recorder.values["bodyLift"] == pytest.approx(0.0)
+        widget.set_pose(height=0.07)
+        assert recorder.values["bodyLift"] == pytest.approx(10.0)
+    finally:
+        widget.close()
+
+
+def test_primary_articulated_parts_are_drawn_from_their_ground_reference(monkeypatch):
+    """Hero parts are authored with feet at local Y=0; pose.y carries the
+    standing height, so the visual root must subtract it exactly once."""
+    widget, recorder = _patched_scene(monkeypatch)
+    parts = [
+        {"id": "left_hip_pivot", "parent": None, "joint": "left_hip", "axis": "x",
+         "position": [0.105, 0.90, 0.0], "rotation": [0.0, 0.0, 0.0],
+         "scale": [1.0, 1.0, 1.0], "color": "#000000", "primitive": None,
+         "jointIndex": 0, "zero": 90.0, "sway": None},
+        {"id": "left_boot", "parent": "left_hip_pivot", "joint": None, "axis": "x",
+         "position": [0.0, -0.851, 0.052], "rotation": [0.0, 0.0, 0.0],
+         "scale": [1.1, 0.98, 2.4], "color": "#514b45", "primitive": "sphere",
+         "jointIndex": None, "zero": 0.0, "sway": None},
+    ]
+    frame = {
+        "scene_revision": 1,
+        "t": 0.0,
+        "pose": {"x": 0.0, "y": 0.88, "z": 0.0, "yaw": 0.0, "roll": 0.0, "pitch": 0.0},
+        "joints": [90.0] * 6,
+        "gimbal": {"yaw": 90.0, "pitch": 90.0},
+        "objects": [],
+        "scene": {
+            "legs": [{"id": "left", "x": 105.0, "z": 0.0, "yaw": -90.0, "y": 880.0}],
+            "parts": {}, "order": [], "props": [],
+            "articulatedParts": parts,
+        },
+    }
+    try:
+        assert widget.set_scene(frame) is True
+        assert recorder.values["articulatedPrimary"] is True
+        transforms = recorder.values["articulatedTransforms"]
+        # root 0.88 - 0.88 plus the boot's local 0.049 m = 49 mm above floor.
+        assert transforms["left_boot"]["position"][1] == pytest.approx(49.0, abs=0.01)
+        frame["pose"]["y"] = 0.90
+        frame["scene_revision"] = 1
+        assert widget.set_scene(frame) is True
+        assert recorder.values["articulatedTransforms"]["left_boot"]["position"][1] == pytest.approx(
+            69.0, abs=0.01)
+    finally:
+        widget.close()
+
+
 def test_camera_pivot_snaps_on_first_pose(monkeypatch):
     """The first sample anchors the camera; it must not ease from the origin."""
     widget, recorder = _patched_scene(monkeypatch)
@@ -578,6 +723,52 @@ def test_weather_updates_without_scene_reset_and_thunder_once(monkeypatch):
         rain.assert_called_once_with(25)
         rain.return_value.stop.assert_called_once()
         assert any(_thunder_pcm())
+    finally:
+        widget.close()
+
+
+def test_weather_suppressed_and_resumed_without_replaying_thunder(monkeypatch):
+    from unittest.mock import Mock
+    widget, recorder = _patched_scene(monkeypatch)
+    played = []
+    rain = Mock()
+    monkeypatch.setattr(widget, "_start_rain", rain)
+    monkeypatch.setattr(widget, "_play_thunder", lambda: played.append(True))
+    frame = _scene_snapshot()
+    frame.update(t=1, scene_revision=1, weather=dict(rain_mm_h=25, strike=0, flash=0))
+    try:
+        widget.set_scene(frame)
+        assert recorder.values["rainRate"] == 25
+        rain.assert_called_once_with(25)
+
+        widget.set_weather_enabled(False)
+        assert recorder.values["rainRate"] == 0
+        assert recorder.values["weatherTime"] == 0
+        assert recorder.values["lightning"] == 0
+        rain.return_value.stop.assert_called_once()
+        assert widget._rain_sound is None
+
+        # A thunder strike while suppressed must stay silent, and enabling
+        # later must not replay it from the missed frame.
+        frame["t"] = 2
+        frame["weather"].update(strike=1, flash=0.8)
+        widget.set_scene(frame)
+        assert recorder.values["rainRate"] == 0
+        assert recorder.values["lightning"] == 0
+        assert played == [] and rain.call_count == 1
+
+        widget.set_weather_enabled(True)
+        frame["t"] = 3
+        frame["weather"].update(flash=0)
+        widget.set_scene(frame)
+        assert recorder.values["rainRate"] == 25 and recorder.values["weatherTime"] == 3
+        assert played == [] and rain.call_count == 2
+
+        frame["t"] = 4
+        frame["weather"].update(strike=2, flash=0.4)
+        widget.set_scene(frame)
+        assert recorder.values["lightning"] == pytest.approx(0.4)
+        assert played == [True]
     finally:
         widget.close()
 

@@ -324,7 +324,7 @@ The GUI reads and writes the same operator configuration file as the CLI,
 
 | OS | Location |
 | --- | --- |
-| All | `$MYBOT_HOME/config.toml` (default `~/.mybot/config.toml`) |
+| All | `<runtime root>/config.toml` (`$MYBOT_HOME`, else `.mybot` beside the executable/script, else `~/.mybot`) |
 | Override | `MYBOT_CONFIG` or `pymybot gui --config FILE` |
 
 Model, endpoint, key-variable name, workspace, module/script roots, per-robot

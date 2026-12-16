@@ -69,7 +69,9 @@ access disabled, including legacy device-looking paths under explicit
 `proto=virt`; they never fall back to physical hardware. I2C/SPI buses and
 cameras opened with a `sim://` or `sim-*` path route to the deterministic
 in-process simulation world in `pymybot/sim.py`; like `virt`, sim paths are
-non-physical and exempt from `--allow-hardware`. See
+non-physical and exempt from `--allow-hardware`. The `motion` device type is
+simulator-only: its world-spec entry is rejected on any non-`sim://` bus and
+its registers drive the simulated body's velocity hold. See
 [`p3-simulation-design.md`](p3-simulation-design.md) for the simulated state
 model.
 Lua device drivers retain their existing `virtbus` models and per-runtime
@@ -127,9 +129,13 @@ Key invariants:
   are thread-local. Drivers used as targets must support serialized calls from
   different threads. Hot SQL pauses new ticks while changing the registry.
 - Structure `INCLUDE 'file.mt';` loads named Reflex definitions only, not
-  top-level actions or scalars. Hardware bindings win over script-local Reflexes,
-  which win over the structure library. The library is pinned for the lifetime
-  of the loaded structure and contributes to the compiler cache key.
+  top-level actions or scalars; `INCLUDE 'file.sql';` merges another structure
+  declaration (recursively, with cycle detection) so thin scene wrappers can
+  reuse an existing structure without copying it. Hardware bindings win over
+  script-local Reflexes, which win over the structure library. The library is
+  pinned for the lifetime of the loaded structure and contributes to the
+  compiler cache key. A `Daemon` target may also name a relative `.mt` action
+  script, executed once per tick under the same script and path rules.
 - An exception after an action starts is latched as “result unknown”; the
   runtime never claims a rollback.
 

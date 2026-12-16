@@ -406,7 +406,7 @@ $(count) $count=slept;
 
 这里 `step.capture` 不传形参，显式把 `slept=1、2、3` 写回调用者的 `count`。
 
-## 8. @Include / @Merge 复用
+## 8. @Include / @Merge / @Replay 复用
 
 ```mt
 @Include
@@ -418,6 +418,11 @@ common/head.mt;
 path    phase;
 frag/beep.mt  5;
 @
+
+@Replay
+path;
+actions/walk.mt;
+@
 ```
 
 - `@Include`：列只允许 `path`。**复制**被引文件的块序列到当前位置，可导入顶层
@@ -427,9 +432,16 @@ frag/beep.mt  5;
   Include 和 Merge 的相对路径始终以声明该指令的文件所在目录为基准；被 Include 的块保留此来源，包括 body 内的局部 Merge。
 - 被 Include 的文件解析失败时，默认只报文件名和行号（避免把文件内容带进错误信息）；
   需要完整解析原因时设环境变量 `MYBOT_INCLUDE_DETAIL=1` 再跑一次。
-- 文件名以 `_` 开头的 `.mt` 视为**片段**（只供 `@Include`/`@Merge` 引用）：仍然能被引用和
+- 文件名以 `_` 开头的 `.mt` 视为**片段**（只供 `@Include`/`@Merge`/`@Replay` 引用）：仍然能被引用和
   按路径运行，但不会出现在 agent 的脚本清单（`list_action_scripts` 和项目清单）里，
   避免模型把内部片段当成入口脚本直接调用。
+- `@Replay`：展开阶段把目标 `.mt` 的块序列原地内联，列只允许 `path`。目标任意层级允许
+  可执行块（`@Action`/`@if`/`@while`/`@Parallel`）和声明（`@Alias`/`@Vars`/`@Struct`）；
+  `@Reflex` 定义、`@Include`/`@Merge`/`@Replay` 及空文件都拒绝。目标顶层声明只在被重放文件
+  自己的词法作用域生效（展开为隐式 `@Action` 作用域）：期间遮蔽外层同名变量，退出恢复，
+  不影响调用方；未声明的外层变量捕获仍按普通词法规则写回。可用于顶层或任意可执行 body，
+  共享调用处词法作用域与捕获；不能直接作为 `@Parallel` 子块（包进 `@Action`）。路径表达式/
+  沙箱/相对声明文件目录/共享限额与 Include 相同，重复引用会重复复制。
 - 顶层 `@Merge`：列允许 `path` 与可选 `phase`（整数，行相位偏移，不是时间或并行执行）。
   从片段合并 `@Alias` / `@Vars` / `@Action`，并保留 `@Struct(name)` 声明
   （片段里只允许这些块加顶层 `@Merge` 引用，Reflex 定义应使用 Include 导入）：
@@ -443,14 +455,14 @@ frag/beep.mt  5;
   - 主脚本和各片段分别只取第一张 `@Action`，后续 Action 丢弃并告警。
 - `path` 支持文本表达式 `$(...)`，在展开阶段一次性求值，结果必须是文本，并继续走上面的
   相对路径/沙箱检查。可用值只有：
-  - `@Include`：**声明该指令的文件**顶层 `@Alias` 字面量，以及会话绑定；
-  - 顶层/局部 `@Merge`：Include 拼接完成后主脚本与被 Include 文件的顶层 `@Alias` 字面量，
-    以及会话绑定。
+  - 顶层 `@Include` / 顶层 `@Replay`：**声明该指令的文件**顶层 `@Alias` 字面量，以及会话绑定；
+  - 顶层/局部 `@Merge` 与 body 内的局部 `@Replay`：Include 拼接完成后主脚本与被 Include 文件的
+    顶层 `@Alias` 字面量，以及会话绑定。
   会话绑定指 `--var` / `--var-env` 和智能体 `run_action_script` 的 `vars`，同名时覆盖
   `@Alias`。`@Vars`（含数字）、`@Struct`、块内局部声明、Merge 片段自己声明的 `@Alias`
   都不可见——否则片段可以选择它自己的来源，展开就不再是一次性的静态改写。
   展开发生在审批和冻结之前，冻结快照里已是解析后的字面路径；需要按运行状态选择片段时，
-  用 `@if` 分支分别 Include/Merge 两个片段，而不是让路径依赖运行期变量。
+  用 `@if` 分支分别 Include/Merge/Replay 两个片段，而不是让路径依赖运行期变量。
 - `*.once.mt`：顶层 Merge 引用树中，同一解析后的文件路径只合并一次；普通 `.mt`
   重复引用或形成环会报错。Include 不适用 once 语义，重复引用仍会重复复制。
 - **Action / Reflex / 控制块 body 内的局部 @Merge**：指令必须位于要合并的纯矩阵**之前**，
@@ -458,7 +470,7 @@ frag/beep.mt  5;
   片段只能包含纯矩阵，不能含声明、嵌套动作块或 Include/Merge；同样只允许 `path`/`phase` 列，
   不采用顶层 Merge 引用树的 once 去重机制。
 - 智能体执行前仍沿用原有的脚本冻结顺序，保留命名定义及嵌套结构，不另设 Reflex 执行阶段。
-- 限额：Include/Merge 合计 ≤32 个引用项、深度 ≤32、累计读取 ≤8 MiB；
+- 限额：Include/Merge/Replay 合计 ≤32 个引用项、深度 ≤32、累计读取 ≤8 MiB；
   两矩阵合并输出 ≤20000 数据行 / ≤200000 数据格。
 
 ## 9. JSON 结构变量 @Struct(name)

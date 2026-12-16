@@ -15,13 +15,27 @@ def _yaw(angle):
     return np.array([[c, 0., s], [0., 1., 0.], [-s, 0., c]])
 
 
-def _part_transforms(nodes, joints):
+def _pose_rotation(pose):
+    """Matrix for a structured actor pose with the same Euler axes as Qt."""
+    angle = math.radians(pose["yaw"])
+    pitch = math.radians(pose["pitch"])
+    roll = math.radians(pose["roll"])
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cr, sr = math.cos(roll), math.sin(roll)
+    rx = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]])
+    rz = np.array([[cr, -sr, 0], [sr, cr, 0], [0, 0, 1]])
+    return _yaw(-angle) @ rx @ rz
+
+
+def _part_transforms(nodes, joints, t=0.0):
     """Resolve visual nodes with Qt's yaw × pitch × roll convention."""
+    from .world_spec import visual_rotation
+
     poses = {None: (np.zeros(3), np.eye(3))}
     for part in nodes:
         name = part["id"]
         origin, parent = poses[part["parent"]]
-        pitch, yaw, roll = map(math.radians, part["rotation"])
+        pitch, yaw, roll = map(math.radians, visual_rotation(part, t))
         cx, sx = math.cos(pitch), math.sin(pitch)
         cz, sz = math.cos(roll), math.sin(roll)
         rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
@@ -31,7 +45,8 @@ def _part_transforms(nodes, joints):
         index = part["jointIndex"]
         if index is not None:
             axis = part["axis"]
-            delta = math.radians(joints[index] - part["zero"]) * (-1 if axis.startswith("-") else 1)
+            delta = (math.radians(joints[index] - part["zero"])
+                     * (-1 if axis.startswith("-") else 1) * part.get("jointScale", 1.0))
             c, s = math.cos(delta), math.sin(delta)
             rotation = rotation @ {"x": ((1, 0, 0), (0, c, -s), (0, s, c)),
                                    "y": ((c, 0, s), (0, 1, 0), (-s, 0, c)),
@@ -45,53 +60,73 @@ def _instance_nodes(item):
     return item.source_spec.view.articulated_parts if item.source_spec else {}
 
 
-def _visuals(mj, model, scene, data, world, palette, angles, primary_joints):
+def _visuals(mj, model, scene, data, world, palette, angles, primary_joints, t=0.0,
+             instance_world_poses=None):
     """Add display parts only; they never add mass or collision surfaces."""
-    from .mujoco_backend import texture_material
+    from .mujoco_backend import part_mesh_name, robot_surface, texture_material
 
     types = mj.mjtGeom
 
-    def material(geom, texture):
-        if texture:
-            geom.matid = model.material(texture_material(texture)).id
-            geom.rgba[:] = 1
+    def material(geom, texture, mesh_name, rotation):
+        # Undo the compiler's mesh centring / principal-axis transform. The
+        # even display list is the visual mesh; the odd one is its convex hull.
+        index = model.mesh(mesh_name).id
+        axes = np.empty(9)
+        mj.mju_quat2Mat(axes, model.mesh_quat[index])
+        geom.pos[:] += rotation @ model.mesh_pos[index]
+        geom.mat[:] = rotation @ axes.reshape(3, 3)
+        geom.type = types.mjGEOM_MESH
+        geom.dataid = 2 * index
+        geom.texcoord = 1
+        geom.matid = model.material(texture_material(texture)).id
+        geom.rgba[:] = 1
 
-    def add(kind, size, pos, rotation, color, texture=None):
+    def add(kind, size, pos, rotation, color):
         rgba = np.array([*palette(color), 255], dtype=np.float32) / 255
         mj.mjv_initGeom(scene.geoms[scene.ngeom], kind, np.asarray(size, dtype=float),
                         np.asarray(pos, dtype=float), rotation.flatten(), rgba)
-        material(scene.geoms[scene.ngeom], texture)
         scene.ngeom += 1
+        return scene.geoms[scene.ngeom - 1]
 
     if world.view is not None and world.shape.legs:
         textures = world.view.textures
-        geoms = {model.body_geomadr[1]: textures.get("body") or world.view.parts.get("body", {}).get("texture")}
+        geoms = {}
+        chassis = robot_surface(world.view, "body").get("texture")
+        if chassis:
+            geoms[model.body_geomadr[1]] = (chassis, "uv_chassis")
         for index, leg in enumerate(world.shape.legs):
             for role in ("hip", "thigh", "palm", "left", "right"):
                 texture = textures.get(f"{leg.id}.{role}")
                 if texture:
                     geom_id = mj.mj_name2id(model, mj.mjtObj.mjOBJ_GEOM, f"{role}{index}")
                     if geom_id >= 0:
-                        geoms[geom_id] = texture
+                        geoms[geom_id] = (texture, f"uv_{role}{index}")
         for geom in scene.geoms[:scene.ngeom]:
-            if geom.objtype == mj.mjtObj.mjOBJ_GEOM:
-                material(geom, geoms.get(geom.objid))
+            if geom.objtype == mj.mjtObj.mjOBJ_GEOM and geom.objid in geoms:
+                texture, name = geoms[geom.objid]
+                rotation = geom.mat.copy() if name == "uv_chassis" else geom.mat @ _Y_UP.T
+                material(geom, texture, name, rotation)
 
     def draw_part(part, position, orientation, origin, rot, scale=1):
         pos = origin + rot @ (np.asarray(position) * scale)
         rotation = rot @ orientation
         size = np.asarray(part["scale"]) * (0.05 * scale)
-        if part["primitive"] == "cylinder" and math.isclose(size[0], size[2]):
-            add(types.mjGEOM_CYLINDER, [size[0], size[1], 0], pos, rotation @ _Y_UP,
-                part["color"], part.get("texture"))
+        if part.get("texture"):
+            geom = add(types.mjGEOM_BOX, size, pos, rotation, part["color"])
+            material(geom, part["texture"], part_mesh_name(part, scale), rotation)
+        elif part["primitive"] == "cylinder" and math.isclose(size[0], size[2]):
+            add(types.mjGEOM_CYLINDER, [size[0], size[1], 0], pos, rotation @ _Y_UP, part["color"])
         else:
             kind = types.mjGEOM_BOX if part["primitive"] == "cube" else types.mjGEOM_ELLIPSOID
-            add(kind, size, pos, rotation, part["color"], part.get("texture"))
+            add(kind, size, pos, rotation, part["color"])
 
     for i, item in enumerate(world.instances):
+        pose = (instance_world_poses or {}).get(item.id)
         if item.rigid_body is not None:
             body = data.body(f"instance{i}")
             origin, rot = body.xpos, body.xmat.reshape(3, 3)
+        elif pose is not None:
+            origin, rot = np.asarray(pose["position"]), _pose_rotation(pose)
         else:
             origin, rot = np.asarray(item.position), _yaw(math.radians(item.yaw_deg))
         for part in item.parts.values():
@@ -99,23 +134,25 @@ def _visuals(mj, model, scene, data, world, palette, angles, primary_joints):
         child = world.instance_worlds.get(item.id)
         nodes = child.articulated_parts() if child is not None else (
             {**part, "id": name, "jointIndex": None} for name, part in _instance_nodes(item).items())
-        for part, position, orientation in _part_transforms(nodes, angles.get(item.id, ())):
+        for part, position, orientation in _part_transforms(nodes, angles.get(item.id, ()), t):
             draw_part(part, position, orientation, origin, rot, item.scale)
 
     if world.view is not None:
         origin, rot = data.xpos[1], data.xmat[1].reshape(3, 3)
+        if world.shape.legs and world.view.articulated_parts:
+            # Articulated parts are ground-referenced; the solver body sits at
+            # standing height.
+            origin = origin - np.array([0.0, world.shape.physics.stand_height, 0.0])
         nodes = world.articulated_parts()
-        if any(part.get("texture") for part in nodes):
-            for part, position, orientation in _part_transforms(nodes, primary_joints):
+        if any(part.get("texture") or part.get("sway") for part in nodes):
+            for part, position, orientation in _part_transforms(nodes, primary_joints, t):
                 draw_part(part, position, orientation, origin, rot)
         for name, part in world.view.parts.items():
             if name == "floor" or (world.shape.legs and name == "body"):
                 continue
-            texture = world.view.textures.get(name, part.get("texture"))
-            if texture:
-                visible = {"primitive": "cube", "scale": (1, 1, 1), "color": "white", **part, "texture": texture}
-                if visible["primitive"] == "gimbal_2dof":
-                    visible.update(primitive="cube", scale=(0.32, 0.18, 0.22))
+            surface = robot_surface(world.view, name)
+            if surface.get("texture"):
+                visible = {"primitive": "cube", "scale": (1, 1, 1), "color": "white", **surface}
                 draw_part(visible, part.get("position", (0, 0, 0)), np.eye(3), origin, rot)
     floor = world.view.parts.get("floor", {}) if world.view else {}
     step = floor.get("grid_step", 0.2)
@@ -134,20 +171,31 @@ def _visuals(mj, model, scene, data, world, palette, angles, primary_joints):
 
 
 def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette, instance_joints,
-            primary_joints=(), *, flash=0.0):
+            primary_joints=(), *, flash=0.0, t=0.0, instance_world_poses=None):
     if settings.focal_scale <= 0 or settings.near <= 0:
         raise ValueError("MuJoCo camera requires positive focal_scale and near")
     # Modify only the camera's model copy, never the live solver or skybox.
-    if flash:
-        light = model.light("lightning")
+    intensity = world.view.light_intensity if world.view is not None else 1.0
+    # The GL shadow volume uses model extent, which excludes visual-only props.
+    # Centre it on the current robot, even after it leaves its initial pose.
+    reach = max(3.0, model.stat.extent)
+    model.vis.map.shadowclip = reach / model.stat.extent
+    model.vis.map.zfar = max(model.vis.map.zfar, 4 * reach / model.stat.extent)
+    centre = qpos[:3] if model.body_jntnum[1] else model.body_pos[1]
+
+    def shadow_light(name):
+        light = model.light(name)
         model.light_castshadow[light.id] = True
-        # The GL shadow volume uses model extent, which excludes visual-only props.
-        # Centre it on the current robot, even after it leaves its initial pose.
-        reach = max(3.0, model.stat.extent)
-        model.vis.map.shadowclip = reach / model.stat.extent
-        centre = qpos[:3] if model.body_jntnum[1] else model.body_pos[1]
         light.pos[:] = centre - light.dir * (2 * reach)
-        model.vis.map.zfar = max(model.vis.map.zfar, 4 * reach / model.stat.extent)
+        return light
+
+    # Daylight key light and shadows exist in every world, including sunny ones.
+    sun = shadow_light("sun")
+    sun.diffuse[:] = [0.42 * intensity, 0.43 * intensity, 0.45 * intensity]
+    sun.ambient[:] = [0.04 * intensity, 0.045 * intensity, 0.055 * intensity]
+    sun.specular[:] = [0.10 * intensity, 0.10 * intensity, 0.10 * intensity]
+    if flash:
+        light = shadow_light("lightning")
         light.diffuse[:] = [1.35 * flash, 1.55 * flash, 1.85 * flash]
         light.ambient[:] = [0.12 * flash, 0.15 * flash, 0.2 * flash]
         light.specular[:] = [0.25 * flash, 0.3 * flash, 0.4 * flash]
@@ -171,9 +219,8 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     if world.view and world.view.background_color:
         sky = tuple(c / 255 for c in palette(world.view.background_color))
     model.vis.rgba.fog[:] = [*sky, 1]
-    intensity = world.view.light_intensity if world.view is not None else 1.0
-    model.vis.headlight.ambient[:] = min(1.0, 0.65 * intensity)
-    model.vis.headlight.diffuse[:] = min(1.0, 0.45 * intensity)
+    model.vis.headlight.ambient[:] = min(1.0, 0.42 * intensity)
+    model.vis.headlight.diffuse[:] = min(1.0, 0.26 * intensity)
     model.vis.headlight.specular[:] = min(1.0, 0.08 * intensity)
     count = model.ngeom + len(world.props) + 32
     if world.view is not None:
@@ -203,7 +250,8 @@ def capture(mj, model, qpos, world, settings, pan, pitch, width, height, palette
     with _GL, renderer_type(model, height=height, width=width, max_geom=count) as renderer:
         renderer.update_scene(data, scene_option=option)
         scene = renderer.scene
-        _visuals(mj, model, scene, data, world, palette, instance_joints, primary_joints)
+        _visuals(mj, model, scene, data, world, palette, instance_joints, primary_joints, t,
+                 instance_world_poses)
         for cam in scene.camera:
             cam.pos[:], cam.forward[:], cam.up[:] = origin, forward, up
             cam.frustum_near, cam.frustum_far = near, max(near + 1, settings.grid_extent * 3)

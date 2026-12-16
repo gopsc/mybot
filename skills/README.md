@@ -6,6 +6,7 @@ loaded only when the agent is enabled and is never executed.
 | Skill | Purpose |
 | --- | --- |
 | [`pymybot-scripting/`](pymybot-scripting/SKILL.md) | Structure SQL, MT actions, Python/Lua drivers, daemon, virtbus and error workflow references |
+| [`pymybot-sim-tuning/`](pymybot-sim-tuning/SKILL.md) | Quantitatively diagnosing and tuning simulator gait/action scripts against servo limits, kinematics and real Robot verification |
 | [`amap-lbs/`](amap-lbs/SKILL.md) | Calling Amap (高德) Web services with coordinates: interfaces, query building, infocode handling, key injection and loopback testing |
 
 ## Single source of truth
@@ -22,6 +23,7 @@ already own. Each topic has exactly one authority:
 | Daemon sampling | [`../docs/architecture.md`](../docs/architecture.md) | [`references/daemon.md`](pymybot-scripting/references/daemon.md) |
 | Virtual device models | [`../docs/testing.md`](../docs/testing.md) | [`references/virt-model.md`](pymybot-scripting/references/virt-model.md) |
 | CLI commands and gates | [`../docs/cli.md`](../docs/cli.md), [`../docs/security.md`](../docs/security.md) | [`references/workflow-errors.md`](pymybot-scripting/references/workflow-errors.md) |
+| Simulator gait tuning | `pymybot/sim.py`, `pymybot/world_spec.py` | [`references/gait-tuning.md`](pymybot-sim-tuning/references/gait-tuning.md) |
 
 The Amap skill has no prose authority in this repository: the upstream vendor
 documentation at `lbs.amap.com` owns the interface semantics, and the runtime
@@ -53,7 +55,8 @@ Rules for editing a reference:
   package `skills/` without `docs/`, so a rule must never depend on following one.
 
 Runtime prompt layering is implemented separately from these scripting references:
-bundled `prompts/` defaults seed `MYBOT_HOME/prompts`, with CLI list/restore and
+bundled `prompts/` defaults seed `<runtime root>/prompts` (default `~/.mybot`,
+or a portable `.mybot` beside the executable/script), with CLI list/restore and
 GUI management. Safety layers 0/100 are pinned to trusted bundled hashes; core
 is operator-only. Agent changes to SOUL/USER/STATS (97/98/99) require a dedicated
 per-call prompt approval, CAS and backup; ordinary action/file grants do not

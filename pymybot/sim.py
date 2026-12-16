@@ -241,6 +241,29 @@ def _solve_twist(count, sx, sz, sr2, sdx, sdz, sdxz):
     return (bx, bz, dyaw)
 
 
+def _axis_quaternion(axis, degrees):
+    half = math.radians(degrees) / 2.0
+    s, c = math.sin(half), math.cos(half)
+    return (c, *(component * s for component in axis))
+
+
+def _multiply_quaternions(left, right):
+    lw, (lx, ly, lz) = left[0], left[1:]
+    rw, (rx, ry, rz) = right[0], right[1:]
+    return (lw * rw - lx * rx - ly * ry - lz * rz,
+            lw * rx + rw * lx + ly * rz - lz * ry,
+            lw * ry + rw * ly + lz * rx - lx * rz,
+            lw * rz + rw * lz + lx * ry - ly * rx)
+
+
+def _pose_quaternion(pose):
+    """Pose to [w, x, y, z] with Qt's (pitch, -yaw, roll) scene convention."""
+    qy = _axis_quaternion((0.0, 1.0, 0.0), -math.degrees(pose["yaw"]))
+    qx = _axis_quaternion((1.0, 0.0, 0.0), math.degrees(pose["pitch"]))
+    qz = _axis_quaternion((0.0, 0.0, 1.0), math.degrees(pose["roll"]))
+    return list(_multiply_quaternions(_multiply_quaternions(qy, qx), qz))
+
+
 @dataclass
 class SimWorld:
     """A small deterministic world: pose, joint targets and a gimbal.
@@ -273,7 +296,14 @@ class SimWorld:
     max_rate: float = 180.0  # degrees per second
     instances: tuple = ()
     weather: WeatherSpec = field(default_factory=WeatherSpec)
+    scale: float = 1.0
     instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    # (vx, vz, yaw_rate) commanded by a sim-only MotionSim. The hold stays
+    # active until the script writes zero to the same axis.
+    _motion_hold: tuple | None = field(default=None, init=False, repr=False, compare=False)
+    # Per-joint max_rate overrides (joint index -> deg/s); absent indexes use
+    # the world-wide self.max_rate.
+    _joint_rate_overrides: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     # Driver threads write targets while the scene clock steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
@@ -281,6 +311,9 @@ class SimWorld:
         self._init_weather()
         if self.shape is None:
             self.shape = SPIDER_SHAPE
+        self._joint_rate_overrides = {joint.index: joint.max_rate
+                                      for joint in self.shape.joints
+                                      if joint.max_rate is not None}
         if self.joints is None:
             ordered = sorted(self.shape.joints, key=lambda joint: joint.index)
             if [joint.index for joint in ordered] != list(range(len(ordered))):
@@ -349,7 +382,8 @@ class SimWorld:
             right = group_support("right")
             front = group_support("front")
             back = group_support("back")
-            return ((right - left) * 2.2, (front - back) * 2.2)
+            gain = TILT_GAIN / self.scale
+            return ((right - left) * gain, (front - back) * gain)
 
         # Least squares on the support heights, centred so the fit is stable
         # for a body whose legs are not symmetric about the origin.
@@ -391,7 +425,8 @@ class SimWorld:
         # roll), while one rising towards +z lifts the tail and drops the nose
         # (negative pitch). The ``support_groups`` formula reads pitch as
         # front minus back, which agrees with that sign.
-        return (slope_x * TILT_GAIN, -slope_z * TILT_GAIN)
+        gain = TILT_GAIN / self.scale
+        return (slope_x * gain, -slope_z * gain)
 
     def _leg_support(self, leg):
         """Height the body can rest at when this leg's joints are at target."""
@@ -418,7 +453,10 @@ class SimWorld:
         height = (physics.stand_height
                   - physics.body_drop * (1.0 - math.cos(theta))
                   - physics.limb * (math.cos(neutral) - math.cos(phi)))
-        return max(0.03, min(0.30, height))
+        # 0.30 m is the spider's ceiling; taller legged models (the wayfarer)
+        # may stand much higher, so never cap below twice their stand height.
+        upper = max(0.30 * self.scale, 2.0 * physics.stand_height)
+        return max(0.03 * self.scale, min(upper, height))
 
     def _support_height(self):
         legs = self.shape.legs
@@ -433,16 +471,21 @@ class SimWorld:
             return max(heights)
         return sum(heights) / len(heights)
 
+    def joint_max_rate(self, index):
+        """Angular speed limit (deg/s) for a joint: its own override or the world default."""
+        return self._joint_rate_overrides.get(int(index), self.max_rate)
+
     def _advance_joints(self, span):
-        limit = self.max_rate * span
         for index, current in enumerate(self.joints):
             target = self.targets[index] if index < len(self.targets) else current
+            limit = self.joint_max_rate(index) * span
             self.joints[index] = current + max(-limit, min(limit, target - current))
 
     def step(self, dt=None):
         """Advance one world using the selected backend.
 
-        On the default kinematic backend, joints move toward targets at ``max_rate``; gravity pulls the body down
+        On the default kinematic backend, joints move toward targets at their
+        ``max_rate`` (per-joint override, else the world default); gravity pulls the body down
         while leg extension defines the support height; left/right and
         front/back support differences produce damped roll/pitch. Horizontal
         velocity decays with friction. Fixed 120 Hz substeps keep it stable.
@@ -452,30 +495,39 @@ class SimWorld:
             raise ValueError("simulation step must be finite")
         dt = max(0.0, dt)
         with self._lock:
-            if self._engine is not None:
-                self._engine.step(self, dt)
-            else:
-                remaining = dt
-                while remaining > 1e-9:
-                    span = min(remaining, 1.0 / self.shape.physics.substep_hz)
-                    self._advance(span)
-                    remaining -= span
+            self._step_locked(dt)
+            for world in self.instance_worlds.values():
+                with world._lock:
+                    # Every structured actor shares the tick but keeps its own
+                    # physics and devices; it never advances the parent clock.
+                    world._step_locked(dt, clock=False)
+                    world.t = self.t
+                    world._last_strike, world._strikes = self._last_strike, self._strikes
+        return dt
+
+    def _step_locked(self, dt, *, clock=True):
+        if self._engine is not None:
+            self._engine.step(self, dt)
+        else:
+            remaining = dt
+            while remaining > 1e-9:
+                span = min(remaining, 1.0 / self.shape.physics.substep_hz)
+                self._advance(span)
+                remaining -= span
+        if clock:
             self.t += dt
             while self.t >= self._next_strike:
                 self._strikes += 1
                 self._last_strike = self._next_strike
                 self._next_strike += self._strike_interval()
-            for world in self.instance_worlds.values():
-                with world._lock:
-                    # Fixed-base actors share the tick, not the contact solver.
-                    world._advance_joints(dt)
-                    world.t = self.t
-                    world._last_strike, world._strikes = self._last_strike, self._strikes
-        return dt
 
     def _advance(self, span):
         before = [self._foot(leg) for leg in range(len(self.shape.legs))]
         self._advance_joints(span)
+        # A MotionSim command is a set-point: re-assert it before each tick and
+        # keep the body-frame velocity fixed for the whole tick.
+        if self._motion_hold is not None:
+            self.vx, self.vz, self.yaw_rate = self._motion_hold
 
         support = self._support_height()
         if self.y <= support:
@@ -499,10 +551,12 @@ class SimWorld:
         self.x += self.vx * span
         self.z += self.vz * span
         decay = max(0.0, 1.0 - self.friction * span)
-        self.vx *= decay
-        self.vz *= decay
+        if self._motion_hold is None:
+            self.vx *= decay
+            self.vz *= decay
         self.yaw += self.yaw_rate * span
-        self.yaw_rate *= max(0.0, 1.0 - 4.0 * span)
+        if self._motion_hold is None:
+            self.yaw_rate *= max(0.0, 1.0 - 4.0 * span)
 
         # Ground friction: a planted foot sticks to the floor, so the motion a
         # leg sweeps out under it moves the body the other way. Solving the
@@ -523,7 +577,7 @@ class SimWorld:
                 sdz += dz
                 sdxz += dx * pz - dz * px
             bx, bz, dyaw = _solve_twist(count, sx, sz, sr2, sdx, sdz, sdxz)
-            cap = 0.01
+            cap = 0.01 * self.scale
             bx = max(-cap, min(cap, bx))
             bz = max(-cap, min(cap, bz))
             dyaw = max(-0.08, min(0.08, dyaw))
@@ -566,6 +620,47 @@ class SimWorld:
         tolerance = self.shape.physics.stance_tolerance
         return [leg for leg in range(len(self.shape.legs))
                 if self._leg_support(leg) >= stance - tolerance]
+
+    def command_velocity(self, *, forward=None, right=None, yaw_rate=None):
+        """Set a body-frame velocity hold.
+
+        ``forward`` is +X in the body frame (m/s), ``right`` is +Z (the
+        model's lateral axis, m/s), and ``yaw_rate`` is radians per second --
+        the same unit as ``SimWorld.yaw`` and MuJoCo's angular velocity.
+        Omitting an axis leaves it unchanged. The hold is re-applied once per
+        world tick by the kinematic backend and fed into the free joint by
+        MuJoCo.
+        """
+        with self._lock:
+            heading = self.yaw
+            cos_y, sin_y = math.cos(heading), math.sin(heading)
+            if self._motion_hold is not None:
+                previous_forward = self._motion_hold[0] * cos_y + self._motion_hold[1] * sin_y
+                previous_right = -self._motion_hold[0] * sin_y + self._motion_hold[1] * cos_y
+            else:
+                previous_forward = self.vx * cos_y + self.vz * sin_y
+                previous_right = -self.vx * sin_y + self.vz * cos_y
+            local_forward = previous_forward if forward is None else float(forward)
+            local_right = previous_right if right is None else float(right)
+            if yaw_rate is not None:
+                local_yaw = float(yaw_rate)
+            elif self._motion_hold is not None:
+                local_yaw = self._motion_hold[2]
+            else:
+                local_yaw = self.yaw_rate
+            # Body-frame components pass through cos/sin when a hold exists, so
+            # a zero command can carry a tiny float residue; treat it as zero so
+            # clearing all three axes actually releases the hold.
+            if (abs(local_forward) < 1e-12 and abs(local_right) < 1e-12
+                    and abs(local_yaw) < 1e-12):
+                self.vx = self.vz = 0.0
+                self.yaw_rate = 0.0
+                self._motion_hold = None
+            else:
+                self.vx = local_forward * cos_y - local_right * sin_y
+                self.vz = local_forward * sin_y + local_right * cos_y
+                self.yaw_rate = local_yaw
+                self._motion_hold = (self.vx, self.vz, self.yaw_rate)
 
     def set_joint(self, index, degrees):
         index = int(index)
@@ -652,6 +747,9 @@ class SimWorld:
             # Preserve legacy snapshots for models with the default link radii.
             if (physics.hip_radius, physics.thigh_radius) != (PhysicsSpec.hip_radius, PhysicsSpec.thigh_radius):
                 legs[-1].update(hipDiameter=physics.hip_radius * 2000, thighDiameter=physics.thigh_radius * 2000)
+            if self.scale != 1.0:
+                legs[-1]["clawLength"] = round(
+                    (physics.claw or {}).get("length", 0.026) * 1000.0, 1)
         props = [{"id": prop.id, "kind": prop.kind,
                   "position": [round(prop.position[0] * 1000.0, 1),
                                round(prop.position[1] * 1000.0, 1),
@@ -664,12 +762,16 @@ class SimWorld:
                  "cameraDistance": view.camera_distance,
                  "cameraHeight": view.camera_height,
                  "cameraPitch": view.camera_pitch}
+        if self.scale != 1.0:
+            scene["scale"] = self.scale
         if view.background_color:
             scene["backgroundColor"] = "#%02x%02x%02x" % palette_rgb(view.background_color)
         if view.light_intensity != 1.0:
             scene["lightIntensity"] = view.light_intensity
         if view.textures:
             scene["textures"] = view.textures
+            if view.texture_options:
+                scene["textureOptions"] = view.texture_options
         if view.articulated_parts:
             scene["articulatedParts"] = self.articulated_parts()
         if self.instances:
@@ -688,6 +790,9 @@ class SimWorld:
                     entry["restParts"] = [{**part, "id": name, "jointIndex": None}
                                           for name, part in item.source_spec.view.articulated_parts.items()]
                 scene["instances"].append(entry)
+        if any(node.get("sway") for group in (scene, *scene.get("instances", ()))
+               for node in (group.get("articulatedParts") or group.get("restParts") or ())):
+            scene["timeAnimated"] = True
         return scene
 
     def articulated_parts(self):
@@ -728,6 +833,28 @@ class SimWorld:
         with self._lock:
             return self._snapshot_locked()
 
+    def _instance_world_poses_locked(self):
+        """Raw poses of structured actor worlds; the caller holds ``self._lock``."""
+        result = {}
+        for ident, world in self.instance_worlds.items():
+            with world._lock:
+                # Legged models are unlocked around their standing reference:
+                # their local scene geometry already contains the standing
+                # height, so emitting the body-frame height would lift the
+                # whole instance off the floor by one extra body height.
+                lift = world.y - world.shape.physics.stand_height if world.shape.legs else world.y
+                result[ident] = {
+                    "position": [round(world.x, 4), round(lift, 4), round(world.z, 4)],
+                    "yaw": round(world.yaw, 4), "roll": round(world.roll, 4),
+                    "pitch": round(world.pitch, 4),
+                }
+        return result
+
+    def _instance_world_poses(self):
+        raw = self._instance_world_poses_locked()
+        return {ident: {"position": pose["position"], "quat": _pose_quaternion(pose)}
+                for ident, pose in raw.items()}
+
     def _snapshot_locked(self):
         """Build the full snapshot. The caller holds ``self._lock``."""
         gimbal = {}
@@ -754,7 +881,9 @@ class SimWorld:
                if self._engine is not None and self.shape.legs else {}),
             **({"instance_poses": self._engine.instance_poses()}
                if self._engine is not None and self.instances else {}),
-            **({"instance_joints": self.instance_joints()} if self.instance_worlds else {}),
+            **({"instance_joints": self.instance_joints(),
+                "instance_world_poses": self._instance_world_poses()}
+               if self.instance_worlds else {}),
         }
 
 
@@ -795,6 +924,95 @@ class RainSensorSim:
         return list(raw[:count].ljust(count, b"\0"))
 
     def i2c_write(self, address, data):
+        return True
+
+
+class MotionSim:
+    """Simulator-only velocity source for the simulated body.
+
+    Registers (all big-endian signed 16-bit, two's complement, fixed 100 per
+    unit):
+
+    - ``1``: body-frame forward speed (m/s * 100)
+    - ``3``: body-frame lateral speed, +right (m/s * 100)
+    - ``5``: yaw rate (deg/s * 100) -- converted to the world's rad/s
+    - ``7``: clearance height above the support surface (m * 100)
+
+    A write to a speed register arms a hold for the next tick of the world:
+    the kinematic backend re-applies it after friction, and the MuJoCo backend
+    feeds it into the free-joint velocity. A zero value clears that axis.
+    Writes are clamped to the device's ``max_speed`` / ``max_yaw_rate``. No
+    real hardware has this register map; it only exists on ``sim://`` buses.
+    """
+
+    SCALE = 100.0
+
+    def __init__(self, world, *, base=0x00, max_speed=10.0, max_yaw_rate=360.0):
+        self.world = world
+        self.base = int(base)
+        self.max_speed = float(max_speed)
+        self.max_yaw_rate = float(max_yaw_rate)
+
+    @staticmethod
+    def _encode(value):
+        raw = int(round(value * MotionSim.SCALE))
+        raw = max(-0x8000, min(0x7FFF, raw))
+        return [(raw >> 8) & 0xFF, raw & 0xFF]
+
+    @staticmethod
+    def _decode(high, low):
+        raw = (high << 8) | low
+        if raw & 0x8000:
+            raw -= 0x10000
+        return raw / MotionSim.SCALE
+
+    def _registers(self):
+        world = self.world
+        speed = min(self.max_speed, math.hypot(world.vx, world.vz))
+        angle = math.atan2(world.vz, world.vx) if speed > 0 else 0.0
+        yaw = world.yaw
+        forward = speed * math.cos(angle + yaw)
+        right = -speed * math.sin(angle + yaw)
+        clearance = world.y - world.shape.physics.ground_height
+        values = (forward, right, math.degrees(world.yaw_rate), clearance)
+        registers = []
+        for value in values:
+            registers.extend(self._encode(value))
+        return registers
+
+    def i2c_read(self, address, count):
+        registers = self._registers()
+        start = max(0, int(address) - self.base)
+        return [registers[index] if index < len(registers) else 0
+                for index in range(start, start + count)]
+
+    def i2c_write(self, address, data):
+        data = list(data or [])
+        if len(data) < 3:
+            return True
+        # The write frame is a register pointer followed by big-endian pairs.
+        # Registers are addressed relative to the device base, so a driver can
+        # use the same base..base+8 window it reads.
+        register = (data[0] & 0xFF) - self.base
+        if register == 1:
+            value = max(-self.max_speed, min(self.max_speed, self._decode(data[1], data[2])))
+            self.world.command_velocity(forward=value)
+        elif register == 3:
+            value = max(-self.max_speed, min(self.max_speed, self._decode(data[1], data[2])))
+            self.world.command_velocity(right=value)
+        elif register == 5:
+            # Clamp the raw signed value before scaling: a large command wraps in
+            # the 16-bit register (e.g. 1000 deg/s * 100 -> negative), so clamp
+            # the scaled register value to the device's limit first.
+            raw_deg = self._decode(data[1], data[2])
+            value = max(-self.max_yaw_rate, min(self.max_yaw_rate, raw_deg))
+            self.world.command_velocity(yaw_rate=math.radians(value))
+        elif register == 7:
+            target = max(0.0, self._decode(data[1], data[2]))
+            world = self.world
+            with world._lock:
+                world.y += target - (world.y - world.shape.physics.ground_height)
+                world.vy = 0.0
         return True
 
 
@@ -953,6 +1171,170 @@ class PCA9685Sim:
         return [self.regs.get((self.pointer + index) & 0xFF, 0) for index in range(count)]
 
 
+class SCSCLSim:
+    """Feetech SCSCL bus servos on a simulated UART (FT-SCS protocol).
+
+    Mirrors the frames spoken by ``modules/SCSCL.lua``: ``FF FF ID LEN INST``
+    parameters and the ``0xFF - sum`` checksum. Each bound station id owns one
+    joint; a write to the big-endian goal position (0x2A/0x2B, 0..1023 steps)
+    becomes that joint's target. Positions map linearly to degrees with
+    ``512 -> 90 deg`` so a neutral servo sits at the model's neutral angle.
+    PING and READ answer with a reply frame so the unmodified Lua driver can
+    discover and read the bus just like real hardware.
+    """
+
+    INST_PING = 0x01
+    INST_READ = 0x02
+    INST_WRITE = 0x03
+    REG_ID = 0x05
+    REG_TORQUE = 0x28
+    REG_GOAL = 0x2A
+    REG_TIME = 0x2C
+    REG_SPEED = 0x2E
+    REG_LOCK = 0x30
+    REG_PRESENT = 0x38
+    FEEDBACK_LEN = 11
+    _WRITABLE = frozenset((0x05, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30))
+
+    def __init__(self, world, *, channels=None):
+        self.world = world
+        self.channels = {int(key): int(value) for key, value in (channels or {}).items()}
+        self._rx = bytearray()
+        self._servos = {}
+        for servo_id in self.channels:
+            regs = [0] * 0x44
+            regs[self.REG_ID] = servo_id
+            regs[self.REG_TORQUE] = 1
+            joint = self.channels[servo_id]
+            angle = world.joints[joint] if joint < len(world.joints) else 0.0
+            start = self._angle_to_pos(angle)
+            regs[self.REG_GOAL] = (start >> 8) & 0xFF
+            regs[self.REG_GOAL + 1] = start & 0xFF
+            regs[self.REG_SPEED] = 0x03
+            regs[self.REG_SPEED + 1] = 0xE8
+            regs[self.REG_LOCK] = 1
+            self._servos[servo_id] = regs
+
+    @staticmethod
+    def _angle_to_pos(angle):
+        return max(0, min(1023, int(round(float(angle) * 1024.0 / 180.0))))
+
+    @staticmethod
+    def _pos_to_angle(pos):
+        return max(0, min(1023, int(pos))) * 180.0 / 1024.0
+
+    @staticmethod
+    def _checksum(values):
+        return 0xFF - (sum(values) % 0x100)
+
+    @classmethod
+    def _frame(cls, ident, instruction, params=b""):
+        body = [ident, len(params) + 2, instruction, *params]
+        return bytes([0xFF, 0xFF, *body, cls._checksum(body)])
+
+    @classmethod
+    def _reply(cls, ident, error=0, params=b""):
+        body = [ident, len(params) + 2, error, *params]
+        return bytes([0xFF, 0xFF, *body, cls._checksum(body)])
+
+    def _registers(self, servo_id):
+        regs = self._servos[servo_id]
+        out = [0] * 0x44
+        out[self.REG_ID] = servo_id
+        out[self.REG_TORQUE] = regs[self.REG_TORQUE]
+        out[self.REG_GOAL:self.REG_GOAL + 2] = regs[self.REG_GOAL:self.REG_GOAL + 2]
+        out[self.REG_TIME:self.REG_TIME + 2] = regs[self.REG_TIME:self.REG_TIME + 2]
+        out[self.REG_SPEED:self.REG_SPEED + 2] = regs[self.REG_SPEED:self.REG_SPEED + 2]
+        out[self.REG_LOCK] = regs[self.REG_LOCK]
+        with self.world._lock:
+            joint = self.channels[servo_id]
+            angle = self.world.joints[joint] if joint < len(self.world.joints) else 0.0
+        present = self._angle_to_pos(angle)
+        goal = (regs[self.REG_GOAL] << 8) | regs[self.REG_GOAL + 1]
+        out[self.REG_PRESENT] = (present >> 8) & 0xFF
+        out[self.REG_PRESENT + 1] = present & 0xFF
+        out[0x3E] = 80      # 8.0 V
+        out[0x3F] = 35      # 35 C
+        out[0x41] = 0       # status OK
+        out[0x42] = 1 if present != goal else 0
+        return out
+
+    def _write_regs(self, servo_id, address, data):
+        if not data:
+            return False
+        if any((address + offset) not in self._WRITABLE for offset in range(len(data))):
+            return False
+        regs = self._servos[servo_id]
+        for offset, value in enumerate(data):
+            regs[address + offset] = value & 0xFF
+        if address <= self.REG_GOAL + 1 and address + len(data) > self.REG_GOAL:
+            goal = (regs[self.REG_GOAL] << 8) | regs[self.REG_GOAL + 1]
+            goal = max(0, min(1023, goal))
+            self.world.set_joint(self.channels[servo_id], self._pos_to_angle(goal))
+        return True
+
+    def _handle(self, frame):
+        rid = frame[2]
+        instruction = frame[4]
+        params = frame[5:-1]
+        if instruction == self.INST_PING:
+            if rid in self._servos:
+                return self._reply(rid, 0, b"")
+            return b""
+        if instruction == self.INST_READ:
+            if rid not in self._servos or len(params) < 2:
+                return b""
+            address, count = params[0], params[1]
+            if count < 1 or count > 32:
+                return b""
+            registers = self._registers(rid)
+            if address + count > len(registers):
+                return b""
+            return self._reply(rid, 0, bytes(registers[address:address + count]))
+        if instruction == self.INST_WRITE:
+            if len(params) < 2:
+                return b""
+            address, data = params[0], params[1:]
+            if rid == 0xFE:
+                if not all(self._write_regs(sid, address, data) for sid in self._servos):
+                    return b""
+                return b""
+            if rid not in self._servos or not self._write_regs(rid, address, data):
+                return b""
+            return self._reply(rid, 0, b"")
+        return b""
+
+    def uart_write(self, data):
+        """Feed UART bytes from the driver; return reply bytes for this write."""
+        self._rx.extend(bytes(data))
+        if len(self._rx) > 4096:
+            del self._rx[:-1024]
+        replies = bytearray()
+        while len(self._rx) >= 4:
+            if self._rx[0] != 0xFF or self._rx[1] != 0xFF:
+                index = self._rx.find(b"\xFF\xFF")
+                if index < 0:
+                    self._rx.clear()
+                    break
+                del self._rx[:index]
+                if len(self._rx) < 4:
+                    break
+            length = self._rx[3]
+            total = length + 4
+            if length < 2 or total > 520:
+                del self._rx[0]
+                continue
+            if len(self._rx) < total:
+                break
+            frame = bytes(self._rx[:total])
+            if frame[-1] != self._checksum(frame[2:-1]):
+                del self._rx[0]
+                continue
+            del self._rx[:total]
+            replies.extend(self._handle(frame))
+        return bytes(replies)
+
+
 class SimRig:
     """One world plus the devices attached to ``sim://`` buses."""
 
@@ -1036,6 +1418,13 @@ class SimRig:
                 return found
         return self._devices.get((kind, identity))
 
+    def device_on_bus(self, kind, path):
+        """Find the endpoint attached to one bus path (UART has no address)."""
+        for key, device in self._devices.items():
+            if len(key) == 3 and key[0] == kind and key[1] == path:
+                return device
+        return None
+
     def devices(self):
         """List the attached devices as ``(kind, path, identity, type)`` rows."""
         rows = []
@@ -1059,6 +1448,10 @@ RIG_PROFILES = ("default", "spider")
 # fills in parameters, so a remote world cannot introduce new behaviour.
 COMPONENT_REGISTRY = {
     "rain_sensor": lambda world, device, spec: RainSensorSim(world),
+    "motion": lambda world, device, spec: MotionSim(
+        world, base=device.params.get("base", device.address),
+        max_speed=device.params.get("max_speed", 10.0),
+        max_yaw_rate=device.params.get("max_yaw_rate", 360.0)),
     "pose_sensor": lambda world, device, spec: PoseSensor(
         world, base=device.params.get("base", 0x40)),
     "servo_bank": lambda world, device, spec: ServoBank(world),
@@ -1074,11 +1467,16 @@ COMPONENT_REGISTRY = {
         base=device.params.get("base", 0x00)),
     "bh1750": lambda world, device, spec: Bh1750Sim(
         world, lux=device.params.get("lux", 450.0)),
+    "scscl": lambda world, device, spec: SCSCLSim(
+        world,
+        channels={binding.channel: spec.shape.joint_index(binding.joint)
+                  for binding in spec.bindings if binding.device == device.id}),
 }
 
 
 def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
-                        simulated_only=False, instance_modules=None, module_resolver=None):
+                        simulated_only=False, instance_modules=None, module_resolver=None,
+                        structure_base=None):
     """Build a rig from a world spec: the body it simulates and its devices.
 
     Passing ``structure`` makes the structure the authority for the topology:
@@ -1093,7 +1491,8 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     instance it does not name is not started.
     """
     if structure is not None:
-        spec = apply_structure(spec, structure, bus_map=bus_map, simulated_only=simulated_only)
+        spec = apply_structure(spec, structure, bus_map=bus_map, simulated_only=simulated_only,
+                               structure_base=structure_base)
     if spec.shape is None:
         raise WorldSpecError("world spec carries no body shape")
     if structure is None:
@@ -1101,7 +1500,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     if world is None:
         physics = spec.shape.physics
         world = SimWorld(dt=spec.dt, shape=spec.shape, props=spec.props, view=spec.view,
-                         instances=spec.instances, weather=spec.weather,
+                         instances=spec.instances, weather=spec.weather, scale=spec.scale,
                          max_objects=spec.limits.get("max_objects", 64),
                          max_rate=physics.max_rate, gravity=physics.gravity,
                          friction=physics.friction, **spec.state)
@@ -1136,11 +1535,17 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
             if item.structure not in structures:
                 structures[item.structure] = read_file(item.structure, cap=64 * 1024)
             text = structures[item.structure]
-            local_spec = replace(item.source_spec, dt=world.dt, weather=world.weather, state={
-                **item.source_spec.state, **dict(zip("xyz", item.position)),
+            child_state = dict(item.source_spec.state)
+            child_state.update({
+                "x": item.position[0],
+                "y": float(item.source_spec.state.get("y", 0.0)) + float(item.position[1]),
+                "z": item.position[2],
                 "yaw": -math.radians(item.yaw_deg),
             })
-            child = build_rig_from_spec(local_spec, structure=text)
+            local_spec = replace(item.source_spec, dt=world.dt, weather=world.weather,
+                                 state=child_state)
+            child = build_rig_from_spec(local_spec, structure=text,
+                                        structure_base=item.structure.parent)
         except (OSError, SecurityError, ValueError) as exc:
             raise WorldSpecError(f"instance {item.id!r}: {exc}") from exc
         rig.instances[item.id] = (item.structure, text, child, modules)
@@ -1194,14 +1599,16 @@ def build_robot_rig(structure):
     topology = parse_structure_topology(structure)
     simulated = {name for name, bus, _ in topology.controllers
                  if is_sim_path(topology.bus_path(bus))}
+    simulated_scscl = {row[0] for row in topology.scscl_servos
+                       if is_sim_path(topology.bus_path(row[1]))}
     simulated_sensors = any(is_sim_path(topology.bus_path(bus))
                             for _, _, bus, _ in topology.sensors)
-    if not simulated and not simulated_sensors:
+    if not simulated and not simulated_sensors and not simulated_scscl:
         return build_rig("spider")
     names = {name for name, _, _, _, controller, _ in topology.servos
-             if controller in simulated}
+             if controller in simulated} | simulated_scscl
     spider = _spider_spec()
-    if names == {joint.id for joint in spider.shape.joints}:
+    if names == {joint.id for joint in spider.shape.joints} and not simulated_scscl:
         # Built-in channel/address defaults apply only without a structure.
         spec = replace(spider, bindings=(),
                        devices=tuple(d for d in spider.devices if d.type != "pca9685"))
@@ -1372,6 +1779,7 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
             from copy import copy
             model, qpos = copy(engine.model), engine.data.qpos.copy()
             instance_joints = world.instance_joints()
+            instance_world_poses = world._instance_world_poses_locked()
     pose = state.get("pose") or {}
     def gimbal_angle(joint_id, role, fallback):
         for joint in reversed(world.shape.joints):
@@ -1392,7 +1800,8 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
     if engine is not None:
         from .mujoco_camera import capture
         image = capture(engine.mj, model, qpos, world, settings, pan, pitch, w, h, palette_rgb,
-                        instance_joints, state["joints"], flash=flash)
+                        instance_joints, state["joints"], flash=flash, t=t,
+                        instance_world_poses=instance_world_poses)
         buffer = io.BytesIO()
         _camera_weather(Image.fromarray(image), weather, t).save(buffer, format="PNG")
         return buffer.getvalue()

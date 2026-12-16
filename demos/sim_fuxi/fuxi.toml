@@ -18,6 +18,11 @@ key = "Ctrl+2"
 script = "pose.mt"
 vars = { ANGLE = "90" }
 
+[[events]]
+event = "key"
+key = "Ctrl+3"
+script = "cross_arms.mt"
+
 [state]
 y = 0.0
 
@@ -78,10 +83,15 @@ coil_05 = { primitive = "sphere", position = [-0.36, 0.122, -0.29], rotation = [
 coil_06 = { primitive = "sphere", position = [-0.11, 0.111, -0.35], rotation = [0, 4, 0], scale = [4.1, 2.22, 2.18], color = "#35453d" }
 coil_07 = { primitive = "sphere", position = [0.14, 0.10, -0.33], rotation = [0, -13, 0], scale = [3.8, 2.0, 1.90], color = "#35453d" }
 coil_08 = { primitive = "sphere", position = [0.36, 0.09, -0.25], rotation = [0, -28, 0], scale = [3.4, 1.78, 1.62], color = "#35453d" }
-coil_09 = { primitive = "sphere", position = [0.53, 0.094, -0.12], rotation = [0, -55, 11], scale = [2.85, 1.48, 1.36], color = "#35453d" }
-coil_10 = { primitive = "sphere", position = [0.61, 0.142, 0.01], rotation = [0, -57, 46], scale = [2.55, 1.2, 1.08], color = "#35453d" }
-coil_11 = { primitive = "sphere", position = [0.62, 0.244, 0.07], rotation = [0, 0, 97], scale = [2.15, 0.91, 0.84], color = "#35453d" }
-coil_tip = { primitive = "sphere", position = [0.58, 0.33, 0.09], rotation = [0, 0, 123], scale = [1.6, 0.53, 0.53], color = "#35453d" }
+# Tail pivots sit at the overlaps. Increasing lag sends a wave toward the tip.
+tail_root = { position = [0.445, 0.092, -0.185], sway = { amplitude = [0, 6, 0], period = 3.2, lag = 0 } }
+coil_09 = { parent = "tail_root", primitive = "sphere", position = [0.085, 0.002, 0.065], rotation = [0, -55, 11], scale = [2.85, 1.48, 1.36], color = "#35453d" }
+tail_mid = { parent = "tail_root", position = [0.125, 0.026, 0.13], sway = { amplitude = [0, 12, -4], period = 3.2, lag = 65 } }
+coil_10 = { parent = "tail_mid", primitive = "sphere", position = [0.04, 0.024, 0.065], rotation = [0, -57, 46], scale = [2.55, 1.2, 1.08], color = "#35453d" }
+tail_rise = { parent = "tail_mid", position = [0.045, 0.075, 0.095], sway = { amplitude = [5, 0, -17], period = 3.2, lag = 130 } }
+coil_11 = { parent = "tail_rise", primitive = "sphere", position = [0.005, 0.051, 0.03], rotation = [0, 0, 97], scale = [2.15, 0.91, 0.84], color = "#35453d" }
+tail_end = { parent = "tail_rise", position = [-0.015, 0.094, 0.04], sway = { amplitude = [8, 0, -24], period = 3.2, lag = 195 } }
+coil_tip = { parent = "tail_end", primitive = "sphere", position = [-0.02, 0.043, 0.01], rotation = [0, 0, 123], scale = [1.6, 0.53, 0.53], color = "#35453d" }
 
 serpent_lower = { primitive = "sphere", position = [0.06, 0.28, 0.24], rotation = [-30, 0, -13], scale = [2.83, 5.05, 2.84], color = "#39483e" }
 serpent_upper = { primitive = "sphere", position = [0.045, 0.53, 0.10], rotation = [-24, 0, 5], scale = [2.65, 5.7, 2.65], color = "#39483e" }
@@ -123,7 +133,9 @@ nose = { primitive = "sphere", position = [0, 1.465, 0.104], scale = [0.18, 0.33
 mouth = { primitive = "sphere", position = [0, 1.431, 0.100], scale = [0.23, 0.048, 0.09], color = "#89594c" }
 
 # Anatomical left is +X in the model (right side of a front view).
-left_shoulder_pivot = { joint = "left_shoulder", axis = "-x", position = [0.172, 1.251, 0.016], rotation = [0, 0, 20] }
+# Shoulder mounts are twisted 40° around the arm axis: the one-DOF arms can
+# then fold inward across the chest instead of staying in a vertical plane.
+left_shoulder_pivot = { joint = "left_shoulder", axis = "-x", position = [0.172, 1.251, 0.016], rotation = [12.7, -38.256, 15.579] }
 left_pauldron = { parent = "left_shoulder_pivot", primitive = "sphere", position = [0, -0.041, 0], scale = [1.88, 1.63, 2.23], color = "#5e5140" }
 left_sleeve_top = { parent = "left_shoulder_pivot", primitive = "sphere", position = [0, -0.143, 0], scale = [1.63, 3.12, 1.68], color = "#313940" }
 left_elbow_pivot = { parent = "left_shoulder_pivot", joint = "left_elbow", axis = "-x", position = [0, -0.256, 0], rotation = [-12, 0, 0] }
@@ -132,7 +144,7 @@ left_cuff = { parent = "left_elbow_pivot", primitive = "cylinder", position = [0
 left_wrist_pivot = { parent = "left_elbow_pivot", joint = "left_wrist", axis = "-x", position = [0, -0.218, 0] }
 left_hand = { parent = "left_wrist_pivot", primitive = "sphere", position = [0, -0.064, 0.018], scale = [0.70, 1.39, 0.33], color = "#c69a7c" }
 left_thumb = { parent = "left_wrist_pivot", primitive = "sphere", position = [-0.032, -0.062, 0.025], rotation = [0, 0, -26], scale = [0.22, 0.57, 0.21], color = "#bc8c70" }
-right_shoulder_pivot = { joint = "right_shoulder", axis = "-x", position = [-0.172, 1.251, 0.016], rotation = [0, 0, -20] }
+right_shoulder_pivot = { joint = "right_shoulder", axis = "-x", position = [-0.172, 1.251, 0.016], rotation = [12.7, 38.256, -15.579] }
 right_pauldron = { parent = "right_shoulder_pivot", primitive = "sphere", position = [0, -0.041, 0], scale = [1.88, 1.63, 2.23], color = "#5e5140" }
 right_sleeve_top = { parent = "right_shoulder_pivot", primitive = "sphere", position = [0, -0.143, 0], scale = [1.63, 3.12, 1.68], color = "#313940" }
 right_elbow_pivot = { parent = "right_shoulder_pivot", joint = "right_elbow", axis = "-x", position = [0, -0.256, 0], rotation = [-12, 0, 0] }

@@ -25,8 +25,11 @@ from .bindings import BindingError, BindingRule, parse_binding_rules
 SPEC_VERSION = 1
 
 # Component types the simulator implements. The behaviour lives in
-# ``pymybot.sim``; this list is the vocabulary a spec may use.
-COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750", "rain_sensor")
+# ``pymybot.sim``; this list is the vocabulary a spec may use. ``motion`` is
+# simulator-only: it exists solely behind a ``sim://`` bus so no real hardware
+# is ever asked for a velocity register.
+COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750", "rain_sensor",
+                   "motion", "scscl")
 
 # Structure tables that name a sensor a world can simulate, and the component
 # each one maps to. Reading them is what keeps a simulation faithful to the
@@ -148,6 +151,10 @@ class JointSpec:
     # pose has to go through it too, or standing still and taking an action
     # would be measured in two different units.
     offset: float = 0.0
+    # Optional per-joint angular rate limit (deg/s). ``None`` inherits
+    # ``[physics].max_rate``; an explicit value lets one joint turn faster or
+    # slower than the body's default on both simulation backends.
+    max_rate: float | None = None
 
 
 @dataclass(frozen=True)
@@ -296,6 +303,7 @@ class ViewSpec:
     articulated_parts: dict = field(default_factory=dict)
     textures: dict = field(default_factory=dict)
     background_color: str | None = None
+    texture_options: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -355,6 +363,7 @@ class WorldSpec:
     events: tuple[BindingRule, ...] = ()
     model_path: str | None = None
     weather: WeatherSpec = field(default_factory=WeatherSpec)
+    scale: float = 1.0
 
 
 # ---------------------------------------------------------------- parsing
@@ -370,6 +379,9 @@ _BODY_SCALARS = ("chassis_mass", "hip_mass", "thigh_mass", "hip_radius", "thigh_
 _MAX_INSTANCES = 32
 _MAX_MODEL_PARTS = 64
 _MODEL_PRIMITIVES = ("cube", "cylinder", "sphere")
+# Primitives the active robot renderer draws but the passive scene renderer
+# cannot: they are omitted when a spec_version model is used as an instance.
+_ACTIVE_ONLY_PRIMITIVES = ("gimbal_2dof",)
 _MODEL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}")
 # A model reference may not point into the controller's own asset trees:
 # ``world.toml`` would make a world reference itself, and ``robots``,
@@ -385,10 +397,11 @@ _STATE_KEYS = ("x", "y", "z", "yaw", "roll", "pitch")
 _PHYSICS_KEYS = ("backend", "model", "gravity", "friction", "substep_hz", "max_rate",
                  "stance_tolerance", "hip_arm", "limb", "body_drop", "splay",
                  "stand_height", "ground_height", "support_groups")
-_JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "offset")
+_JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "offset",
+               "max_rate")
 _LEG_KEYS = ("id", "yaw", "hip_x", "hip_z", "joints")
 _DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base",
-                "temperature", "humidity", "pressure", "lux")
+                "temperature", "humidity", "pressure", "lux", "max_speed", "max_yaw_rate")
 _BINDING_KEYS = ("device", "channel", "joint")
 _PROP_KEYS = ("id", "kind", "position", "height", "color")
 _CAMERA_KEYS = ("id", "yaw_joint", "pitch_joint", "width", "height",
@@ -406,7 +419,7 @@ _VIEW_PART_NAMES = ("body", "sensor_pod", "gimbal", "floor", "pot", "pot_rim",
                     "soil", "leaf_a", "leaf_b", "leaf_c", "sensor_bme",
                     "sensor_bh1750")
 _VIEW_KEYS = _VIEW_SCALARS + _VIEW_PART_NAMES + ("articulated_parts", "textures", "background_color")
-_VIEW_PART_KEYS = ("primitive", "position", "scale", "color", "texture")
+_VIEW_PART_KEYS = ("primitive", "position", "scale", "color", "texture", "tile_size", "texture_mode")
 _FLOOR_SURFACE = ("texture", "tile_size")
 _VIEW_FLOOR_KEYS = ("primitive", "extent", "grid_lines", "grid_step") + _FLOOR_SURFACE
 
@@ -527,10 +540,15 @@ def _parse_joints(raw, limits, where):
             if values[0] > values[1]:
                 raise WorldSpecError(f"{where}[{position}].limits must be ordered low, high")
             limits_pair = values
+        rate = item.get("max_rate")
+        if rate is not None:
+            rate = _number(rate, f"{where}[{position}].max_rate",
+                           minimum=0.0, maximum=100000.0)
         joints.append(JointSpec(id=joint_id, index=index, neutral=neutral, role=role,
                                 mirror=mirror, leg=leg, limits=limits_pair,
                                 offset=_number(item.get("offset", 0.0),
-                                               f"{where}[{position}].offset")))
+                                               f"{where}[{position}].offset"),
+                                max_rate=rate))
     if sorted(seen_indexes) != list(range(len(joints))):
         raise WorldSpecError(f"{where} indexes must be unique and cover 0..{len(joints) - 1}")
     return tuple(joints)
@@ -578,7 +596,10 @@ def _parse_devices(raw, where):
     for position, entry in enumerate(entries):
         item = _require_table(entry, f"{where}[{position}]")
         _reject_unknown(item, _DEVICE_KEYS, f"{where}[{position}]")
-        for key in ("id", "type", "bus", "path", "address"):
+        required = ("id", "type", "bus", "path")
+        if item.get("type") != "scscl":
+            required = required + ("address",)
+        for key in required:
             if key not in item:
                 raise WorldSpecError(f"{where}[{position}] requires {key!r}")
         device_id = _name(item["id"], f"{where}[{position}].id")
@@ -586,17 +607,22 @@ def _parse_devices(raw, where):
             raise WorldSpecError(f"{where}[{position}].id duplicates {device_id!r}")
         seen_ids.add(device_id)
         device_type = _enum(item["type"], COMPONENT_TYPES, f"{where}[{position}].type")
-        bus = _enum(item["bus"], ("i2c", "spi"), f"{where}[{position}].bus")
+        bus = _enum(item["bus"], ("i2c", "spi", "uart"), f"{where}[{position}].bus")
+        if device_type == "scscl" and bus != "uart":
+            raise WorldSpecError(f"{where}[{position}]: scscl devices must use bus 'uart'")
+        if device_type != "scscl" and bus == "uart":
+            raise WorldSpecError(f"{where}[{position}]: bus 'uart' is only supported for scscl devices")
         path = item["path"]
         if not is_sim_path(path):
             raise WorldSpecError(f"{where}[{position}].path must be a sim:// bus")
-        address = item["address"]
+        address = item.get("address", 0)
         if isinstance(address, str):
             try:
                 address = int(address, 16)
             except ValueError:
                 raise WorldSpecError(f"{where}[{position}].address must be a hex string") from None
-        address = _integer(address, f"{where}[{position}].address", minimum=0, maximum=0x7F)
+        address = _integer(address, f"{where}[{position}].address", minimum=0,
+                            maximum=0xFF if device_type == "scscl" else 0x7F)
         slot = (bus, path, address)
         if slot in seen_slots:
             raise WorldSpecError(f"{where}[{position}] duplicates bus slot {slot}")
@@ -630,6 +656,24 @@ def _parse_devices(raw, where):
             params["lux"] = _number(
                 item.get("lux", 450.0), f"{where}[{position}].lux",
                 minimum=0.0, maximum=54612.0)
+        elif device_type == "motion":
+            # A simulator-only velocity source for the simulated body. It lives
+            # on a sim:// bus by construction (checked above), so a world can
+            # never ask real hardware for this register map. Register 0 is its
+            # base; the fields sit at fixed offsets from it.
+            base = item.get("base", address)
+            if isinstance(base, str):
+                try:
+                    base = int(base, 16)
+                except ValueError:
+                    raise WorldSpecError(f"{where}[{position}].base must be a hex string") from None
+            params["base"] = _integer(base, f"{where}[{position}].base", minimum=0, maximum=0x7F)
+            params["max_speed"] = _number(
+                item.get("max_speed", 10.0), f"{where}[{position}].max_speed",
+                minimum=0.0, maximum=1000.0)
+            params["max_yaw_rate"] = _number(
+                item.get("max_yaw_rate", 360.0), f"{where}[{position}].max_yaw_rate",
+                minimum=0.0, maximum=100000.0)
         devices.append(DeviceSpec(id=device_id, type=device_type, bus=bus, path=path,
                                    address=address, params=params))
     return tuple(devices)
@@ -637,7 +681,8 @@ def _parse_devices(raw, where):
 
 def _parse_bindings(raw, devices, joints, where):
     entries = _require_list(raw, where)
-    known_devices = {device.id for device in devices}
+    kinds = {device.id: device.type for device in devices}
+    known_devices = set(kinds)
     known_joints = {joint.id for joint in joints}
     bindings = []
     seen = set()
@@ -653,7 +698,10 @@ def _parse_bindings(raw, devices, joints, where):
         joint = _name(item["joint"], f"{where}[{position}].joint")
         if joint not in known_joints:
             raise WorldSpecError(f"{where}[{position}].joint references unknown joint {joint!r}")
-        channel = _integer(item["channel"], f"{where}[{position}].channel", minimum=0, maximum=15)
+        if kinds[device] == "scscl":
+            channel = _integer(item["channel"], f"{where}[{position}].channel", minimum=1, maximum=253)
+        else:
+            channel = _integer(item["channel"], f"{where}[{position}].channel", minimum=0, maximum=15)
         slot = (device, channel)
         if slot in seen:
             raise WorldSpecError(f"{where}[{position}] duplicates channel {channel} on {device!r}")
@@ -722,6 +770,16 @@ def _parse_camera(raw, joints, where):
                       pitch_limit=pitch_limit, **values)
 
 
+def visual_rotation(part, t):
+    """Sample local Euler angles at simulation time without mutating the scene."""
+    rotation = part["rotation"]
+    sway = part.get("sway")
+    if not sway:
+        return rotation
+    phase = math.tau * t / sway["period"] - math.radians(sway["lag"])
+    return tuple(a + b * math.sin(phase) for a, b in zip(rotation, sway["amplitude"]))
+
+
 def _parse_articulated_parts(raw, joints, where):
     """Read a bounded, parent-first tree of body-local visual nodes."""
     table = _require_table(raw, where)
@@ -733,7 +791,17 @@ def _parse_articulated_parts(raw, joints, where):
         label = f"{where}.{name}"
         _name(name, label)
         part = _require_table(value, label)
-        _reject_unknown(part, (*_VIEW_PART_KEYS, "parent", "rotation", "joint", "axis"), label)
+        _reject_unknown(part, (*_VIEW_PART_KEYS, "parent", "rotation", "joint", "axis", "sway"), label)
+        motion = {}
+        if "sway" in part:
+            key = f"{label}.sway"
+            sway = _require_table(part["sway"], key)
+            _reject_unknown(sway, ("amplitude", "period", "lag"), key)
+            motion["sway"] = {
+                "amplitude": _vector(sway.get("amplitude"), f"{key}.amplitude", length=3),
+                "period": _number(sway.get("period"), f"{key}.period", minimum=0.01),
+                "lag": _number(sway.get("lag", 0), f"{key}.lag"),
+            }
         parent = part.get("parent")
         if parent is not None and _name(parent, f"{label}.parent") not in parts:
             raise WorldSpecError(f"{label}.parent must name an earlier node")
@@ -751,6 +819,7 @@ def _parse_articulated_parts(raw, joints, where):
         if not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
             color = _enum(color, COLOR_NAMES, f"{label}.color")
         parts[name] = {
+            **motion,
             "parent": parent, "joint": joint, "primitive": primitive,
             "axis": _enum(part.get("axis", "x"), ("x", "y", "z", "-x", "-y", "-z"), f"{label}.axis"),
             "position": _vector(part.get("position", [0, 0, 0]), f"{label}.position", length=3),
@@ -800,10 +869,6 @@ def _parse_view(raw, legs, joints, where):
             entry["scale"] = _vector(part["scale"], f"{where}.{key}.scale", length=3)
         if "color" in part:
             entry["color"] = _enum(part["color"], COLOR_NAMES, f"{where}.{key}.color")
-        if "tile_size" in part:
-            if "texture" not in part:
-                raise WorldSpecError(f"{where}.floor.tile_size requires texture")
-            entry["tile_size"] = _number(part["tile_size"], f"{where}.floor.tile_size", minimum=0.01, maximum=100)
         for numeric in ("extent", "grid_step"):
             if numeric in part:
                 entry[numeric] = _number(part[numeric], f"{where}.{key}.{numeric}")
@@ -814,9 +879,20 @@ def _parse_view(raw, legs, joints, where):
     textures = _require_table(table.get("textures", {}), f"{where}.textures")
     links = tuple(f"{leg.id}.{role}" for leg in legs for role in ("hip", "thigh", "palm", "left", "right"))
     _reject_unknown(textures, (*links, "body", "sensor_pod", "gimbal") if legs else (), f"{where}.textures")
+    paths, options = {}, {}
+    for name, value in textures.items():
+        label = f"{where}.textures.{name}"
+        if isinstance(value, dict):
+            _reject_unknown(value, ("texture", "texture_mode", "tile_size"), label)
+            if "texture" not in value:
+                raise WorldSpecError(f"{label} requires texture")
+            settings = _texture(value, label)
+            paths[name] = settings.pop("texture")
+            options[name] = settings
+        else:
+            paths[name] = _texture_path(value, label)
     return ViewSpec(order=tuple(items), clear_color=clear_color, background_color=background,
-                    textures={name: _texture_path(path, f"{where}.textures.{name}")
-                              for name, path in textures.items()},
+                    textures=paths, texture_options=options,
                     camera_distance=camera_distance, camera_height=camera_height,
                     camera_pitch=camera_pitch, parts=parts,
                     light_intensity=_number(table.get("light_intensity", 1.0), f"{where}.light_intensity",
@@ -861,8 +937,19 @@ def _texture_path(path, where):
 
 
 def _texture(part, where):
-    return ({"texture": _texture_path(part["texture"], f"{where}.texture")}
-            if "texture" in part else {})
+    for key in ("tile_size", "texture_mode"):
+        if key in part and "texture" not in part:
+            raise WorldSpecError(f"{where}.{key} requires texture")
+    if "texture" not in part:
+        return {}
+    result = {"texture": _texture_path(part["texture"], f"{where}.texture")}
+    if "texture_mode" in part:
+        result["texture_mode"] = _enum(part["texture_mode"], ("repeat", "stretch"), f"{where}.texture_mode")
+    if "tile_size" in part:
+        if result.get("texture_mode") == "stretch":
+            raise WorldSpecError(f"{where}.tile_size requires repeat mode")
+        result["tile_size"] = _number(part["tile_size"], f"{where}.tile_size", minimum=0.01, maximum=100)
+    return result
 
 
 def _map_view_textures(view, resolve):
@@ -891,7 +978,8 @@ def _parse_model(text, where, *, active=False):
         if active:
             # The regular robot renderer handles articulated geometry (e.g. gimbal_2dof).
             return {}, source_spec
-        parts = {name: part for name, part in source_spec.view.parts.items() if name != "floor"}
+        parts = {name: part for name, part in source_spec.view.parts.items()
+                 if name != "floor" and part.get("primitive") not in _ACTIVE_ONLY_PRIMITIVES}
         if not parts and any(part["primitive"] for part in source_spec.view.articulated_parts.values()):
             # Passive articulated models show their rest pose only. Neither their
             # joint readings nor their device topology are shared with the rig.
@@ -931,6 +1019,101 @@ def _parse_model(text, where, *, active=False):
     return result, source_spec
 
 
+def _passive_robot_view(spec, parts):
+    """Expand dedicated robot visuals into local nodes shared by Qt and MuJoCo.
+
+    This copy adds no physics or collision geometry. A structured instance
+    drives the named joints; an unstructured one keeps the same neutral pose.
+    Positions and sizes below are metres, before instance scaling.
+    """
+    view, shape = spec.view, spec.shape
+    mount = view.parts.get("gimbal", {})
+    if not shape.legs and not mount:
+        return view
+    nodes = dict(view.articulated_parts)
+
+    def surface(key):
+        if key not in view.textures:
+            return {}
+        return {"texture": view.textures[key], **view.texture_options.get(key, {})}
+
+    def add(name, position, size=None, color="#334155", *, parent=None, rotation=(0, 0, 0),
+            kind="cube", texture=None, joint=None, axis="x", joint_scale=1.0):
+        # ':' cannot occur in a user-defined part id.
+        ident = "rest:" + name
+        nodes[ident] = {"parent": parent, "position": position, "rotation": rotation,
+                        "joint": joint, "axis": axis, "primitive": kind if size else None,
+                        "scale": tuple(v * 10 for v in size) if size else (1, 1, 1),
+                        "color": color, **surface(texture)}
+        if joint_scale != 1.0:
+            nodes[ident]["jointScale"] = joint_scale
+        return ident
+
+    p = shape.physics
+    for leg in shape.legs:
+        key = leg.id + "."
+        hip = shape.joint_by_id(leg.joints[0])
+        thigh = shape.joint_by_id(leg.joints[1])
+        claw = shape.joint_by_id(leg.joints[2])
+        # The servo driver already reverses a backwards-mounted servo
+        # (max < 0) before its angle reaches the joint array, so the readback
+        # carries the mount direction. Negating the hip axis here would cancel
+        # that reversal and swing the mirrored legs (lb/rf in the spider) the
+        # wrong way. The claw's two fingers split one servo in half.
+        hip_axis = "y"
+        knee_axis = "-z" if thigh.mirror else "z"
+        opening = claw.neutral / 2
+        length = (p.claw or {}).get("length", 0.026)
+        # The outward splay is about local Z after yaw. Fit the open toes to Y=0.
+        height = p.stand_height - 0.018
+        reach = max(math.cos(math.radians(p.splay + angle)) * length
+                    + abs(math.sin(math.radians(p.splay + angle))) * 0.0035
+                    for angle in (-opening, opening))
+        shin = max(0.008, (height - reach) / max(0.1, math.cos(math.radians(p.splay))))
+        root = add(key + "mount", (leg.hip_x, height, leg.hip_z), rotation=(0, leg.yaw, 0),
+                   joint=hip.id, axis=hip_axis)
+        add(key + "servo", (0, 0.014, 0), (0.03, 0.036, 0.02), "#1f2937", parent=root)
+        if p.hip_arm > 0:
+            add(key + "hip", (p.hip_arm / 2, 0, 0), (p.hip_arm, 2*p.hip_radius, 2*p.hip_radius),
+                "#475569", parent=root, texture=key + "hip")
+        knee = add(key + "pivot", (p.hip_arm, 0, 0), parent=root, rotation=(0, 0, p.splay),
+                   joint=thigh.id, axis=knee_axis)
+        add(key + "thigh", (0, -shin / 2, 0), (2*p.thigh_radius, shin, 2*p.thigh_radius),
+            "#9aa7b4", parent=knee, kind="cylinder", texture=key + "thigh")
+        palm = add(key + "palm", (0, -shin, 0), (0.016, 0.01, 0.016), parent=knee,
+                   kind="cylinder", texture=key + "palm")
+        for side, angle, direction in (("left", opening, "z"), ("right", -opening, "-z")):
+            finger = add(key + side + ".pivot", (0, 0, 0), parent=palm, rotation=(0, 0, angle),
+                         joint=claw.id, axis=direction, joint_scale=0.5)
+            add(key + side, (0, -length / 2, 0), (0.007, length, 0.01), "#94a3b8",
+                parent=finger, texture=key + side)
+
+    if mount:
+        # Older robot models name the gimbal as a plain cube placeholder (the
+        # remote spider spec does). The dedicated two-axis assembly is what
+        # the active renderer draws, so expand it here and drop the raw part.
+        parts.pop("gimbal", None)
+        joints = {j.role: j for j in shape.joints}
+        yaw_joint, pitch_joint = joints.get("gimbal_yaw"), joints.get("gimbal_pitch")
+        yaw_rest = yaw_joint.neutral - 90 if yaw_joint else 0
+        pitch_rest = pitch_joint.neutral - 90 if pitch_joint else 0
+        base = add("gimbal.base", mount.get("position", (0, 0.214, -0.055)),
+                   (0.028, 0.022, 0.028), parent=None, kind="cylinder",
+                   rotation=(0, yaw_rest, 0),
+                   joint=yaw_joint.id if yaw_joint else None, axis="y")
+        add("gimbal.plate", (0, 0.008, 0), (0.042, 0.005, 0.022), parent=base)
+        for side, x in (("left", -0.018), ("right", 0.018)):
+            add("gimbal." + side, (x, 0.026, 0), (0.008, 0.036, 0.008), parent=base)
+        head = add("gimbal", (0, 0.032, 0), (0.028, 0.024, 0.03), "#1e293b", parent=base,
+                   rotation=(pitch_rest, 0, 0), texture="gimbal",
+                   joint=pitch_joint.id if pitch_joint else None, axis="x")
+        add("gimbal.lens", (0, 0, -0.017), (0.015, 0.008, 0.015), "#38bdf8",
+            parent=head, kind="cylinder", rotation=(90, 0, 0))
+    for name in parts:
+        parts[name].update(surface(name))
+    return replace(view, articulated_parts=nodes)
+
+
 def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, texture_resolver=None):
     where = "world spec.instances"
     items = _require_list(raw, where)
@@ -951,8 +1134,6 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
         position = _vector(instance.get("position"), f"{label}.position", length=3)
         yaw = _number(instance.get("yaw_deg", 0), f"{label}.yaw_deg", minimum=-360, maximum=360)
         scale = _number(instance.get("scale", 1.0), f"{label}.scale", minimum=0.01, maximum=100)
-        if ident == primary and scale != 1.0:
-            raise WorldSpecError(f"{label}.scale is only supported for non-primary instances")
         structure = None
         if "structure" in instance:
             if ident == primary:
@@ -997,6 +1178,8 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
                 parts = _map_view_textures(ViewSpec(parts=parts), resolve_texture).parts
                 if source_spec is not None:
                     source_spec = replace(source_spec, view=_map_view_textures(source_spec.view, resolve_texture))
+            if not active and source_spec is not None:
+                source_spec = replace(source_spec, view=_passive_robot_view(source_spec, parts))
             models[key] = (parts, replace(source_spec, model_path=model) if source_spec else None)
         parts, source_spec = models[key]
         item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure,
@@ -1004,11 +1187,6 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
         if structure is not None:
             if source_spec is None:
                 raise WorldSpecError(f"instance {ident!r}: structure requires a complete robot spec")
-            physics = source_spec.shape.physics
-            if (physics.backend != "kinematic" or physics.model != "static_support" or source_spec.shape.legs
-                    or (item.rigid_body is not None and item.rigid_body["motion"] != "static")):
-                raise WorldSpecError(f"instance {ident!r}: structure requires a fixed-base kinematic model "
-                                     "with at most a static collider")
             # A resolver may materialise the structure elsewhere: keep the path it
             # names, which is what _layout and the runtime then read.
             item = replace(item, structure=structure_resolver(structure))
@@ -1061,7 +1239,7 @@ def load_world_spec(path, *, allow_structures=True, model_root=None, instance_st
         if instance_structures is None and model_root is not None:
             found = sorted((Path(model_root) / "instances").glob(f"*/{Path(relative).name}"))
             if len(found) == 1:
-                return found[0]
+                return resolve(found[0].relative_to(model_root), "structure")
         return resolve(relative, "structure")
 
     resolver = Path if instance_structures else resolve_local_structure
@@ -1124,6 +1302,71 @@ def validate_texture(raw, relative):
         raise WorldSpecError(f"invalid texture {relative!r}: {exc}") from None
 
 
+_SCALED_PHYSICS_LENGTHS = ("stance_tolerance", "hip_arm", "limb", "body_drop",
+                           "stand_height", "ground_height", "hip_radius", "thigh_radius")
+
+
+def _scale_rigid_body(raw, scale):
+    if raw is None:
+        return None
+    updated = dict(raw)
+    updated["size"] = tuple(value * scale for value in raw["size"])
+    updated["center"] = tuple(value * scale for value in raw["center"])
+    if "rolling_friction" in raw:
+        updated["rolling_friction"] = raw["rolling_friction"] * scale
+    return updated
+
+
+def _scale_physics(physics, scale):
+    if scale == 1.0:
+        return physics
+    changes = {name: getattr(physics, name) * scale
+               for name in _SCALED_PHYSICS_LENGTHS}
+    changes["chassis_size"] = tuple(value * scale for value in physics.chassis_size)
+    if physics.rigid_body is not None:
+        changes["rigid_body"] = _scale_rigid_body(physics.rigid_body, scale)
+    if physics.claw is not None:
+        claw = dict(physics.claw)
+        for key in ("length", "radius", "outset"):
+            claw[key] = claw[key] * scale
+        changes["claw"] = claw
+    return replace(physics, **changes)
+
+
+def _scale_shape(shape, scale):
+    if scale == 1.0:
+        return shape
+    legs = tuple(replace(leg, hip_x=leg.hip_x * scale, hip_z=leg.hip_z * scale)
+                 for leg in shape.legs)
+    return replace(shape, legs=legs, physics=_scale_physics(shape.physics, scale))
+
+
+def _scale_view_part(part, scale):
+    updated = dict(part)
+    if "position" in updated:
+        updated["position"] = tuple(value * scale for value in updated["position"])
+    if "scale" in updated:
+        updated["scale"] = tuple(value * scale for value in updated["scale"])
+    return updated
+
+
+def _scale_view(view, scale):
+    if scale == 1.0:
+        return view
+    parts = {name: part if name == "floor" else _scale_view_part(part, scale)
+             for name, part in view.parts.items()}
+    articulated = {name: _scale_view_part(part, scale)
+                   for name, part in view.articulated_parts.items()}
+    return replace(view, parts=parts, articulated_parts=articulated)
+
+
+def _scale_camera(camera, scale):
+    if camera is None or scale == 1.0:
+        return camera
+    return replace(camera, eye_height=camera.eye_height * scale,
+                   near=camera.near * scale)
+
+
 def _build_spec(document, model_resolver, structure_resolver=None, texture_resolver=None):
     _reject_unknown(document, _TOP_LEVEL_KEYS, "world spec")
     if "spec_version" not in document:
@@ -1146,7 +1389,13 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
                                      structure_resolver=structure_resolver, texture_resolver=texture_resolver)
         active = next(instance for instance in instances if instance.id == primary)
         robot = active.source_spec
+        scale = active.scale
         x, y, z = active.position
+        if robot.shape.legs and y == 0 and robot.shape.physics.ground_height == 0:
+            # A legged model authored from its feet (local Y=0) placed at
+            # ground level starts at its standing height: its physics pose is
+            # the body's height above the floor, not the feet's placement.
+            y = robot.shape.physics.stand_height * scale
         # The 3D view displays physics yaw with the opposite sign.
         state = {**robot.state, "x": x, "y": y, "z": z, "yaw": -math.radians(active.yaw_deg)}
         # Environment overrides belong to this scene, never mutate a cached model.
@@ -1164,20 +1413,22 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         floor = _require_table(view.get("floor", {}), "scene.view.floor")
         _reject_unknown(floor, _FLOOR_SURFACE, "scene.view.floor")
         validated_view = _parse_view(view, (), (), "scene.view")
+        model_view = _scale_view(robot.view, scale)
         # Resolve only the scene's own assets: robot parts are already model-relative.
-        parts = robot.view.parts
+        parts = model_view.parts
         if floor:
             if texture_resolver is not None:
                 validated_view = _map_view_textures(validated_view, texture_resolver)
             parts = {**parts, "floor": {**parts.get("floor", {}), **validated_view.parts["floor"]}}
         overrides = {key: getattr(validated_view, key) for key in visual_overrides if key in view}
+        shape = _scale_shape(replace(robot.shape, physics=physics), scale)
         # Keep legacy floor markers, but never inherit camera targets from a model.
         props = (_parse_props(document["props"], robot.limits, "scene.props")
                  if "props" in document else tuple(p for p in robot.props if p.kind != "camera_pillar"))
         return replace(robot, name=name, description=description, state=state, dt=dt, props=props,
-                       view=replace(robot.view, parts=parts, **overrides),
-                       shape=replace(robot.shape, physics=physics),
-                       primary=primary, weather=weather,
+                       view=replace(model_view, parts=parts, **overrides),
+                       shape=shape, camera=_scale_camera(robot.camera, scale),
+                       primary=primary, weather=weather, scale=scale,
                        instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
 
@@ -1248,16 +1499,19 @@ class StructureTopology:
 
     servos: tuple = ()         # (name, max, min, offset, controller, channel)
     controllers: tuple = ()    # (name, bus_name, address)
-    buses: tuple = ()          # (name, path)
+    buses: tuple = ()          # (name, path) for I2C and UART buses
     cameras: tuple = ()        # (name, path, width, height)
     # (name, kind, bus_name, address) for sensors the world can simulate --
     # a BME280 or a BH1750. The structure says which exist and where they sit;
     # the world only supplies what they read.
     sensors: tuple = ()
+    # (name, bus_name, servo_id, max, min, offset) for SCSCL bus servos on UART.
+    scscl_servos: tuple = ()
 
     @property
     def servo_names(self):
-        return tuple(entry[0] for entry in self.servos)
+        return (tuple(entry[0] for entry in self.servos)
+                + tuple(entry[0] for entry in self.scscl_servos))
 
     def bus_path(self, name):
         for bus_name, path in self.buses:
@@ -1266,7 +1520,7 @@ class StructureTopology:
         return None
 
 
-def parse_structure_topology(text):
+def parse_structure_topology(text, *, base_dir=None):
     """Read the hardware topology out of a structure SQL.
 
     Only the tables that describe devices matter here; anything else in the
@@ -1274,7 +1528,7 @@ def parse_structure_topology(text):
     """
     from .sql import load_structure
 
-    tables = load_structure(text, topology_only=True)
+    tables = load_structure(text, base_dir=base_dir, topology_only=True)
 
     def rows(name):
         table = tables.get(name)
@@ -1283,12 +1537,16 @@ def parse_structure_topology(text):
         header = table.header
         return [dict(zip(header, row)) for row in table.data]
 
-    buses = tuple((row.get("name", ""), row.get("path", "")) for row in rows("I2C"))
+    buses = (tuple((row.get("name", ""), row.get("path", "")) for row in rows("I2C"))
+             + tuple((row.get("name", ""), row.get("path", "")) for row in rows("UART")))
     controllers = tuple((row.get("name", ""), row.get("I2C", "").lstrip("$"),
                           row.get("address", "")) for row in rows("PCA9685"))
     servos = tuple((row.get("name", ""), row.get("max", ""), row.get("min", ""),
                     row.get("offset", ""), row.get("controller", ""),
                     row.get("channel", "")) for row in rows("Servo"))
+    scscl_servos = tuple((row.get("name", ""), row.get("UART", "").lstrip("$"),
+                          row.get("id", ""), row.get("max", ""), row.get("min", ""),
+                          row.get("offset", "")) for row in rows("SCSCL"))
     cameras = tuple((row.get("name", ""), row.get("path", ""), row.get("width", ""),
                      row.get("height", "")) for row in rows("Camera"))
     sensors = []
@@ -1297,7 +1555,8 @@ def parse_structure_topology(text):
             sensors.append((row.get("name", ""), kind,
                             row.get("I2C", "").lstrip("$"), row.get("address", "")))
     return StructureTopology(servos=servos, controllers=controllers, buses=buses,
-                              cameras=cameras, sensors=tuple(sensors))
+                              cameras=cameras, sensors=tuple(sensors),
+                              scscl_servos=scscl_servos)
 
 
 def _structure_address(raw, where):
@@ -1319,7 +1578,8 @@ def is_sim_path(path):
                                       _SIM_PATH_PATTERN.fullmatch(path) is not None)
 
 
-def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False):
+def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
+                    structure_base=None):
     """Merge a structure's topology into a world spec.
 
     The structure is authoritative for the topology: how many joints there
@@ -1333,9 +1593,10 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False)
     that silently used a different bus than the structure declared would be a
     world the operator never asked for.
     """
-    topology = parse_structure_topology(structure_text)
+    topology = parse_structure_topology(structure_text, base_dir=structure_base)
     mapping = dict(bus_map or {})
     controllers, servos, sensors = topology.controllers, topology.servos, topology.sensors
+    scscl_servos = topology.scscl_servos
     if simulated_only:
         def simulated(bus):
             return is_sim_path(mapping.get(bus, topology.bus_path(bus)))
@@ -1344,21 +1605,23 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False)
         names = {row[0] for row in controllers}
         servos = tuple(row for row in servos if row[4] in names)
         sensors = tuple(row for row in sensors if simulated(row[2]))
+        scscl_servos = tuple(row for row in scscl_servos if simulated(row[1]))
     spec_joints = {joint.id: joint for joint in (spec.shape.joints if spec.shape else ())}
     spec_bindings = {(b.device, b.channel): b.joint for b in spec.bindings}
     spec_devices = {device.id: device for device in spec.devices}
 
-    extra = set(spec_joints) - {row[0] for row in servos}
+    actuator_names = [row[0] for row in servos] + [row[0] for row in scscl_servos]
+    extra = set(spec_joints) - set(actuator_names)
     if extra:
         raise WorldSpecError(
             f"world spec declares joints the structure does not have: {', '.join(sorted(extra))}")
     reserved = {joint.index for joint in spec_joints.values()}
-    if len({row[0] for row in servos}) != len(servos):
+    if len(set(actuator_names)) != len(actuator_names):
         raise WorldSpecError("structure contains duplicate servo IDs")
-    undeclared_indexes = (index for index in range(len(servos)) if index not in reserved)
+    undeclared_indexes = (index for index in range(len(actuator_names)) if index not in reserved)
     joints = []
-    for entry in servos:
-        name, maximum, _minimum, offset_text, controller, channel = entry
+
+    def add_joint(name, maximum, offset_text):
         declared = spec_joints.get(name)
         neutral = declared.neutral if declared is not None else 0.0
         role = declared.role if declared is not None else "aux"
@@ -1375,7 +1638,14 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False)
         # The structure owns the mechanical zero: it is a property of the build.
         offset = _structure_offset(offset_text)
         joints.append(JointSpec(id=name, index=joint_index, neutral=neutral, role=role,
-                                mirror=mirror, leg=leg, limits=limits, offset=offset))
+                                mirror=mirror, leg=leg, limits=limits, offset=offset,
+                                max_rate=declared.max_rate if declared is not None else None))
+
+    for entry in servos:
+        name, maximum, _minimum, offset_text, _controller, _channel = entry
+        add_joint(name, maximum, offset_text)
+    for name, _bus_name, _servo_id, maximum, _minimum, offset_text in scscl_servos:
+        add_joint(name, maximum, offset_text)
 
     # Keep the joint list in index order so it reads like the joint array.
     joints.sort(key=lambda joint: joint.index)
@@ -1413,6 +1683,47 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False)
         devices.append(DeviceSpec(id=name, type="pca9685", bus="i2c", path=path,
                                    address=number, params=params))
 
+    # SCSCL bus servos all hang off one UART bus. The structure names the UART
+    # row, the station id of each servo and its step limits; the simulation
+    # exposes one SCSCL bus endpoint per UART path.
+    scscl_groups = {}
+    for entry in scscl_servos:
+        scscl_groups.setdefault(entry[1], []).append(entry)
+    scscl_devices = {}
+    for bus_name, entries in scscl_groups.items():
+        raw = topology.bus_path(bus_name)
+        if raw is None:
+            raise WorldSpecError(f"structure SCSCL references unknown UART bus {bus_name!r}")
+        path = mapping.get(bus_name, raw)
+        if not is_sim_path(path):
+            raise WorldSpecError(
+                f"structure UART bus {bus_name!r} is {path!r}, which a simulation cannot open; "
+                f"map it explicitly, for example {{'{bus_name}': 'sim://hero'}}")
+        declared = next((d for d in spec.devices if d.type == "scscl"
+                         and d.path in {path, raw}), None)
+        if declared is not None:
+            device = declared
+        else:
+            device_id = f"{bus_name}-scscl"
+            if device_id in spec_devices or any(d.id == device_id for d in devices):
+                raise WorldSpecError(f"SCSCL device id {device_id!r} collides with another device")
+            device = DeviceSpec(id=device_id, type="scscl", bus="uart", path=path,
+                                address=0, params={})
+        devices.append(device)
+        scscl_devices[bus_name] = device.id
+    for name, bus_name, servo_id, _maximum, _minimum, _offset in scscl_servos:
+        device_id = scscl_devices[bus_name]
+        number = _structure_channel(servo_id, f"structure SCSCL {name} id")
+        if not 1 <= number <= 253:
+            raise WorldSpecError(f"structure SCSCL {name} id must be in 1..253")
+        if spec_bindings and (device_id, number) in spec_bindings:
+            if spec_bindings[(device_id, number)] != name:
+                raise WorldSpecError(
+                    f"world spec binds channel {number} of {device_id!r} to "
+                    f"{spec_bindings[(device_id, number)]!r}, but the structure drives "
+                    f"{name!r} there")
+        bindings.append(BindingSpec(device=device_id, channel=number, joint=name))
+
     # Sensors the structure declares. It says which exist and at what address;
     # the world says how to reach them in simulation. When the spec carries a
     # sensor of the same kind, its bus and its readings are the defaults, so a
@@ -1441,6 +1752,12 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False)
     for device in spec.devices:
         if device.id not in structure_names and device.type not in {
                 kind for _name, kind, _bus, _addr in sensors}:
+            if device.type == "scscl" and scscl_groups:
+                # A declared SCSCL device whose path the structure did not name
+                # would open a second, unattached bus.
+                raise WorldSpecError(
+                    f"world spec SCSCL device {device.id!r} on {device.path!r} "
+                    "is not used by the structure")
             devices.append(device)
 
     if spec_bindings:
@@ -1485,7 +1802,10 @@ def validate_topology(spec):
         device = devices.get(binding.device)
         if device is None or binding.joint not in joint_ids:
             raise WorldSpecError(f"binding references unknown device or joint: {binding}")
-        if not 0 <= binding.channel <= 15:
+        if device.type == "scscl":
+            if not 1 <= binding.channel <= 253:
+                raise WorldSpecError(f"channel out of range: {binding}")
+        elif not 0 <= binding.channel <= 15:
             raise WorldSpecError(f"channel out of range: {binding}")
         key = (binding.device, binding.channel)
         if key in used:

@@ -8,6 +8,41 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Simulator UART `sim://` backend and `SCSCL` bus-servo endpoint (`[[devices]] type = "scscl"`):
+  structure SQL `UART` + `SCSCL` tables derive the device and station-id bindings, HAL routes
+  UART bytes to the simulated FT-SCS protocol endpoint, and the unmodified `UART.py` /
+  `SCSCL.lua` drivers build and move joints without `--allow-hardware`. The wayfarer hero model
+  gains two kinematic legs (three joints per leg), animated pivots in 3D/MuJoCo visuals, a
+  `hero_sim.sql` structure and walk/stand action scripts.
+- `[[joints]]` accepts an optional `max_rate` (deg/s) to override
+  `[physics].max_rate` for that joint. It applies to leg, gimbal and `aux`
+  joints on both the kinematic and MuJoCo backends, survives structure merging
+  and instance scaling, and leaves joints without the field on the world
+  default.
+- Scene primary instances (`primary = "..."`) accept `scale` just like passive
+  instances. Scaling a primary scales its 3D geometry, articulated parts, camera
+  mount and physics lengths on both kinematic and MuJoCo backends, so the
+  default controlled object can be resized without a placeholder body.
+- Structure `INCLUDE 'file.sql';` merges another structure declaration in place,
+  so a scene wrapper can reuse an existing structure (such as
+  `demos/sim_spider/spider_sim.sql`) without copying its tables. A `Daemon`
+  target may name a relative `.mt` action script (for example
+  `scripts/walk-fl.mt`) and runs it once per tick; structured scene instances
+  render with their standing-height offset removed so legged models rest on
+  the floor.
+- Simulator-only `motion` device (`[[devices]] type = "motion"`, `sim://` bus
+  only) lets a structure SQL write the simulated body's forward/lateral speed,
+  yaw rate and clearance through ordinary I²C registers. The velocity is held
+  across ticks on both the kinematic and MuJoCo backends; `demos/sim_spider/modules/Motion.py`
+  and `tests/test_sim_motion.py` show the driver and MT usage. A companion
+  `demos/sim_spider/modules/Steer.py` writes only the yaw-rate register
+  (`turn` / `yaw_rate`, or `left` / `right` convenience columns) so movement
+  and steering can hold independent axes in the same action; `Motion.py` now
+  writes only the axes named by the action instead of clearing the others.
+- Portable runtime root: when `MYBOT_HOME` is unset and a `.mybot` directory
+  exists beside the executable (frozen builds) or the checkout/script, config,
+  prompts, roles, sessions and the dnfs cache resolve there instead of
+  `~/.mybot`; `MYBOT_HOME` and `MYBOT_CONFIG` still override it.
 - `--cached-only` on dnfs-aware CLI commands (including `pymybot mcp`) reuses a
   complete dnfs cache without contacting the server and is mutually exclusive
   with `--refresh`. An incomplete cache still requires a download.

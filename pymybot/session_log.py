@@ -1,4 +1,4 @@
-"""Append-only conversation transcripts under ``~/.mybot/sessions``.
+"""Append-only conversation transcripts under ``<runtime root>/sessions`` (default ``~/.mybot``).
 
 Images are content-addressed files so repeated captures do not grow the
 transcript. Event bodies are bounded before they reach JSONL: one shell receipt
@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
+from .paths import mybot_home
 
 FORMAT = 1
 MAX_EVENT_BYTES = 64 * 1024
@@ -35,9 +36,7 @@ _DISABLED = {"0", "false", "no", "off"}
 
 
 def session_root():
-    base = os.environ.get("MYBOT_HOME", "").strip()
-    root = Path(base).expanduser() if base else Path.home() / ".mybot"
-    return root / "sessions"
+    return mybot_home() / "sessions"
 
 
 def _enabled():

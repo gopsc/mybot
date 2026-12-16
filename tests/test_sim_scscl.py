@@ -1,0 +1,229 @@
+"""SCSCL bus servos in the simulator: FT-SCS UART frames over a sim:// bus.
+
+The hero's walking structure uses the same UART/SCSCL hardware variables as a
+real robot; only the UART path is ``sim://hero``. These tests cover the world
+spec wiring, the FT-SCS frame endpoint, the unmodified Lua driver over the sim
+UART backend, and the shipped walk script at full and quarter scale.
+"""
+import math
+from pathlib import Path
+
+import pytest
+
+from pymybot.hal import HALManager
+from pymybot.matrix import parse_matrices
+from pymybot.robot import Robot
+from pymybot.sim import SCSCLSim, build_rig_from_spec, build_robot_rig
+from pymybot.world_spec import (WorldSpecError, apply_structure, load_world_spec,
+                                parse_structure_topology, parse_world_spec)
+
+ROOT = Path(__file__).resolve().parents[1]
+HERO = ROOT / "demos" / "sim_hero" / "hero.toml"
+SQL = (ROOT / "demos" / "sim_hero" / "hero_sim.sql").read_text(encoding="utf-8")
+WALK = (ROOT / "demos" / "sim_hero" / "scripts" / "walk.mt").read_text(encoding="utf-8")
+BASIC = ROOT / "tests" / "fixtures" / "basic"
+SERVOS = {"left_hip": 1, "left_knee": 2, "left_foot": 3,
+          "right_hip": 4, "right_knee": 5, "right_foot": 6}
+
+
+def _minimal(extra=""):
+    return ('spec_version = 1\nname = "unit"\n'
+            '[[joints]]\nid = "a"\nindex = 0\nneutral = 0.0\nrole = "aux"\n' + extra)
+
+
+def _scscl_device(bus="uart", path="sim://hero", extra=""):
+    return ('\n[[devices]]\nid = "scscl"\ntype = "scscl"\nbus = "%s"\n'
+            'path = "%s"\n' % (bus, path) + extra)
+
+
+def _write_goal(device, servo_id, position, speed=0, time_ms=0):
+    raw = max(0, min(1023, int(position)))
+    frame = SCSCLSim._frame(servo_id, SCSCLSim.INST_WRITE,
+                            bytes([0x2A, raw >> 8, raw & 0xFF,
+                                   time_ms >> 8, time_ms & 0xFF,
+                                   speed >> 8, speed & 0xFF]))
+    return device.uart_write(frame)
+
+
+def _read_reply(frame):
+    assert frame[:2] == b"\xFF\xFF"
+    length = frame[3]
+    assert len(frame) == length + 4
+    assert frame[-1] == (0xFF - (sum(frame[2:-1]) % 0x100))
+    return frame[2], frame[4], frame[5:-1]
+
+
+def test_hero_structure_reads_uart_scscl_topology_and_maps_servo_ids():
+    topology = parse_structure_topology(SQL)
+    assert ("hero-uart", "sim://hero") in topology.buses
+    assert [row[0] for row in topology.scscl_servos] == list(SERVOS)
+    assert [row[2] for row in topology.scscl_servos] == ["1", "2", "3", "4", "5", "6"]
+    spec = load_world_spec(HERO)
+    merged = apply_structure(spec, SQL)
+    device = next(d for d in merged.devices if d.type == "scscl")
+    assert (device.id, device.bus, device.path) == ("hero-uart-scscl", "uart", "sim://hero")
+    bindings = {binding.joint: binding.channel for binding in merged.bindings
+                if binding.device == device.id}
+    assert bindings == {"left_hip": 1, "left_knee": 2, "left_foot": 3,
+                        "right_hip": 4, "right_knee": 5, "right_foot": 6}
+    assert [joint.id for joint in merged.shape.joints] == [
+        "left_hip", "left_knee", "left_foot", "right_hip", "right_knee", "right_foot"]
+
+
+def test_scscl_world_spec_validation_and_binding_ranges():
+    with pytest.raises(WorldSpecError, match="must use bus 'uart'"):
+        parse_world_spec(_minimal(_scscl_device(bus="i2c")))
+    with pytest.raises(WorldSpecError, match="sim://"):
+        parse_world_spec(_minimal(_scscl_device(path="/dev/ttyUSB0")))
+    with pytest.raises(WorldSpecError, match="bus 'uart' is only supported"):
+        parse_world_spec(_minimal(
+            '\n[[devices]]\nid = "d"\ntype = "bh1750"\nbus = "uart"\n'
+            'path = "sim://x"\naddress = "0x23"\n'))
+    good = _minimal(_scscl_device() + '\n[[bindings]]\ndevice = "scscl"\nchannel = 253\njoint = "a"\n')
+    assert parse_world_spec(good).bindings[0].channel == 253
+    for bad in (0, 254):
+        text = _minimal(_scscl_device()
+                        + '\n[[bindings]]\ndevice = "scscl"\nchannel = %d\njoint = "a"\n' % bad)
+        with pytest.raises(WorldSpecError, match="channel"):
+            parse_world_spec(text)
+    # PCA9685 channels stay 0..15.
+    with pytest.raises(WorldSpecError, match="channel"):
+        parse_world_spec(_minimal(
+            '\n[[devices]]\nid = "p"\ntype = "pca9685"\nbus = "i2c"\n'
+            'path = "sim://x"\naddress = "0x40"\n'
+            '\n[[bindings]]\ndevice = "p"\nchannel = 16\njoint = "a"\n'))
+
+
+def test_physical_uart_path_needs_explicit_simulation_bus_map():
+    spec = load_world_spec(HERO)
+    physical = SQL.replace("'sim://hero'", "'/dev/ttyUSB0'")
+    with pytest.raises(WorldSpecError, match="map it explicitly"):
+        apply_structure(spec, physical)
+    mapped = apply_structure(spec, physical, bus_map={"hero-uart": "sim://hero"})
+    device = next(d for d in mapped.devices if d.type == "scscl")
+    assert device.path == "sim://hero"
+
+
+def test_scscl_frames_drive_targets_and_answer_ping_and_feedback():
+    rig = build_rig_from_spec(load_world_spec(HERO), structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    assert isinstance(device, SCSCLSim)
+    assert device.channels[1] == 0 and device.channels[6] == 5
+
+    reply = device.uart_write(SCSCLSim._frame(1, SCSCLSim.INST_PING))
+    ident, error, params = _read_reply(reply)
+    assert (ident, error, params) == (1, 0, b"")
+    # Wrong checksum, unknown station and broadcast ping are silent.
+    bad = bytearray(SCSCLSim._frame(1, SCSCLSim.INST_PING))
+    bad[-1] ^= 0x5A
+    assert device.uart_write(bytes(bad)) == b""
+    assert device.uart_write(SCSCLSim._frame(99, SCSCLSim.INST_PING)) == b""
+    assert device.uart_write(SCSCLSim._frame(0xFE, SCSCLSim.INST_PING)) == b""
+
+    _write_goal(device, 1, 432, speed=300, time_ms=200)
+    assert world.targets[0] == pytest.approx(432 * 180.0 / 1024.0, abs=1e-6)
+    assert world.targets[3] == pytest.approx(90.0, abs=1e-6)
+    read = SCSCLSim._frame(1, SCSCLSim.INST_READ, bytes([0x38, 11]))
+    ident, error, data = _read_reply(device.uart_write(read))
+    assert (ident, error) == (1, 0) and len(data) == 11
+    assert (data[6], data[7], data[8]) == (80, 35, 0)  # voltage, temp, status
+
+    # The HAL sim UART backend routes bytes by bus path and queues replies.
+    hal = HALManager(sim=rig)
+    try:
+        handle = hal.call("uart_open", "sim://hero", 1000000)
+        assert isinstance(handle, int) and handle >= 0
+        ping = list(SCSCLSim._frame(2, SCSCLSim.INST_PING))
+        assert hal.call("uart_write", handle, ping) == len(ping)
+        reply = hal.call("uart_read", handle, 64, 100)
+        assert reply[:5] == [0xFF, 0xFF, 2, 2, 0]
+        write = list(SCSCLSim._frame(2, 3, bytes([0x2A, 0x01, 0xA0])))
+        assert hal.call("uart_write", handle, write) == len(write)
+        hal.call("uart_flush", handle)
+        assert hal.call("uart_read", handle, 64, 100) == []
+        assert world.targets[1] == pytest.approx(0x1A0 * 180.0 / 1024.0, abs=1e-6)
+    finally:
+        hal.close()
+
+
+def test_unmodified_scscl_lua_driver_moves_the_hero_through_sim_uart():
+    robot = Robot(SQL, module_paths=[BASIC], world_spec=load_world_spec(HERO))
+    with robot:
+        world = robot.sim.world
+        outputs = robot.run(
+            "@Action\n"
+            "left_hip.position left_knee.position beat.delay;\n"
+            "432             529              20;\n"
+            "@\n", timeout=10)
+        assert all(row["result"] == "OK" for row in outputs)
+        assert outputs[-1]["slept"] == 20
+        assert world.targets[0] == pytest.approx(432 * 180.0 / 1024.0, abs=0.02)
+        assert world.targets[1] == pytest.approx(529 * 180.0 / 1024.0, abs=0.02)
+        feedback = robot.registry.require("left_hip").read()
+        assert feedback["result"] == "OK" and feedback["status"] == 0
+        assert feedback["id"] == 1
+    assert robot.state == "Inactive"
+    assert robot.sim is not None
+
+
+def test_robot_rig_without_a_world_still_recognises_the_scscl_bus():
+    rig = build_robot_rig(SQL)
+    assert isinstance(rig.device_on_bus("uart", "sim://hero"), SCSCLSim)
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.25])
+def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
+    scene = ('spec_version = 1\nname = "hero-scale"\nprimary = "hero"\n'
+             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
+             'position = [0.0, %.6f, 0.0]\nscale = %s\n' % (0.88 * scale, scale))
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
+    rig = build_rig_from_spec(spec, structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    dt = 1.0 / 60.0
+    for _ in range(120):
+        world.step(dt)
+    start = (world.x, world.z, world.yaw)
+    matrix = parse_matrices(WALK)[0]
+    columns = [head.split(".") for head in matrix.header]
+    for row in matrix.data:
+        delay = 0.0
+        for (name, param), cell in zip(columns, row):
+            if name == "beat":
+                delay = float(cell)
+            elif param == "position":
+                _write_goal(device, SERVOS[name], int(float(cell)))
+            else:
+                raise AssertionError(f"unexpected walk cell {name}.{param}={cell}")
+        for _ in range(round(delay / 1000.0 / dt)):
+            world.step(dt)
+    assert world.z - start[1] > 1.0 * scale
+    assert abs(world.x - start[0]) < 0.02 * scale
+    assert abs(world.yaw - start[2]) < 0.01
+    assert world.contact
+    assert world.joints == pytest.approx([90.0] * 6, abs=1.0)
+    assert world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
+    snapshot = world.snapshot()
+    assert [leg["id"] for leg in snapshot["scene"]["legs"]] == ["left", "right"]
+    assert snapshot["scene"]["legs"][0]["y"] == pytest.approx(0.88 * scale * 1000.0, abs=0.1)
+
+
+def test_legged_primary_at_ground_position_starts_standing():
+    scene = ('spec_version = 1\nname = "hero-ground"\nprimary = "hero"\n'
+             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
+             'position = [0.0, 0.0, 0.0]\nscale = 0.25\n')
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
+    assert spec.state["y"] == pytest.approx(0.88 * 0.25)
+    rig = build_rig_from_spec(spec, structure=SQL)
+    snapshot = rig.world.snapshot()
+    assert snapshot["pose"]["y"] == pytest.approx(0.88 * 0.25)
+
+
+def test_hero_walk_does_not_need_allow_hardware_or_motion_devices():
+    spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
+    assert all(device.type != "motion" for device in spec.devices)
+    rig = build_rig_from_spec(spec, structure=SQL)
+    assert isinstance(rig.device_on_bus("uart", "sim://hero"), SCSCLSim)

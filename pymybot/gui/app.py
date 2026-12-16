@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog,
     QLabel,
     QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QScrollArea, QSpinBox, QSplitter, QTabWidget, QTextBrowser, QToolButton, QTreeWidget,
+    QScrollArea, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QTextBrowser, QToolButton, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -179,6 +179,8 @@ class App(QMainWindow):
         self._gui_load = False
         self._loading_robot = None
         self._robot_active = False
+        self._dnfs_sync_target = None
+        self._dnfs_sync_error = None
         self._editor_run = None
         self._deferred_reload = False
         self.greeted = False
@@ -231,6 +233,7 @@ class App(QMainWindow):
         self._start_timer.start(120)
         self.task_box.setPlainText(self.cfg.task.strip())
         self._refresh_status()
+        self._sync_weather_enabled()
 
     def _build(self):
         self.setWindowTitle(TITLE)
@@ -321,7 +324,22 @@ class App(QMainWindow):
         self.center_tabs.addTab(self.scene_tab, "3D 场景")
         self.center_tabs.addTab(self.udp_preview, "图传")
         self.udp_preview.state_changed.connect(self._udp_preview_state_changed)
-        body.addWidget(self.center_tabs)
+        self.sim_pages = QStackedWidget()
+        self.sim_pages.addWidget(self.center_tabs)
+        self.dnfs_loading_page = QWidget()
+        self.dnfs_loading_page.setObjectName("dnfsLoadingPage")
+        self.dnfs_loading_page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.dnfs_loading_page.setStyleSheet(
+            "QWidget#dnfsLoadingPage { background-color: black; }"
+            "QLabel#dnfsLoadingMessage { background-color: transparent; color: white; }")
+        loading_layout = QVBoxLayout(self.dnfs_loading_page)
+        loading_layout.setContentsMargins(24, 24, 24, 24)
+        self.dnfs_loading_message = _label()
+        self.dnfs_loading_message.setObjectName("dnfsLoadingMessage")
+        self.dnfs_loading_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        loading_layout.addWidget(self.dnfs_loading_message)
+        self.sim_pages.addWidget(self.dnfs_loading_page)
+        body.addWidget(self.sim_pages)
         right = QWidget()
         self._build_chat(right)
         chat_column, self._chat_toggle = self._collapsible_column("对话", right, body, expanded_width=520)
@@ -460,7 +478,7 @@ class App(QMainWindow):
             ("mcp_config", "MCP 配置（mcpServers JSON）", "edit"),
             ("source", "内容源 (filesystem/dnfs)", None),
             # dnfs.toml is auto-discovered (beside the executable/script, then
-            # ~/.mybot), so there is no field for it here. Prompts are not set
+            # the runtime root), so there is no field for it here. Prompts are not set
             # here either: the robot's own ``prompts`` entry in
             # dnfs.toml already names them, and a second field could only
             # disagree with it.
@@ -727,7 +745,7 @@ class App(QMainWindow):
         if (self._stopping or client is None or not self._gui_load
                 or self.busy or self._editor_run is not None or self.bindings_panel is not None
                 or self._loading_robot is not None or not self._robot_active
-                or self.hardware_toggle.isChecked()):
+                or self._dnfs_blocked() or self.hardware_toggle.isChecked()):
             return False
         params = {"generation": self._preview_id, "timeout": self.cfg.timeout, "vars": vars}
         if self._event_instance is not None:
@@ -768,6 +786,8 @@ class App(QMainWindow):
             self.scene3d.show_activity(f"脚本已加载：{Path(path).name}", duration_ms=3000)
 
     def _run_editor_in_simulator(self, script, structure, timeout, schedule, done):
+        if self._dnfs_blocked():
+            raise RpcError("dnfs 资源尚未就绪")
         client = self.serve
         if self._stopping or client is None or not self._gui_load:
             raise RpcError("模拟器后端未就绪，请等待启动或检查解释器版本")
@@ -1160,14 +1180,66 @@ class App(QMainWindow):
         if entry is not None and entry.text().strip() != self.cfg.dnfs_robot:
             entry.setText(self.cfg.dnfs_robot)
 
+    def _show_dnfs_loading(self, message=""):
+        self.dnfs_loading_message.setText(message)
+        self.sim_pages.setCurrentWidget(self.dnfs_loading_page if message else self.center_tabs)
+        self.center_tabs.setEnabled(not message)
+        self.editor.set_commands_locked(bool(message))
+        self._sync_weather_enabled()
+        self._refresh_status()
+
+    def _dnfs_blocked(self):
+        return self.sim_pages.currentWidget() is self.dnfs_loading_page
+
+    def _weather_ready(self):
+        """Weather plays only while the simulator backend is up and usable."""
+        client = self.serve
+        if (client is None or not getattr(client, "alive", True) or self._stopping
+                or self.starting or self._retiring or self._restart_pending):
+            return False
+        if self._dnfs_blocked() or self._loading_robot is not None:
+            return False
+        return not self._gui_load or self._robot_active
+
+    def _sync_weather_enabled(self):
+        """Suppress world-spec rain/thunder when the simulator is not running normally."""
+        self.scene3d.set_weather_enabled(self._weather_ready())
+
+    def _dnfs_failed(self, reason):
+        self._show_dnfs_loading(f"dnfs 加载失败\n{_last_line(reason)}\n请检查配置或使用「同步 dnfs」重试。")
+
+    def _dnfs_target(self):
+        robot = self._robot_path() if self._is_dnfs() else ""
+        workspace = self.cfg.workspace or default_workspace()
+        return (robot, workspace, _dnfs_config(self.cfg, workspace)) if robot else None
+
+    def _dnfs_waiting(self):
+        target = self._dnfs_target()
+        if self._dnfs_sync_target is not None and self._dnfs_sync_target != target:
+            self._dnfs_sync_target = None
+            self._hardware_generation += 1
+        if target is None:
+            return False
+        if self._dnfs_sync_target == target:
+            return True
+        if self._dnfs_sync_error and self._dnfs_sync_error[0] == target:
+            self._dnfs_failed(self._dnfs_sync_error[1])
+            return True
+        return False
+
     def _load_structure(self):
+        if self._dnfs_waiting():
+            return
         client = self.serve
         if not client or self._stopping:
             return
+        self._sync_config()
+        robot = self._robot_path()
+        dnfs = self._is_dnfs() and bool(robot)
+        self._show_dnfs_loading("正在加载 dnfs 资源并激活结构…" if dnfs else "")
         if self.busy or self._editor_run is not None:
             self._deferred_reload = True
             return
-        self._sync_config()
         self._preview_id += 1
         generation = self._preview_id
         if self._loading_robot is not None:
@@ -1180,9 +1252,8 @@ class App(QMainWindow):
         self.hardware_tree.clear()
         self.hardware_note.setText("正在激活结构…")
         workspace = self.cfg.workspace or default_workspace()
-        robot = self._robot_path()
         name = Path(robot).name
-        self.scene3d.stop_weather_audio()
+        self._sync_weather_enabled()
         self.scene3d.show_activity(f"正在激活结构：{name}" if robot else "当前未选择结构")
         hardware = bool(robot and self.hardware_toggle.isChecked())
         denied = hardware and not self._confirm_hardware()
@@ -1207,8 +1278,12 @@ class App(QMainWindow):
             self._loading_robot = None
             self.scene3d.allow_show(True)
             self._robot_active = not error and (value or {}).get("state") == "Active"
+            self._sync_weather_enabled()
             if not self._robot_active:
                 reason = str(error) if error else ("未授权实体硬件" if denied else "未选择结构")
+                if dnfs:
+                    self._dnfs_failed(reason)
+                self._sync_weather_enabled()
                 self.hardware_note.setText("未激活：" + reason)
                 self.scene3d.show_activity(f"结构未激活：{_last_line(reason, 160)}")
                 self._log(f"[gui] 未激活：{reason}\n")
@@ -1223,6 +1298,9 @@ class App(QMainWindow):
             self.scene3d.show_activity(f"结构已激活：{name}", duration_ms=3000)
             self._log(f"[gui] 结构已激活：{robot}\n")
             self.udp_preview.receive_local_stream(items)
+            if dnfs and not self._dnfs_waiting():
+                self._show_dnfs_loading()
+            self._sync_weather_enabled()
             if self.pending_task:
                 task, self.pending_task = self.pending_task, ""
                 self._submit_task(task)
@@ -1245,6 +1323,8 @@ class App(QMainWindow):
         if self._gui_load:
             self._load_structure()
             return
+        if self._dnfs_waiting():
+            return
         client = self.serve
         self._log(f"[gui] 预览请求：serve={'有' if client else '无'} "
                   f"stopping={self._stopping} source={self.cfg.source} "
@@ -1263,6 +1343,8 @@ class App(QMainWindow):
             "cachedOnly": True,
         }
 
+        dnfs = self._dnfs_target() is not None
+        self._show_dnfs_loading("正在加载 dnfs 资源并构建预览…" if dnfs else "")
         self._preview_id += 1
         request_id = self._preview_id
 
@@ -1275,6 +1357,11 @@ class App(QMainWindow):
         def done(value, error):
             if self._stopping or client is not self.serve or request_id != self._preview_id:
                 return
+            if dnfs and not self._dnfs_waiting():
+                if error is not None or not (value or {}).get("ok"):
+                    self._dnfs_failed(str(error or (value or {}).get("reason") or "无法构建世界预览"))
+                else:
+                    self._show_dnfs_loading()
             if error is not None:
                 self._log(f"[gui] 世界预览失败：{error}\n")
                 # Waiting forever is worse than showing the profile: reveal it
@@ -1288,6 +1375,9 @@ class App(QMainWindow):
             # The robot's own world is in place (or there is no better one to
             # wait for), so let the view appear.
             self.scene3d.allow_show(True)
+            if dnfs and not self._dnfs_blocked() and self.pending_task:
+                task, self.pending_task = self.pending_task, ""
+                self._submit_task(task)
 
         self._background(run, done)
 
@@ -1399,6 +1489,7 @@ class App(QMainWindow):
         self.generation += 1
         generation = self.generation
         self.serve_state = "启动中…"
+        self._sync_weather_enabled()
         self._refresh_status()
         workspace = self.cfg.workspace or default_workspace()
         workspace = str(Path(workspace).expanduser())
@@ -1406,6 +1497,8 @@ class App(QMainWindow):
             self.starting = False
             self.serve_state = f"工作区不存在：{workspace}"
             self.scene3d.show_activity(self.serve_state)
+            if self._dnfs_blocked():
+                self._dnfs_failed(self.serve_state)
             self._log(f"[gui] 工作区不存在或不是目录：{workspace}\n")
             self._chat_line(f"工作区不存在或不是目录：{workspace}", "error")
             self._chat_line("在「设置 → 通用 → 工作区」选择已存在的目录，"
@@ -1459,8 +1552,11 @@ class App(QMainWindow):
             return
         if error is not None:
             self.serve = None
+            self._sync_weather_enabled()
             self.serve_state = f"启动失败：{error}"
             self.scene3d.show_activity(f"模拟器后端启动失败：{_last_line(str(error), 160)}")
+            if self._dnfs_blocked() and not self._dnfs_waiting():
+                self._dnfs_failed(self.serve_state)
             self._log(f"[gui] serve 启动失败：{error}\n")
             self._chat_line(f"无法启动 pymybot serve：{error}", "error")
             self._chat_line("检查 Python 解释器与 pymybot 安装；也可以在设置里指定解释器。", "system")
@@ -1474,6 +1570,7 @@ class App(QMainWindow):
         self._gui_load = bool(info.get("guiLoad"))
         self._loading_robot = None
         self._robot_active = False
+        self._sync_weather_enabled()
         self.agent_available = bool(info.get("agent"))
         self._subscribe_sim(client)
         if not self._gui_load:
@@ -1492,7 +1589,7 @@ class App(QMainWindow):
             self.greeted = True
             self._chat_line("与机器人对话即可：模型会先列出硬件，再按需运行动作脚本。", "system")
         self._refresh_status()
-        if self.pending_task:
+        if self.pending_task and not self._dnfs_blocked():
             task, self.pending_task = self.pending_task, ""
             self._submit_task(task)
             self._refresh_status()
@@ -1525,7 +1622,7 @@ class App(QMainWindow):
         self.mcp_available = False
         self.generation += 1
         self._dismiss_approvals()
-        self.scene3d.stop_weather_audio()
+        self._sync_weather_enabled()
         self.serve_state = "重新启动…"
         self.scene3d.show_activity("正在重新启动模拟器后端…")
         if self.busy:
@@ -1549,8 +1646,12 @@ class App(QMainWindow):
         self.agent_available = False
         self.mcp_available = False
         self._dismiss_approvals()
-        self.scene3d.stop_weather_audio()
+        self._sync_weather_enabled()
         self.serve_state = f"已退出（{code}）"
+        self._loading_robot = None
+        self._robot_active = False
+        if self._dnfs_blocked() and not self._dnfs_waiting():
+            self._dnfs_failed(f"模拟器后端{self.serve_state}")
         self.scene3d.show_activity(f"模拟器后端已退出（{code}）")
         if self.busy:
             self._chat_line("pymybot serve 已退出；本轮结果未知，检查机器人后再重试。", "error")
@@ -1567,6 +1668,7 @@ class App(QMainWindow):
         if method == "session":
             if self._gui_load and self._loading_robot is None and params.get("state") == "Inactive":
                 self._robot_active = False
+                self._sync_weather_enabled()
                 self._set_binding_instances()
                 self.udp_preview.release_local_stream()
                 self.hardware_note.setText("未激活 · 按 F5 重新加载")
@@ -1589,6 +1691,7 @@ class App(QMainWindow):
     def _apply_sim_state(self, state):
         if not isinstance(state, dict):
             return
+        self._sync_weather_enabled()
         pose = state.get("pose")
         if isinstance(pose, dict):
             self.scene3d.set_pose(pose.get("roll", 0.0), pose.get("pitch", 0.0), pose.get("y"),
@@ -1633,7 +1736,7 @@ class App(QMainWindow):
             self._chat_line(f"⇦ {tool} {status}".rstrip(), "tool" if ok is not False else "toolerr")
 
     def send_task(self):
-        if self._stopping:
+        if self._stopping or self._dnfs_blocked():
             return
         task = self.task_box.toPlainText().strip()
         if not task:
@@ -1650,6 +1753,8 @@ class App(QMainWindow):
         self._submit_task(task)
 
     def _submit_task(self, task):
+        if self._dnfs_blocked():
+            return
         if self._editor_run is not None:
             self._notice("编辑器正在运行脚本，请先停止或等待完成")
             return
@@ -1872,6 +1977,11 @@ class App(QMainWindow):
         self._dismiss_approvals()
         self.pending_task = ""
         self._deferred_reload = False
+        if self._dnfs_sync_target is not None:
+            target, self._dnfs_sync_target = self._dnfs_sync_target, None
+            self._hardware_generation += 1
+            self._dnfs_sync_error = target, "已请求急停，停止本次同步后的自动激活"
+            self._dnfs_failed(self._dnfs_sync_error[1])
         if self._editor_run is not None:
             self.editor.stop()
         if self._loading_robot is not None:
@@ -1901,6 +2011,7 @@ class App(QMainWindow):
             suffix = f"（{failures} 个 safe() 失败）" if failures else ""
             self._notice("急停完成，硬件会话已释放" + suffix, seconds=12)
         self._robot_active = False
+        self._sync_weather_enabled()
         self.refresh_context(reload_robot=False)
 
     def new_conversation(self):
@@ -1938,7 +2049,7 @@ class App(QMainWindow):
         self.send_task()
 
     def _update_retry_buttons(self):
-        enabled = bool(self.last_task) and not self.busy and not self._stopping
+        enabled = bool(self.last_task) and not self.busy and not self._stopping and not self._dnfs_blocked()
         self.composer_retry.setEnabled(enabled)
 
     def clear_chat(self):
@@ -1985,6 +2096,9 @@ class App(QMainWindow):
 
     def open_console(self):
         if self._stopping:
+            return
+        if self._dnfs_blocked():
+            self._notice("dnfs 资源尚未就绪，暂不能执行命令")
             return
         self._sync_config()
         workspace = self.cfg.workspace or default_workspace()
@@ -2136,15 +2250,34 @@ class App(QMainWindow):
         if not self._is_dnfs():
             self._notice("当前内容源不是 dnfs", seconds=6)
             return
-        self._refresh_hardware(sync=True, refresh=force, reactivate=True)
+        if self._dnfs_sync_target is not None and self._dnfs_sync_target == self._dnfs_target():
+            return
+        if self._loading_robot is not None or self.busy or self._editor_run is not None:
+            self._notice("请等待当前结构加载或动作完成，再同步 dnfs")
+            return
+        self._refresh_hardware(sync=True, refresh=force)
 
-    def _refresh_hardware(self, sync=False, refresh=False, reactivate=False):
+    def _refresh_hardware(self, sync=False, refresh=False):
         if self._stopping:
+            return
+        target = self._dnfs_target()
+        syncing = bool(target and (sync or refresh))
+        if not syncing and self._dnfs_waiting():
             return
         self._hardware_generation += 1
         generation = self._hardware_generation
         robot = self._robot_path()
         dnfs = self._is_dnfs()
+        if syncing:
+            self._dnfs_sync_target = target
+            self._dnfs_sync_error = None
+            self._show_dnfs_loading("正在同步 dnfs 资源，请稍候…")
+
+        def sync_failed(message):
+            if syncing:
+                self._dnfs_sync_target = None
+                self._dnfs_sync_error = target, message
+                self._dnfs_failed(message)
         # Every one-shot command is its own process, so a dnfs prepare would walk
         # the remote tree again (~seconds). The launch sync and 同步 dnfs cover
         # that; everything else runs against the cache.
@@ -2164,6 +2297,7 @@ class App(QMainWindow):
                             dnfs_robot=self.cfg.dnfs_robot, refresh=refresh, cached_only=cached_only)
         except ValueError as exc:
             self.hardware_note.setText(str(exc))
+            sync_failed(str(exc))
             return
 
         def work():
@@ -2180,9 +2314,13 @@ class App(QMainWindow):
                     self._hardware_calls.discard(call)
 
         def done(result, error):
-            if self._stopping or generation != self._hardware_generation:
+            if syncing and generation == self._hardware_generation:
+                self._dnfs_sync_target = None
+            if (self._stopping or generation != self._hardware_generation
+                    or (syncing and target != self._dnfs_target())):
                 return
             if error is not None:
+                sync_failed(str(error))
                 self.hardware_note.setText(f"读取失败：{error}")
                 return
             payload = result.json or {}
@@ -2193,6 +2331,7 @@ class App(QMainWindow):
                 message = ((payload.get("error") or {}).get("message")
                            or _last_line(result.stderr)
                            or "未知错误")
+                sync_failed(message)
                 self.hardware_note.setText(f"读取失败：{message}")
                 return
             items = payload.get("hardware") or []
@@ -2201,10 +2340,13 @@ class App(QMainWindow):
                                                     _brief(item.get("metadata"), 80)])
             self.hardware_note.setText(f"{len(items)} 个变量（结构预览，非实时状态）"
                                        + ("" if not cached_only else " · 本地缓存，点「同步 dnfs」可更新"))
-            if reactivate and self._gui_load and self.serve is not None:
-                # The operator asked for a sync: rebuild the running robot from
-                # the cache it just confirmed, so code and devices agree.
-                self._load_structure()
+            if syncing:
+                # Keep the black page in place until the backend uses this cache.
+                if self.serve is not None:
+                    self._preview_world()
+                else:
+                    self._show_dnfs_loading("dnfs 资源已就绪，正在等待模拟器后端…")
+                    self._start_server()
 
         self._background(work, done, lifecycle=True)
 
@@ -2278,13 +2420,13 @@ class App(QMainWindow):
             flags.append("MCP")
         busy = "执行中…" if self.busy else "空闲"
         self.status_busy.setText(busy + ("（" + "、".join(flags) + "）" if flags else ""))
+        self.send_button.setEnabled(not self.busy and not self._dnfs_blocked())
         self.stop_button.setEnabled(self.busy or bool(self.pending_task))
         self.abort_button.setEnabled(self.serve is not None)
         self._update_retry_buttons()
 
     def _set_busy(self, busy):
         self.busy = busy
-        self.send_button.setEnabled(not busy)
         self.new_button.setEnabled(not busy)
         self.role_box.setEnabled(not busy)
         self.create_role_button.setEnabled(not busy)
@@ -2296,7 +2438,7 @@ class App(QMainWindow):
             if self._stopping:
                 return
             self._stopping = True
-            self.scene3d.stop_weather_audio()
+            self._sync_weather_enabled()
             self.editor.stop()
             clients = [client for client, event in self._clients.items() if event is None]
             if self.serve is not None and self.serve not in self._clients:
@@ -2485,7 +2627,7 @@ class SettingsDialog(QDialog):
         sandbox_index = self.sandbox_box.findData(cfg.sandbox_mode)
         self.sandbox_box.setCurrentIndex(max(0, sandbox_index))
         model_form.addRow("Shell 沙箱", self.sandbox_box)
-        self.session_log = QCheckBox("保存会话转录（~/.mybot/sessions）")
+        self.session_log = QCheckBox("保存会话转录（.mybot/sessions）")
         self.session_log.setChecked(bool(cfg.session_log))
         model_form.addRow(self.session_log)
         model_form.addRow(_label("密钥只读取环境变量，窗口不保存也不显示它。", secondary=True))

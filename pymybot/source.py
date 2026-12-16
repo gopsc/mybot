@@ -16,7 +16,8 @@ Security model
 --------------
 Pulling drivers is executing remote code, so the *mapping* from dnfs nodes to
 "this is a driver" lives in an **operator-owned** config file
-(``~/.mybot/dnfs.toml``), never in the remote tree. A hostile node title cannot
+(``dnfs.toml`` in the runtime root: ``$MYBOT_HOME``, else ``.mybot`` beside
+the executable/script, else ``~/.mybot``), never in the remote tree. A hostile node title cannot
 escape the cache directory: titles used as module relative paths are validated
 segment by segment (no absolute paths, ``..``, drive letters, backslashes or
 control characters). Remote content is still untrusted data fed to the same
@@ -36,6 +37,7 @@ import time
 import tomllib
 import warnings
 
+from . import paths
 from .qsont_notes import (
     DEFAULT_BASE_URL,
     DEFAULT_TARGET_URL,
@@ -50,13 +52,11 @@ class SourceError(Exception):
 
 
 def default_cache_root() -> Path:
-    home = os.environ.get("MYBOT_HOME") or str(Path.home() / ".mybot")
-    return Path(home).expanduser() / "cache" / "dnfs"
+    return paths.mybot_home() / "cache" / "dnfs"
 
 
 def _home_config_path() -> Path:
-    home = os.environ.get("MYBOT_HOME") or str(Path.home() / ".mybot")
-    return (Path(home).expanduser() / "dnfs.toml")
+    return paths.mybot_home() / "dnfs.toml"
 
 
 def default_config_path() -> Path:
@@ -73,11 +73,12 @@ def default_config_path() -> Path:
 def discover_config_path() -> Path:
     """Find an existing operator-owned ``dnfs.toml`` when none was specified.
 
-    Search order: the explicit ``MYBOT_DNFS_CONFIG`` env var, then beside the
-    executable / script (portable builds and source checkouts), then the
-    operator home (``$MYBOT_HOME/dnfs.toml`` or ``~/.mybot/dnfs.toml``). The
-    first existing file wins; when none exists the home path is returned so
-    error messages still point somewhere sensible.
+    Search order: the explicit ``MYBOT_DNFS_CONFIG`` env var, then ``dnfs.toml``
+    beside the executable / script (portable builds and source checkouts), then
+    the runtime root's manifest (``$MYBOT_HOME``; without it, a ``.mybot``
+    directory beside the executable/script; else ``~/.mybot``). The first
+    existing file wins; when none exists the runtime path is returned so error
+    messages still point somewhere sensible.
 
     "Beside the executable/script" uses the same frozen-vs-wheel-vs-checkout
     rules as the rest of the package (see ``pymybot.paths``): PyInstaller reads
@@ -88,10 +89,8 @@ def discover_config_path() -> Path:
     if explicit and explicit.strip():
         return Path(explicit).expanduser()
 
-    from .paths import frozen, source_root
-
     roots = []
-    if frozen():
+    if paths.frozen():
         roots.append(Path(sys.executable).resolve().parent)
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
@@ -99,7 +98,7 @@ def discover_config_path() -> Path:
             if meipass_root not in roots:
                 roots.append(meipass_root)
     else:
-        roots.append(source_root())
+        roots.append(paths.source_root())
     for root in roots:
         candidate = root / "dnfs.toml"
         if candidate.is_file():
@@ -552,12 +551,56 @@ class DnfsSource:
         except (OSError, UnicodeDecodeError) as exc:
             raise SourceError(f"cached world spec for robot {spec.name!r} cannot be read: {exc}") from None
 
+    # Tables that never load a driver module.
+    _NO_DRIVER_TABLES = frozenset({"Alias", "Vars", "Action"})
+
+    @staticmethod
+    def _driver_table_names(structure_text: str, base_dir=None) -> list[str]:
+        """Driver table names with at least one data row, or [] if unreadable."""
+        try:
+            from .sql import load_structure
+            tables = load_structure(structure_text, base_dir=base_dir, topology_only=True)
+        except Exception:
+            return []
+        return [name for name, table in tables.items()
+                if name not in DnfsSource._NO_DRIVER_TABLES
+                and len(getattr(table, "rows", ())) > 1]
+
+    @staticmethod
+    def _missing_cached_drivers(modules: Path, structure_text: str, base_dir=None) -> list[str]:
+        """Driver tables that prove a cached modules copy is absent.
+
+        Scene instances resolve their drivers through the operator's module
+        groups even when those live outside the instance's own dnfs subtree, so
+        the download copies them beside the structure. A cache whose modules
+        folder is missing or empty cannot serve a structure that declares
+        drivers; it is treated as incomplete and fetched again. A populated
+        folder is accepted as-is, which keeps the historical unknown-driver
+        whole-group fallback working.
+        """
+        names = [name for name in DnfsSource._driver_table_names(structure_text, base_dir=base_dir)
+                 if name != "Daemon"]  # rows may name a Reflex, a chunk or drivers
+        if not names:
+            return []
+        if modules.is_dir() and any(path.is_file() for path in modules.rglob("*")):
+            return []
+        return names
+
     @staticmethod
     def _layout(cache: Path, spec: RobotSpec) -> Layout:
         structure = cache / "robots" / PurePosixPath(spec.structure).name
         if not structure.is_file():
             raise SourceError(f"cached structure missing: {structure}")
         modules = cache / "modules"
+        if spec.modules:
+            try:
+                structure_text = structure.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise SourceError(f"cached structure for robot {spec.name!r} cannot be read: {exc}") from None
+            missing = DnfsSource._missing_cached_drivers(modules, structure_text,
+                                                         base_dir=structure.parent)
+            if missing:
+                raise SourceError(f"cached drivers for robot {spec.name!r} are incomplete: {', '.join(missing)}")
         world = None
         if spec.world:
             world = cache / "world.toml"
@@ -580,14 +623,20 @@ class DnfsSource:
                     raise SourceError(f"cached structure for instance {instance.id!r} is missing")
                 from .sql import parse_sql
                 try:
+                    sibling_text = sibling.read_text(encoding="utf-8")
                     includes = [statement.values[0]
-                                for statement in parse_sql(sibling.read_text(encoding="utf-8"))
+                                for statement in parse_sql(sibling_text)
                                 if statement.kind == "INCLUDE"]
                 except Exception as exc:
                     raise SourceError(f"cached structure for instance {instance.id!r} cannot be read: {exc}") from None
                 for relative in includes:
                     if not (folder / relative).is_file():
                         raise SourceError(f"cached included script {relative!r} for instance {instance.id!r} is missing")
+                missing = DnfsSource._missing_cached_drivers(folder / "modules", sibling_text,
+                                                              base_dir=folder)
+                if missing:
+                    raise SourceError(
+                        f"cached drivers for instance {instance.id!r} are incomplete: {', '.join(missing)}")
                 files = instance_modules.setdefault(instance.id, {})
                 for path in sorted(folder.rglob("*")):
                     if path.is_file() and not path.name.startswith("."):
@@ -678,7 +727,8 @@ class DnfsSource:
             (build / "world.toml").write_bytes(world_data)
             self._download_instances(root_id, spec, loaded, build)
         # drivers: fetch only what this structure needs (approach A), not the whole group
-        self._download_modules(root_id, spec, modules_dir, data.decode("utf-8", "replace"))
+        self._download_modules(root_id, spec, modules_dir, data.decode("utf-8", "replace"),
+                               base_dir=robots_dir)
         # action scripts (small set; children are single file names under a subdir)
         for script in spec.scripts:
             group_node = self._resolve_path(root_id, script.group)
@@ -716,12 +766,14 @@ class DnfsSource:
                     self.client.get_note_content(int(node["id"])), instance.structure.name)
                 text = data.decode("utf-8")
                 (folder / instance.structure.name).write_bytes(data)
-                self._download_instance_modules(root_id, spec, folder / "modules", text, instance.id)
                 # The child robot reads INCLUDEs relative to this structure, not
                 # relative to the entry robot's scripts directory. Materialise
-                # them next to the structure before any child is validated.
+                # them next to the structure before drivers are resolved or any
+                # child is validated.
                 self._download_instance_scripts(root_id, instance.structure, folder,
                                                 text, instance.id)
+                self._download_instance_modules(root_id, spec, folder / "modules", text, instance.id,
+                                                base_dir=folder)
             except UnicodeDecodeError as exc:
                 raise SourceError(f"instance structure is not valid UTF-8: {exc}") from None
             except (SourceError, OSError, UnicodeDecodeError) as exc:
@@ -804,37 +856,41 @@ class DnfsSource:
                     queue.append(dep)
 
     def _download_instance_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
-                                   structure_text: str, ident: str) -> None:
+                                   structure_text: str, ident: str, base_dir=None) -> None:
         index = self._module_index(root_id, spec)
-        needed = self._needed_module_titles(index, structure_text)
+        needed = self._needed_module_titles(index, structure_text, base_dir=base_dir)
         if needed is None:
             # A Daemon table or an unknown driver: the drivers are only known at
             # run time, so the instance gets the same whole-group copy the main
             # robot gets in that case.
+            if not index and self._driver_table_names(structure_text, base_dir=base_dir):
+                raise SourceError("configured modules groups provide no drivers for this structure")
             for title, child in index.items():
                 self._write_indexed_module(modules_dir, title, child)
             return
         self._fetch_closure(modules_dir, index, needed)
 
     def _download_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
-                          structure_text: str) -> None:
+                          structure_text: str, base_dir=None) -> None:
         """Fetch only drivers the structure instantiates, plus shared libs and their
         Lua ``require`` closure, instead of the whole modules group."""
         if not spec.modules:
             return
         index = self._module_index(root_id, spec)
-        needed = self._needed_module_titles(index, structure_text)
+        needed = self._needed_module_titles(index, structure_text, base_dir=base_dir)
         if needed is None:  # static analysis unsure -> fetch everything (safe)
+            if not index and self._driver_table_names(structure_text, base_dir=base_dir):
+                raise SourceError("configured modules groups provide no drivers for this structure")
             for title, child in index.items():
                 self._write_indexed_module(modules_dir, title, child)
             return
         self._fetch_closure(modules_dir, index, needed)
 
-    def _needed_module_titles(self, index: dict[str, dict], structure_text: str):
+    def _needed_module_titles(self, index: dict[str, dict], structure_text: str, base_dir=None):
         """Set of module titles the structure needs, or None to fall back to all."""
         try:
             from .sql import load_structure
-            tables = load_structure(structure_text, topology_only=True)
+            tables = load_structure(structure_text, base_dir=base_dir, topology_only=True)
         except Exception:
             return None
         needed: set[str] = set()

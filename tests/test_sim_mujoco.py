@@ -1,4 +1,5 @@
 """Backend selection works without MuJoCo; integration tests require the extra."""
+import math
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -57,6 +58,30 @@ def test_drop_and_settle():
     assert abs(world.vy) < 0.01
     assert abs(world.roll) + abs(world.pitch) < 0.01
     assert world.t == pytest.approx(1.6)
+
+
+def test_mujoco_honours_per_joint_rate_overrides():
+    pytest.importorskip("mujoco")
+    text = (DEMO / "spider_world.toml").read_text(encoding="utf-8")
+    spec = parse_world_spec(text.replace("[physics]", '[physics]\nbackend = "mujoco"'))
+    joints = list(spec.shape.joints)
+    joints[0] = replace(joints[0], max_rate=45.0)
+    joints[12] = replace(joints[12], max_rate=30.0)
+    spec = replace(spec, shape=replace(spec.shape, joints=tuple(joints)))
+    world = build_rig_from_spec(
+        spec, structure=(DEMO / "spider_sim.sql").read_text(encoding="utf-8")).world
+    engine = world._engine
+    axes = {joint.index: k for k, joint in enumerate(engine.axes)}
+    before = math.degrees(engine.data.ctrl[axes[0]])
+    before_default = math.degrees(engine.data.ctrl[axes[1]])
+    world.set_joint(0, 180)   # override 45 deg/s
+    world.set_joint(1, 90)    # inherits physics.max_rate = 180 deg/s
+    world.set_joint(12, 120)  # non-actuated gimbal joint, override 30 deg/s
+    world.step(0.1)
+    assert math.degrees(engine.data.ctrl[axes[0]]) - before == pytest.approx(4.5, abs=1e-4)
+    assert (math.degrees(engine.data.ctrl[axes[1]]) - before_default
+            == pytest.approx(18.0, abs=1e-4))
+    assert world.joints[12] == pytest.approx(93.0, abs=1e-4)
 
 
 def test_axis_conventions_and_isolation():
@@ -493,6 +518,26 @@ def test_active_fuxi_changes_visual_transforms_without_a_solver_collider():
     assert world._engine.data.qpos == pytest.approx(passive._engine.data.qpos, abs=1e-12)
 
 
+def test_fuxi_wave_reaches_tip_and_repeats_with_idle_servos():
+    np = pytest.importorskip("numpy")
+    from pymybot.mujoco_camera import _part_transforms
+    from pymybot.world_spec import load_world_spec
+
+    world = build_rig_from_spec(load_world_spec(DEMO.parent / "multi_model_world.toml")).world
+    scene = world.snapshot()["scene"]
+    assert scene["timeAnimated"]
+    nodes = next(item["restParts"] for item in scene["instances"] if item["id"] == "fuxi")
+    names = ("coil_08", "coil_09", "coil_10", "coil_11", "coil_tip")
+    frames = []
+    for t in np.linspace(0, 3.2, 65):
+        poses = {part["id"]: pos for part, pos, _ in _part_transforms(nodes, (), t)}
+        frames.append([poses[name] for name in names])
+    spans = np.ptp(frames, axis=0)[:, 0]
+    assert spans[0] == 0 and np.all(np.diff(spans) > 0)
+    assert spans[-1] > 0.10
+    np.testing.assert_allclose(frames[0], frames[-1], atol=1e-8)
+
+
 def _collision_demo(**state):
     spec = load_world_spec(DEMO.parent / "mujoco_collision_world.toml")
     return replace(spec, state={**spec.state, **state})
@@ -586,6 +631,75 @@ def test_spider_camera_sees_scaled_passive_fuxi():
     left, top, right, bottom = box
     assert 220 < left < right < 420
     assert 60 < bottom - top < 160  # quarter-scale figure, not the full-sized model
+
+
+def test_scaled_primary_legs_mujoco_geometry_and_pose_scale():
+    pytest.importorskip("mujoco")
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    scene = '''spec_version = 1
+name = "scaled-spider"
+primary = "spider"
+[physics]
+backend = "mujoco"
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [0.0, 0.06, 0.0]
+scale = 0.5
+'''
+    spec = parse_world_spec(scene, model_resolver=lambda path: (demo / path).read_bytes())
+    structure = (DEMO / "spider_sim.sql").read_text(encoding="utf-8")
+    rig = build_rig_from_spec(spec, structure=structure)
+    world = rig.world
+    for _ in range(120):
+        world.step(1 / 120)
+    snapshot = world.snapshot()
+    assert world.contact
+    assert world.y == pytest.approx(0.06, abs=0.006)
+    geometry = snapshot["robot_geometry"]
+    assert geometry["size"] == pytest.approx([0.08, 0.03, 0.10], abs=1e-6)
+    assert geometry["links"][0]["position"] != [0.0, 0.0, 0.0]
+    assert snapshot["scene"]["scale"] == 0.5
+    assert snapshot["claws"]["rb"]["gap_m"] > 0
+    # The physical finger span scales down as well, not only the 3D view.
+    rig_full = build_rig_from_spec(
+        parse_world_spec(scene.replace("scale = 0.5", "scale = 1.0").
+                         replace("position = [0.0, 0.06, 0.0]", "position = [0.0, 0.12, 0.0]"),
+                         model_resolver=lambda path: (demo / path).read_bytes()),
+        structure=structure)
+    world_full = rig_full.world
+    for _ in range(60):
+        world_full.step(1 / 120)
+    assert world_full.y == pytest.approx(0.12, abs=0.008)
+
+
+def test_primary_scaled_rigid_body_collider_uses_scaled_dimensions():
+    pytest.importorskip("mujoco")
+    scene = '''spec_version = 1
+name = "scaled-hero"
+primary = "hero"
+[physics]
+backend = "mujoco"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+scale = 0.5
+'''
+    model = '''spec_version = 1
+name = "rigid-figure"
+joints = []
+[physics.rigid_body]
+motion = "static"
+shape = "cylinder"
+size = [0.22, 1.80]
+center = [0.0, 0.90, 0.0]
+'''
+    spec = parse_world_spec(scene, model_resolver=lambda path: model.encode("utf-8"))
+    world = build_rig_from_spec(spec).world
+    engine = world._engine
+    geom = engine.model.body_geomadr[1]
+    assert engine.model.geom_size[geom][:2].tolist() == pytest.approx([0.11, 0.45], abs=1e-6)
 
 
 def test_chassis_lands_on_planter():

@@ -112,9 +112,10 @@ linux, package) instead of picking them one by one:
 optional driver `safe()` hook before releasing hardware. They are not a hardware
 emergency stop.
 
-Agent conversations are transcribed to `~/.mybot/sessions` by default (tool
-arguments, bounded results and images; API keys in environment variables are
-never read into the transcript). Disable with `--no-session-log`,
+Agent conversations are transcribed to `<runtime root>/sessions` by default
+(`~/.mybot/sessions`, or `.mybot/sessions` beside the executable/script when
+present; tool arguments, bounded results and images; API keys in environment
+variables are never read into the transcript). Disable with `--no-session-log`,
 `MYBOT_SESSION_LOG=0`, or the GUI settings toggle; list and prune with
 `pymybot sessions [--prune --keep N --yes]`; see
 [the CLI guide](cli.md#session-transcripts).
@@ -139,7 +140,7 @@ numbering, so remote layers are listed as provided and are not pinned to
 trusted hashes or assumed to carry these roles.
 
 When a local bundle is available, first use copies its defaults to
-`$MYBOT_HOME/prompts` (default `~/.mybot/prompts`) without overwriting files you
+`<runtime root>/prompts` (default `~/.mybot/prompts`) without overwriting files you
 already changed; without a bundle or dnfs source, prompt-backed commands fail
 closed and no defaults are invented. The composed prompt is capped at 128 KiB.
 The status bar shows a short hash of the snapshot actually used for the turn;

@@ -302,6 +302,39 @@ a.p a.idx a.c b.p;
     assert a == b and a[3] is error
 
 
+def test_replay_matches_native_and_cache_tracks_target(tmp_path):
+    part = tmp_path / "part.mt"
+    part.write_text("@Action\na.p a.capture;\n2 $x=v;\n@\n@if(x==0)\na.p; 9;\n@\n", encoding="utf-8")
+    source = ("@Vars\nname value; x 0;\n@\n@Action\n@Replay\npath;\npart.mt;\n@\n"
+              "a.p; $(x);\n@\n")
+    expected, actual = [observe(source, tmp_path, mode) for mode in (False, True)]
+    assert expected == actual and expected[3] is None
+    assert expected[0] == [("a", {"p": 2.0}), ("a", {"p": 2.0})]
+    from pymybot.compiler.cache import CompilationCache
+    cache = CompilationCache()
+    script = "@Replay\npath;\npart.mt;\n@\n"
+    first = prepare(script, {}, tmp_path, cache=cache)
+    assert prepare(script, {}, tmp_path, cache=cache) is first
+    part.write_text("@Action\na.p;\n3;\n@\n", encoding="utf-8")
+    assert prepare(script, {}, tmp_path, cache=cache) is not first
+
+
+def test_replay_declaration_scope_matches_native(tmp_path):
+    part = tmp_path / "part.mt"
+    part.write_text(
+        "@Vars\nname value; x 10;\n@\n@Struct(state)\n{\"v\":0}\n@\n"
+        "@Action\na.p a.c1 a.c2;\n$(x+1) $x=v $state.v=v;\n@\n"
+        "@Action\na.p;\n$(x+state.v);\n@\n", encoding="utf-8")
+    source = ("@Vars\nname value; x 5;\n@\n@Struct(state)\n{\"v\":1}\n@\n"
+              "@Replay\npath;\npart.mt;\n@\n"
+              "@Action\na.p; $(x+state.v);\n@\n")
+    expected, actual = [observe(source, tmp_path, mode) for mode in (False, True)]
+    assert expected == actual and expected[3] is None
+    assert expected[0] == [("a", {"p": 11.0}), ("a", {"p": 22.0}), ("a", {"p": 6.0})]
+    assert expected[2]["x"][0] == "vars" and float(expected[2]["x"][1]) == 5.0
+    assert expected[2]["state"] == ("struct", {"v": 1})
+
+
 def test_content_cache_keys_and_fragment_refresh(tmp_path, monkeypatch):
     from pymybot.compiler import backend
     from pymybot.compiler.cache import CompilationCache

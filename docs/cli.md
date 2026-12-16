@@ -36,9 +36,9 @@ python -m pymybot doctor
 | `pymybot dnfs list [--dnfs-config FILE]` | List robots defined in a `dnfs.toml` mapping | No |
 | `pymybot dnfs init [--path FILE] [--force]` | Write an annotated `dnfs.toml` template | No |
 | `pymybot dnfs groups [--pid N] [--base-url URL]` | List remote child nodes (read-only) to author the mapping | No |
-| `pymybot config show/init/set/export/import` | Read, edit or export the shared `~/.mybot/config.toml` | No |
+| `pymybot config show/init/set/export/import` | Read, edit or export the shared runtime `config.toml` | No |
 | `pymybot doctor` | Environment/dependency/asset diagnostics, including prompt manifest and safety hashes | No |
-| `pymybot sessions [--prune ...]` | List or prune `~/.mybot/sessions` transcripts | No |
+| `pymybot sessions [--prune ...]` | List or prune runtime `sessions` transcripts | No |
 | `pymybot prompts list` | List runtime prompt layers, hashes and modification status | No |
 | `pymybot prompts restore [--missing-only \| --all --yes]` | Refill missing defaults, or back up and reset all layers | No |
 | `pymybot roles list/create/show/clear-history` | Manage role-owned prompts, skills, MCP and resumable history | No |
@@ -84,7 +84,7 @@ pymybot run --robot robot.sql --input action.mt --parallel-depth=path --parallel
   [formal specification](mt-formal-spec.md) ([简体中文](mt-formal-spec.zh-CN.md)).
 - **Backends & caching:** `Robot.run(script, backend="auto")` uses MCJIT when LLVM is installed
   and falls back cleanly to `backend="interpreter"`. Up to eight compiled images are cached in
-  memory (with dependency re-checks for `@Include`/`@Merge`). Set `PYMYBOT_MT_CACHE` to a private,
+  memory (with dependency re-checks for `@Include`/`@Merge`/`@Replay`). Set `PYMYBOT_MT_CACHE` to a private,
   user-owned directory to reuse verified bitcode across processes. Static checking and AOT
   compilation enforce strict unary typing; live execution preserves compatibility unary parity.
 - **Verification & diagnostics:** Run `python -m formal.run_proofs` for the 36 language-level Z3
@@ -129,7 +129,7 @@ pymybot prompts restore --all --yes       # back up first, then replace all defa
 ```
 
 When a valid local bundle is available, the first `prompts list` or agent turn
-bootstraps `$MYBOT_HOME/prompts` (default `~/.mybot/prompts`) from it. Existing
+bootstraps `<runtime root>/prompts` (default `~/.mybot/prompts`) from it. Existing
 files are never silently overwritten. The default wheel, sdist, source checkout
 and frozen builds ship **no** `prompts/` bundle, so first use does not create
 defaults by itself: point `PYMB_PROMPTS_BUNDLE` at a bundle, or use the dnfs
@@ -187,13 +187,13 @@ See [security.md](security.md#system-prompt-ownership) for the trust limits.
 | `--allow-hardware` | Open physical devices, non-loopback HTTP or the Shell driver. |
 | `--source filesystem\|dnfs` | Where to load structure/drivers/scripts from (default `filesystem`). With `dnfs`, `--robot` is a robot name from `dnfs.toml`. |
 | `--world FILE` | World spec (TOML) describing the simulated body: the joints, the legs, the physics, the devices and the scene. With `--source dnfs` the robot's own `world` mapping is used. The physics backend is the spec's `[physics].backend` (`kinematic` by default, or `mujoco` with `.[mujoco]` installed); this flag chooses the world, not the solver. |
-| `--dnfs-config FILE` | `dnfs.toml` manifest (default `~/.mybot/dnfs.toml`, or `MYBOT_DNFS_CONFIG`). |
+| `--dnfs-config FILE` | `dnfs.toml` manifest (default: `<runtime root>/dnfs.toml`, or `MYBOT_DNFS_CONFIG`). |
 | `--dnfs-robot NAME` | Robot name to load from the manifest (overrides `--robot`). |
 | `--refresh` | Force re-download of the dnfs cache instead of reusing a matching fingerprint. |
 | `--cached-only` | Reuse a complete dnfs cache without contacting the server; only an incomplete cache falls back to the network. Mutually exclusive with `--refresh`. |
 | `--no-gui` | Keep the terminal interface. |
 | `--no-agent` | Bypass the model; with `--robot` and `--input`, run directly. |
-| `--config FILE` | Operator configuration file (default `$MYBOT_HOME/config.toml`); also settable with `MYBOT_CONFIG`. |
+| `--config FILE` | Operator configuration file (default: `<runtime root>/config.toml`); also settable with `MYBOT_CONFIG`. |
 
 `--robot` and `--input` may be omitted when the config file supplies them; an
 explicit flag always wins. `MYBOT_HOME` and `MYBOT_CONFIG` stay in the
@@ -244,10 +244,13 @@ they stay in memory for this launch and are never written to `settings.json`.
 
 ## Operator configuration
 
-Every entry point (CLI, GUI, `serve`, `mcp`) reads one operator-owned file,
-`$MYBOT_HOME/config.toml` (default `~/.mybot/config.toml`; override with
-`--config FILE` or `MYBOT_CONFIG`). It removes the need to repeat flags or
-re-export variables on a new machine.
+Every entry point (CLI, GUI, `serve`, `mcp`) reads one operator-owned file in
+the runtime root. The root is `$MYBOT_HOME` when set; otherwise a `.mybot`
+directory beside the executable (frozen builds) or the checkout/script
+(portable install); otherwise `~/.mybot`. The configuration file is
+`<root>/config.toml` (override with `--config FILE` or `MYBOT_CONFIG`). It
+removes the need to repeat flags or re-export variables on a new machine.
+Prompts, roles, sessions and the dnfs cache follow the same root.
 
 Precedence is always: **CLI flag > environment variable > this file > built-in
 default**. `MYBOT_HOME` and `MYBOT_CONFIG` themselves must stay in the
@@ -570,7 +573,7 @@ resources, client configuration and the agent-side MCP client are documented in
 ## Session transcripts
 
 `agent` and `serve` (`agent.ask`) write each conversation to
-`~/.mybot/sessions/<timestamp>-<8-char id>/` by default:
+`<runtime root>/sessions/<timestamp>-<8-char id>/` by default:
 
 - `meta.json` — start time, structure file, model name (no key), mode (`cli`/`serve`);
 - `transcript.jsonl` — one JSON object per line: `session_start`, `user`,
@@ -586,7 +589,7 @@ see [roles.md](roles.md#resumable-history).
 
 Disable with `--no-session-log` (`agent`, `serve`) or `MYBOT_SESSION_LOG=0`,
 which the GUI's `serve` child inherits. `MYBOT_HOME` overrides the root
-(default `~/.mybot`). Each event is capped at 64 KiB; each image at 8 MiB and
+(default `~/.mybot`, or a `.mybot` beside the executable/script when present). Each event is capped at 64 KiB; each image at 8 MiB and
 each session at 256 images / 128 MiB, beyond which only an `omitted` marker is
 written. On POSIX, directories are `0700` and files `0600`.
 

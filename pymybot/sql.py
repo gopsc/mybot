@@ -185,7 +185,7 @@ class _Parser:
         if kind == "INCLUDE":
             path = self.take()
             if not path.quoted:
-                raise path.error("INCLUDE expects a quoted relative .mt path")
+                raise path.error("INCLUDE expects a quoted relative .mt or .sql path")
             out.values = [path.text]
         elif kind == "SHOW":
             self.expect("TABLES")
@@ -245,9 +245,9 @@ def _validate_statement(statement: Statement) -> None:
     if kind == "INCLUDE":
         if statement.table or len(statement.values) != 1 or any((statement.columns, statement.names,
                                                                  statement.where, statement.assignments)):
-            raise ScriptError("INCLUDE expects one relative .mt path")
+            raise ScriptError("INCLUDE expects one relative .mt or .sql path")
         from .include import validate_include_path
-        validate_include_path(statement.values[0])
+        validate_include_path(statement.values[0], sql=True)
         return
     if kind == "SHOW":
         if statement.table:
@@ -367,37 +367,67 @@ class Structure(dict[str, Matrix]):
 
 
 def load_structure(text: str, *, base_dir=None, topology_only=False, expander=None) -> Structure:
-    """Parse structure declarations. Topology readers do not open MT files."""
-    tables = Structure()
-    imports = []
-    for statement in parse_sql(text):
-        if statement.kind == "INCLUDE":
-            imports.append(statement.values[0])
-        else:
-            apply_statement(tables, statement)
-    if topology_only or not imports:
-        return tables
+    """Parse structure declarations.
+
+    ``INCLUDE 'file.mt'`` imports named Reflex definitions only.
+    ``INCLUDE 'file.sql'`` merges another structure declaration in place, so a
+    scene-specific wrapper can extend an existing structure without copying it.
+    """
     from pathlib import Path
     from .include import _Expander
     from .matrix import reflex_name
 
-    if expander is not None:
-        expander = expander()
-    elif base_dir is not None:
-        expander = _Expander(Path(base_dir))
-    else:
-        raise ScriptError("SQL INCLUDE requires a structure base_dir or Robot.from_file()")
+    tables = Structure()
+    imports = []
+    exp = expander() if expander is not None else None
+    base_root = Path(base_dir).absolute() if base_dir is not None else None
+
+    def active_expander():
+        nonlocal exp
+        if exp is None:
+            if base_root is None:
+                raise ScriptError("SQL INCLUDE requires a structure base_dir or Robot.from_file()")
+            exp = _Expander(base_root)
+        return exp
+
+    def load_source(source_text, source_dir, depth, stack):
+        for statement in parse_sql(source_text):
+            if statement.kind != "INCLUDE":
+                apply_statement(tables, statement)
+                continue
+            relative = statement.values[0]
+            if not relative.endswith(".sql"):
+                imports.append((source_dir, relative))
+                continue
+            if source_dir is None and base_root is None:
+                raise ScriptError("SQL INCLUDE requires a structure base_dir or Robot.from_file()")
+            active = active_expander()
+            path = active.path(active.root if source_dir is None else source_dir,
+                               relative, depth, sql=True)
+            if path in stack:
+                raise ScriptError(f"SQL INCLUDE cycle: {relative!r}")
+            try:
+                included = active.read_bytes(path).decode("utf-8")
+            except UnicodeDecodeError:
+                raise ScriptError(f"SQL INCLUDE is not UTF-8: {relative!r}") from None
+            load_source(included, path.parent, depth + 1, stack | {path})
+
+    load_source(text, None, 0, frozenset())
+    if topology_only or not imports:
+        return tables
+    active = active_expander()
     # One shared include budget, even across separate SQL declarations.
-    for relative in imports:
-        path = expander.path(expander.root, relative, 1)
-        for matrix in expander.run(expander.read(path), base=path.parent):
+    for source_dir, relative in imports:
+        base = active.root if source_dir is None else source_dir
+        path = active.path(base, relative, 1)
+        for matrix in active.run(active.read(path), base=path.parent):
             name = reflex_name(matrix.name)
             if name is None:
                 continue  # No top-level actions, scalars or captures are imported.
             if name in tables.reflexes:
                 raise ScriptError(f"Duplicate public Reflex definition '{name}' in {relative!r}")
             tables.reflexes[name] = matrix
-    tables.import_paths.update(expander.dependencies)
+    tables.import_paths.update(active.dependencies)
     return tables
 
 

@@ -15,7 +15,7 @@ import math
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QMetaObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QMetaObject, QObject, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QColor, QQuaternion, QVector3D
 from PySide6.QtWidgets import QLabel, QStackedLayout, QVBoxLayout, QWidget
 
@@ -43,6 +43,61 @@ _BODY_PARTS = {"body", "sensor_pod", "gimbal"}
 
 def _texture_url(path):
     return QUrl.fromLocalFile(path).toString() if path and Path(path).is_absolute() else ""
+
+
+def _surface(part):
+    path = _texture_url(part.get("texture"))
+    if not path:
+        return {"texture": ""}
+    return {"texture": path, "tileWidth": 0 if part.get("texture_mode") == "stretch"
+            else part.get("tile_size", 0.1)}
+
+
+class _SurfaceFactory(QObject):
+    """Share immutable geometry for equal sizes, never rebuild it on pose updates."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.meshes = {}
+        self.pixels = {}
+
+    @Slot(str, str, QVector3D, float, result=QObject)
+    def mesh(self, url, kind, size, width):
+        import struct
+        from PySide6.QtGui import QImageReader
+        from PySide6.QtQuick3D import QQuick3DGeometry as Geometry
+        from ..surface import surface_mesh, tile_extent
+
+        dimensions = tuple(abs(v) * 0.1 for v in size.toTuple())
+        if not url or min(dimensions) <= 0:
+            return None
+        if url not in self.pixels:
+            image = QImageReader(QUrl(url).toLocalFile()).size()
+            self.pixels[url] = (image.width(), image.height()) if image.isValid() else (1, 1)
+        tile = tile_extent({"tile_size": width}, self.pixels[url]) if width else None
+        key = kind, dimensions, tile
+        if key not in self.meshes:
+            vertices, faces = surface_mesh(kind, dimensions, tile)
+            # Keep the built-in 100 mm primitive bounds: QML already applies scale.
+            mesh = Geometry()
+            QObject.setParent(mesh, self)
+            mesh.setStride(32)
+            mesh.setPrimitiveType(Geometry.PrimitiveType.Triangles)
+            attr = Geometry.Attribute
+            for semantic, offset in ((attr.Semantic.PositionSemantic, 0), (attr.Semantic.NormalSemantic, 12),
+                                     (attr.Semantic.TexCoordSemantic, 24)):
+                mesh.addAttribute(semantic, offset, attr.ComponentType.F32Type)
+            mesh.addAttribute(attr.Semantic.IndexSemantic, 0, attr.ComponentType.U32Type)
+            data = bytearray()
+            for point, normal, uv in vertices:
+                p = [100 * a / b for a, b in zip(point, dimensions)]
+                n = QVector3D(*(a * b for a, b in zip(normal, dimensions))).normalized()
+                data.extend(struct.pack("=8f", *p, *n.toTuple(), *uv))
+            mesh.setVertexData(bytes(data))
+            mesh.setIndexData(b"".join(struct.pack("=3I", *face) for face in faces))
+            mesh.setBounds(QVector3D(-50, -50, -50), QVector3D(50, 50, 50))
+            self.meshes[key] = mesh
+        return self.meshes[key]
 
 
 def _scene_parts(parts, *, has_legs=False, skip_floor=True):
@@ -76,7 +131,7 @@ def _scene_parts(parts, *, has_legs=False, skip_floor=True):
             "id": name,
             "primitive": part.get("primitive") or "cube",
             "color": part.get("color") or "",
-            "texture": _texture_url(part.get("texture")),
+            **_surface(part),
             "px": float(px), "py": float(py), "pz": float(pz),
             "sx": float(sx), "sy": float(sy), "sz": float(sz),
         })
@@ -99,6 +154,8 @@ _FOLLOW_EPS_MM = 0.5
 
 def _articulated_transforms(parts, state):
     """Evaluate rigid parent transforms; visual scales never scale children."""
+    from ..world_spec import visual_rotation
+
     pose = state.get("pose") or {}
     root = (QVector3D(*(1000 * pose.get(axis, 0) for axis in "xyz")),
             QQuaternion.fromEulerAngles(math.degrees(pose.get("pitch", 0)),
@@ -109,11 +166,12 @@ def _articulated_transforms(parts, state):
     for part in parts:
         position, rotation = transforms.get(part["parent"], root)
         local = QVector3D(*(1000 * value for value in part["position"]))
-        rest = QQuaternion.fromEulerAngles(*part["rotation"])
+        rest = QQuaternion.fromEulerAngles(*visual_rotation(part, state.get("t", 0.0)))
         index = part["jointIndex"]
         if index is not None and 0 <= index < len(joints):
             axis = part["axis"]
-            delta = (joints[index] - part["zero"]) * (-1 if axis.startswith("-") else 1)
+            delta = ((joints[index] - part["zero"]) * (-1 if axis.startswith("-") else 1)
+                     * part.get("jointScale", 1.0))
             rest *= QQuaternion.fromAxisAndAngle(*_PART_AXES[axis[-1]], delta)
         transforms[part["id"]] = (position + rotation.rotatedVector(local), rotation * rest)
     result = {}
@@ -141,7 +199,9 @@ def _scene_instances(instances):
             parts.append({"id": part["id"], "primitive": part["primitive"], "color": part["color"],
                           "px": x, "py": y, "pz": z, "sx": sx, "sy": sy, "sz": sz,
                           "quat": pose["quat"], "instanceId": item["id"],
-                          "texture": _texture_url(part.get("texture"))})
+                          **_surface(part)})
+        for visual in parts:
+            visual["instanceScale"] = item.get("scale", 1.0)
         x, y, z = map(float, item["position"])
         out.append({"id": item["id"], "px": x, "py": y, "pz": z,
                     "yaw": float(item["yawDeg"]), "scale": item.get("scale", 1.0), "parts": parts})
@@ -292,11 +352,16 @@ class RobotScene3D(QWidget):
         self._audio = None
         self._rain_rate = 0.0
         self._rain_sound = None
+        self._weather_enabled = True
+        self._weather_shown = False
         self._allow_show = False
         # Eased camera pivot, in scene millimetres. None means "not aligned
         # yet": the first pose sample snaps instead of easing from the origin.
         self._follow_x = None
         self._follow_z = None
+        self._stand_height = 0.12
+        self._pose_height = None
+        self._scene_scale = 1.0
         if _use_3d():
             try:
                 from PySide6.QtQuickWidgets import QQuickWidget
@@ -408,7 +473,7 @@ class RobotScene3D(QWidget):
         ok = self._set("gridLines", int(lines) if lines is not None else 21) and ok
         return ok
 
-    def _push_body_geometry(self, parts):
+    def _push_body_geometry(self, parts, primaryScale=1.0):
         """Place the body, sensor pod and gimbal where the world says.
 
         A legged world draws its body from the view's own nodes, because those
@@ -442,7 +507,8 @@ class RobotScene3D(QWidget):
             ok = self._set("gimbalY", position[1] * 1000.0) and ok
             # The pedestal sits a little below the yaw drum; keep the gap the
             # built-in view uses so a moved gimbal still has its mount.
-            ok = self._set("gimbalBaseY", position[1] * 1000.0 - 5.0) and ok
+            ok = self._set("gimbalBaseY",
+                           position[1] * 1000.0 - 5.0 * primaryScale) and ok
         if position[2] is not None:
             ok = self._set("gimbalZ", position[2] * 1000.0) and ok
         return ok
@@ -526,9 +592,39 @@ class RobotScene3D(QWidget):
         if self._audio:
             self._audio[0].reset()
 
+    def _clear_weather(self):
+        """Silence and hide rain, lightning and thunder for the current frame."""
+        self.stop_weather_audio()
+        self._set("rainRate", 0)
+        self._set("weatherTime", 0)
+        self._set("lightning", 0)
+        self._weather_shown = False
+
+    def set_weather_enabled(self, enabled):
+        """Allow or suppress the world's weather effects.
+
+        The scene may still be updated while the simulator backend is starting,
+        loading dnfs resources or activating a structure, but its weather must
+        not play during those phases. Suppressing clears both audio and the QML
+        rain/lightning properties; enabling lets the next snapshot resume them.
+        """
+        enabled = bool(enabled)
+        if enabled == self._weather_enabled:
+            return
+        self._weather_enabled = enabled
+        if not enabled:
+            self._clear_weather()
+
     def _set_weather(self, state, changed):
         weather = state.get("weather") or {}
         strike = weather.get("strike", 0)
+        if not self._weather_enabled:
+            # Remember strikes that happen while muted so enabling later does
+            # not replay thunder for an event the operator never heard.
+            self._strike = strike
+            if self._weather_shown or self._rain_rate or self._rain_sound is not None:
+                self._clear_weather()
+            return
         if changed:
             self.stop_weather_audio()
         self._set_rain(weather.get("rain_mm_h", 0))
@@ -539,6 +635,7 @@ class RobotScene3D(QWidget):
             self._set("rainRate", weather.get("rain_mm_h", 0))
             self._set("weatherTime", state.get("t", 0))
             self._set("lightning", weather.get("flash", 0))
+            self._weather_shown = bool(weather)
 
     def set_scene(self, state):
         """Push a whole world snapshot: legs, props and per-leg angles.
@@ -571,29 +668,57 @@ class RobotScene3D(QWidget):
             # gliding across a scene the user has already left behind.
             ok = self._snap_follow(state) and ok
         # Dynamic transforms are not scene descriptions: keep the orbit and nodes alive.
-        ok = self._set("instancePoses", state.get("instance_poses") or {}) and ok
+        poses = dict(state.get("instance_poses") or {})
+        poses.update(state.get("instance_world_poses") or {})
+        ok = self._set("instancePoses", poses) and ok
         parts = scene.get("articulatedParts") or ()
-        ok = self._set("articulatedTransforms", _articulated_transforms(parts, state)) and ok
+        primary_state = state
+        if parts and legs and legs[0].get("y") is not None:
+            # Articulated parts are authored from the model's ground (feet at
+            # local Y=0), while the physics pose carries the standing height.
+            # Draw them around pose.y - stand_height so the feet meet the floor.
+            pose = dict(state.get("pose") or {})
+            pose["y"] = float(pose.get("y", 0.0)) - float(legs[0]["y"]) / 1000.0
+            primary_state = {**state, "pose": pose}
+        ok = self._set("articulatedTransforms", _articulated_transforms(parts, primary_state)) and ok
         angles = state.get("instance_joints") or {}
-        transforms = {item["id"]: _articulated_transforms(item["articulatedParts"],
-                                                         {"joints": angles.get(item["id"])})
-                      for item in scene.get("instances", ()) if item.get("articulatedParts")}
+        transforms = {}
+        for item in scene.get("instances", ()):
+            nodes = item.get("articulatedParts") or item.get("restParts") or ()
+            if item.get("articulatedParts") or any(node.get("sway") for node in nodes):
+                transforms[item["id"]] = _articulated_transforms(
+                    nodes, {"joints": angles.get(item["id"]), "t": state.get("t", 0.0)})
         ok = self._set("instancePartTransforms", transforms) and ok
         return self._apply_scene_pose(state, values, ok and geometry_ok)
 
     def _describe_scene(self, scene, legs):
         ok = self._set("sceneLegs", legs)
+        self._scene_scale = float(scene.get("scale", 1.0))
+        ok = self._set("primaryScale", self._scene_scale) and ok
+        if legs and legs[0].get("y") is not None:
+            self._stand_height = float(legs[0]["y"]) / 1000.0
+            if self._pose_height is not None:
+                ok = self._set("bodyLift",
+                               (self._pose_height - self._stand_height) * 1000.0) and ok
         ok = self._set("lightIntensity", scene.get("lightIntensity", 1.0)) and ok
         ok = self._set("backgroundColor", scene.get("backgroundColor", "#edf0f3")) and ok
-        textures = {name: part["texture"] for name, part in (scene.get("parts") or {}).items()
+        old = getattr(self, "_surface_factory", None)
+        self._surface_factory = _SurfaceFactory(self)
+        ok = self._set("surfaceFactory", self._surface_factory) and ok
+        if old is not None:
+            old.deleteLater()
+        textures = {name: _surface(part) for name, part in (scene.get("parts") or {}).items()
                     if name != "floor" and part.get("texture")}
-        textures.update(scene.get("textures") or {})
-        ok = self._set("robotTextures", {name: _texture_url(path) for name, path in textures.items()}) and ok
+        for name, path in (scene.get("textures") or {}).items():
+            options = (scene.get("textureOptions") or {}).get(name, {})
+            textures[name] = _surface({**options, "texture": path})
+        ok = self._set("robotTextures", textures) and ok
         parts = scene.get("articulatedParts") or ()
         models = [{"id": part["id"], "primitive": part["primitive"], "color": part["color"],
-                   "scale": list(part["scale"]), "texture": _texture_url(part.get("texture"))}
+                   "scale": list(part["scale"]), **_surface(part)}
                   for part in parts if part["primitive"]]
         ok = self._set("articulatedModels", models) and ok
+        ok = self._set("articulatedPrimary", bool(parts)) and ok
         ok = self._set("sceneProps", _scene_props(scene.get("props"))) and ok
         ok = self._set("sceneParts",
                            _scene_parts(scene.get("parts"), has_legs=bool(legs))) and ok
@@ -607,7 +732,7 @@ class RobotScene3D(QWidget):
         if scene.get("cameraPitch") is not None:
             ok = self._set("cameraPitch", float(scene["cameraPitch"])) and ok
         ok = self._push_floor(scene.get("parts") or {}) and ok
-        ok = self._push_body_geometry(scene.get("parts") or {}) and ok
+        ok = self._push_body_geometry(scene.get("parts") or {}, self._scene_scale) and ok
         # Re-frame after a swap: the orbit controller keeps the angle the user
         # last dragged to, which belongs to the previous world's scale.
         self._reset_view()
@@ -704,7 +829,8 @@ class RobotScene3D(QWidget):
         ok = self._set("bodyRoll", math.degrees(float(roll)))
         ok = self._set("bodyPitch", math.degrees(float(pitch))) and ok
         if height is not None:
-            ok = self._set("bodyLift", (float(height) - 0.12) * 1000.0) and ok
+            self._pose_height = float(height)
+            ok = self._set("bodyLift", (self._pose_height - self._stand_height) * 1000.0) and ok
         if x is not None:
             ok = self._set("bodyX", float(x) * 1000.0) and ok
         if z is not None:

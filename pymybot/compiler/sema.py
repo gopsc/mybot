@@ -370,7 +370,7 @@ class _Checker:
                     raise ScriptError("@Reflex definitions require a top-level block body")
                 self.sequence(matrix.children, env, local=True, in_reflex=True, arguments=True)
             elif name not in {"Alias", "Vars"} and struct_name(name) is None:
-                raise ScriptError(f"Unsupported action block @{name[:120]}; expand Include/Merge before checking")
+                raise ScriptError(f"Unsupported action block @{name[:120]}; expand Include/Merge/Replay before checking")
         return executable
 
 

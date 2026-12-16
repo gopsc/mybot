@@ -478,7 +478,7 @@ def lower(matrices, *, compat=True) -> Program:
                     emit("PAR_STEP", tuple(children))
                     emit("PAR_ABSORB")
                 elif m.name not in {"Alias", "Vars"} and struct_name(m.name) is None and reflex_name(m.name) is None:
-                    emit("ERROR", f"Unsupported action block @{m.name[:160]}; Include/Merge must be expanded first")
+                    emit("ERROR", f"Unsupported action block @{m.name[:160]}; Include/Merge/Replay must be expanded first")
             if decls:
                 emit("SCOPE_POP")
             emit("DEPTH_LEAVE")

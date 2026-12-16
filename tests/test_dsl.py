@@ -1140,7 +1140,8 @@ def test_top_level_scalars_are_pre_registered_by_caller_not_action_runner():
 
 def test_no_executable_block_and_unexpanded_directive_rejected():
     for text in ["", block("Alias", "name alias", "x y"),
-                 block("Include", "path", "x.mt"), block("Unknown", "name", "x")]:
+                 block("Include", "path", "x.mt"), block("Replay", "path", "x.mt"),
+                 block("Unknown", "name", "x")]:
         with pytest.raises(ScriptError):
             run(text)
 
@@ -1170,6 +1171,153 @@ def test_include_preserves_multiple_reflex_definitions_and_mixed_action_order(tm
     assert dev.calls == [{"p": value} for value in (0.0, 2.0, 3.0, 2.0, 4.0, 9.0)]
     assert [output["reading"] for output in outputs] == list(range(1, 7))
     assert set(registry.variables) == {"dev"}
+
+
+def test_replay_inlines_executable_blocks_in_lexical_scope(tmp_path):
+    (tmp_path / "part.mt").write_text(
+        block("Action", "dev.p dev.cap", "1 $x=reading", "2 $x=reading")
+        + body("if(x==2)", block("Action", "dev.p", "3")), encoding="utf-8")
+    script = (block("Vars", "name value", "x 0")
+              + body("Action", block("Replay", "path", "part.mt"), "dev.p;\n$(x);\n"))
+    matrices = expand(script, tmp_path)
+    assert [matrix.name for matrix in matrices] == ["Vars", "Action"]
+    assert [child.name for child in matrices[1].children] == ["Action", "if(x==2)", "Action"]
+    dev = Driver("dev")
+    registry = FakeRegistry(dev)
+    registry.variables["x"] = Number("x", 0)
+    ActionRunner(registry, FakeBudget()).run(matrices)
+    assert dev.calls == [{"p": 1.0}, {"p": 2.0}, {"p": 3.0}, {"p": 2.0}]
+    assert registry.resolve("x") == 2.0
+
+
+def test_replay_top_level_repeatable_and_relative_to_declaring_file(tmp_path):
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "part.mt").write_text(block("Action", "b.p", "2"), encoding="utf-8")
+    (sub / "mid.mt").write_text(block("Replay", "path", "part.mt"), encoding="utf-8")
+    matrices = expand(block("Include", "path", "sub/mid.mt")
+                      + block("Replay", "path", "sub/part.mt", "sub/part.mt"), tmp_path)
+    assert [matrix.name for matrix in matrices] == ["Action", "Action", "Action"]
+    assert [matrix.data for matrix in matrices] == [[["2"]], [["2"]], [["2"]]]
+
+
+def test_replay_path_expressions_aliases_bindings_and_sandbox(tmp_path):
+    frag = tmp_path / "frag"
+    frag.mkdir()
+    (frag / "a.mt").write_text(block("Action", "a.p", "1"), encoding="utf-8")
+    (frag / "b.mt").write_text(block("Action", "b.p", "2"), encoding="utf-8")
+    script = (block("Alias", "name alias", "dir frag/", "leg a")
+              + block("Replay", "path", '$(dir+leg+".mt")'))
+    assert expand(script, tmp_path)[1].header == ["a.p"]
+    assert expand(script, tmp_path, {"leg": "b"})[1].header == ["b.p"]
+    with pytest.raises(ScriptError):
+        expand(block("Alias", "name alias", "p ../secret.mt") + block("Replay", "path", "$(p)"), tmp_path)
+
+
+def test_replay_declarations_are_scoped_to_the_replayed_file(tmp_path):
+    (tmp_path / "part.mt").write_text(
+        block("Vars", "name value", "x 10")
+        + block("Alias", "name alias", "target other")
+        + '@Struct(state)\n{"v":0}\n@\n'
+        + block("Action", "$(target).p $(target).c1 $(target).c2",
+                "$(x) $x=reading $state.v=value")
+        + block("Action", "$(target).p", "$(x)"),
+        encoding="utf-8")
+    script = (block("Vars", "name value", "x 5")
+              + block("Alias", "name alias", "target dev")
+              + '@Struct(state)\n{"v":1}\n@\n'
+              + block("Replay", "path", "part.mt")
+              + block("Action", "$(target).p; $(x);\n$(state.v);"))
+    matrices = expand(script, tmp_path)
+    assert [matrix.name for matrix in matrices] == ["Vars", "Alias", "Struct(state)", "Action", "Action"]
+    assert matrices[3].children[0].name == "Vars"  # implicit file-scope wrapper
+    dev = Driver("dev")
+    other = Driver("other", callback=lambda params: {"result": "OK", "reading": 77, "value": 9})
+    registry = FakeRegistry(dev, other)
+    registry.variables["x"] = Number("x", 5)
+    registry.variables["target"] = Alias("target", "dev")
+    from pymybot.hardware import Struct
+    registry.variables["state"] = Struct("state", {"v": 1})
+    ActionRunner(registry, FakeBudget()).run(matrices)
+    assert dev.calls == [{"p": 5.0}, {"p": 1.0}]
+    assert other.calls == [{"p": 10.0}, {"p": 77.0}]
+    assert registry.resolve("x") == 5.0
+    assert registry.resolve("state") == {"v": 1}
+
+
+def test_replay_declaration_free_target_keeps_direct_splice(tmp_path):
+    (tmp_path / "part.mt").write_text(block("Action", "dev.p", "1"), encoding="utf-8")
+    matrices = expand(block("Replay", "path", "part.mt"), tmp_path)
+    assert [matrix.name for matrix in matrices] == ["Action"]
+
+
+def test_replay_body_declarations_without_leaking(tmp_path):
+    (tmp_path / "part.mt").write_text(
+        block("Vars", "name value", "x 10") + block("Action", "dev.p", "$(x)"),
+        encoding="utf-8")
+    script = body("Action", block("Replay", "path", "part.mt"), "dev.p;\n$(x);\n")
+    matrices = expand(script, tmp_path)
+    dev = Driver("dev")
+    registry = FakeRegistry(dev)
+    registry.variables["x"] = Number("x", 5)
+    ActionRunner(registry, FakeBudget()).run(matrices)
+    assert dev.calls == [{"p": 10.0}, {"p": 5.0}]
+    assert registry.resolve("x") == 5.0
+
+
+def test_replay_rejects_reflex_directives_and_empty_targets(tmp_path):
+    for fragment in ["", block("Reflex(f)", "dev.p", "1"),
+                     block("Action", "dev.p", "1") + block("Include", "path", "x.mt"),
+                     block("Merge", "path", "x.mt") + block("Action", "dev.p", "1"),
+                     block("Replay", "path", "x.mt"),
+                     body("Action", block("Reflex(f)", "dev.p", "1"))]:
+        (tmp_path / "bad.mt").write_text(fragment, encoding="utf-8")
+        with pytest.raises(ScriptError):
+            expand(block("Replay", "path", "bad.mt"), tmp_path)
+
+
+@pytest.mark.parametrize("fragment", [
+    block("Alias", "name alias", "x y"),
+    block("Vars", "name value", "x 1"),
+    '@Struct(state)\n{}\n@\n',
+    body("Action", block("Vars", "name value", "x 1") + block("Action", "dev.p", "1")),
+    block("Vars", "name value", "x 1") + block("Action", "dev.p", "$(x)"),
+])
+def test_replay_accepts_declarations_at_any_executable_level(tmp_path, fragment):
+    (tmp_path / "part.mt").write_text(fragment, encoding="utf-8")
+    assert expand(block("Replay", "path", "part.mt"), tmp_path)
+
+
+def test_replay_parallel_direct_child_rejected_wrapped_allowed(tmp_path):
+    (tmp_path / "parallel.mt").write_text(
+        body("Parallel", block("Action", "a.p", "1"), block("Action", "b.p", "2")), encoding="utf-8")
+    matrices = expand(block("Replay", "path", "parallel.mt"), tmp_path)
+    assert [matrix.name for matrix in matrices] == ["Parallel"]
+    (tmp_path / "act.mt").write_text(block("Action", "a.p", "1"), encoding="utf-8")
+    with pytest.raises(ScriptError, match="direct child"):
+        expand(body("Parallel", block("Replay", "path", "act.mt")), tmp_path)
+    matrices = expand(body("Parallel", body("Action", block("Replay", "path", "act.mt"))), tmp_path)
+    assert [child.name for child in matrices[0].children[0].children] == ["Action"]
+
+
+@pytest.mark.parametrize("text", [
+    block("Replay", "path phase", "a.mt 1"),
+    body("if(1>0)", block("Merge", "path", "a.mt"), block("Replay", "path", "a.mt"),
+         block("Action", "c.p", "1")),
+])
+def test_replay_negative_contracts(tmp_path, text):
+    (tmp_path / "a.mt").write_text(block("Action", "a.p", "1"), encoding="utf-8")
+    with pytest.raises(ScriptError):
+        expand(text, tmp_path)
+
+
+def test_replay_parse_failure_does_not_disclose_content(tmp_path):
+    secret = "VERY_SECRET_LOCAL_VALUE"
+    (tmp_path / "bad.mt").write_text("@" + secret, encoding="utf-8")
+    with pytest.raises(ScriptError) as error:
+        expand(block("Replay", "path", "bad.mt"), tmp_path)
+    assert secret not in str(error.value)
+    assert "MYBOT_INCLUDE_DETAIL" in str(error.value)
 
 
 def test_include_duplicate_reflex_names_fail_before_any_driver_call(tmp_path):
@@ -1294,7 +1442,7 @@ def test_nested_merge_is_position_local_and_recursive(tmp_path):
     assert merged.rows == [["a.p", "b.p"], ["1", "-"], ["-", "2"]]
 
 
-@pytest.mark.parametrize("directive", ["Include", "Merge"])
+@pytest.mark.parametrize("directive", ["Include", "Merge", "Replay"])
 @pytest.mark.parametrize("path", ["/secret.mt", "../secret.mt", "./a.mt", "a//b.mt", "a/../b.mt", "a.lua", "C:/secret.mt", "C:secret.mt", r"a\b.mt", "a\0.mt"])
 def test_include_sandbox_paths(tmp_path, directive, path):
     matrices = [Matrix(directive, [["path"], [path]])]

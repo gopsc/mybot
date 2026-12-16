@@ -6,6 +6,7 @@ declares the legs and the props, so these tests pin that both renderers follow
 the data and that the frame changes when the data does.
 """
 import hashlib
+import math
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,185 @@ CALIBRATION = Path(__file__).resolve().parents[1] / "demos" / "camera_calibratio
 
 def _digest(world, **kwargs):
     return hashlib.sha256(render_camera(world, 200, 160, **kwargs)).hexdigest()
+
+
+def test_passive_spider_has_legs_claws_and_gimbal_in_both_views():
+    from pymybot.world_spec import parse_world_spec
+
+    scene = '''spec_version = 1
+name = "pair"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0,0,0]
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [1,0,-1]
+scale = 1.5
+yaw_deg = 30
+'''
+    spec = parse_world_spec(scene, model_resolver=lambda path: (CALIBRATION.parent / path).read_text(encoding="utf8"))
+    world = build_rig_from_spec(spec).world
+    snapshot = world.snapshot()["scene"]
+    # The hero primary now walks on two legs; the spider stays a passive prop.
+    assert [leg["id"] for leg in snapshot["legs"]] == ["left", "right"]
+    item = snapshot["instances"][0]
+    assert set(item["parts"]) == {"body", "sensor_pod"}
+    nodes = item["restParts"]
+    visible = {n["id"] for n in nodes if n["primitive"]}
+    assert {"rest:gimbal", "rest:gimbal.lens"} <= visible
+    for leg in ("rb", "lb", "lf", "rf"):
+        for part in ("hip", "thigh", "palm", "left", "right"):
+            assert f"rest:{leg}.{part}" in visible
+    assert item["scale"] == 1.5 and item["yawDeg"] == 30
+    assert not world.instance_worlds
+
+    pytest.importorskip("PySide6")
+    np = pytest.importorskip("numpy")
+    from pymybot.gui.scene3d import _scene_instances
+    from pymybot.mujoco_camera import _part_transforms
+    qt = {p["id"]: p for p in _scene_instances([item])[0]["parts"]}
+    for part, pos, rot in _part_transforms(nodes, ()):
+        q = qt[part["id"]]
+        np.testing.assert_allclose([q["px"], q["py"], q["pz"]], pos, atol=1e-6)
+        if part["id"] in {f"rest:{leg}.right" for leg in ("rb", "lb", "lf", "rf")}:
+            assert pos[1] - abs(rot[1]) @ (np.array(part["scale"]) * 0.05) == pytest.approx(0, abs=1e-6)
+
+
+def test_structured_spider_instance_drives_pose_and_joints_in_both_views():
+    pytest.importorskip("PySide6")
+    np = pytest.importorskip("numpy")
+    from pymybot.gui.scene3d import _articulated_transforms
+    from pymybot.mujoco_camera import _part_transforms
+
+    spec = load_world_spec(CALIBRATION.parent / "hero_world.toml")
+    rig = build_rig_from_spec(spec)
+    world = rig.world
+    child = world.instance_worlds["spider"]
+    assert len(child.shape.legs) == 4
+    item = next(i for i in world.snapshot()["scene"]["instances"] if i["id"] == "spider")
+    assert set(item["parts"]) == {"body", "sensor_pod"}
+    assert world.snapshot()["instance_world_poses"]["spider"]["position"] == [
+        -0.85, 0.0, 0.18]
+    assert "restParts" not in item
+    nodes = item["articulatedParts"]
+    visible = {node["id"] for node in nodes if node.get("primitive")}
+    assert {"rest:rb.thigh", "rest:lf.left", "rest:gimbal", "rest:gimbal.lens"} <= visible
+
+    targets = [70, 15, 10, 60, 20, 5, 110, 10, 30, 120, 15, 20, 45, 60]
+    with child._lock:
+        for index, value in enumerate(targets):
+            child.set_joint(index, value)
+        child.command_velocity(forward=0.3, right=0.05, yaw_rate=0.2)
+    for _ in range(90):
+        world.step(1.0 / 60.0)
+    snap = world.snapshot()
+    assert snap["instance_joints"]["spider"] == pytest.approx(targets, abs=0.5)
+    pose = snap["instance_world_poses"]["spider"]
+    assert math.hypot(pose["position"][0] + 0.85, pose["position"][2] - 0.18) > 0.1
+    assert abs(pose["quat"][2]) > 0.05
+    assert child.t == pytest.approx(world.t)
+
+    live = _articulated_transforms(
+        nodes, {"joints": snap["instance_joints"]["spider"], "t": snap["t"]})
+    mujoco = {part["id"]: (pos, rot) for part, pos, rot in
+              _part_transforms(nodes, snap["instance_joints"]["spider"], snap["t"])}
+    assert set(live) == set(mujoco) == visible
+    for ident, transform in live.items():
+        position, rotation = mujoco[ident]
+        np.testing.assert_allclose([value / 1000.0 for value in transform["position"]],
+                                   position, atol=1e-6)
+        w, x, y, z = transform["quat"]
+        matrix = np.array([
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ])
+        np.testing.assert_allclose(matrix, rotation, atol=1e-6)
+
+    def angle(a, b):
+        return math.degrees(2 * math.acos(min(1.0, abs(sum(x * y for x, y in zip(a, b))))))
+
+    neutral = [joint.neutral for joint in child.shape.joints]
+    rest = _articulated_transforms(nodes, {"joints": neutral, "t": 0.0})
+    claw = list(neutral)
+    claw[[joint.id for joint in child.shape.joints].index("s11")] += 20.0
+    opened = _articulated_transforms(nodes, {"joints": claw, "t": 0.0})
+    assert angle(rest["rest:rb.left"]["quat"], opened["rest:rb.left"]["quat"]) == pytest.approx(10.0, abs=0.01)
+    thigh = list(neutral)
+    thigh[[joint.id for joint in child.shape.joints].index("s2")] += 20.0
+    lifted = _articulated_transforms(nodes, {"joints": thigh, "t": 0.0})
+    assert angle(rest["rest:rb.thigh"]["quat"], lifted["rest:rb.thigh"]["quat"]) == pytest.approx(20.0, abs=0.01)
+
+
+def test_structured_spider_mirrored_hips_splay_outward():
+    """Backwards-mounted hips (lb/rf) already carry the reversal in the joint
+    reading; the rendered hip axis must not undo it again, or those two legs
+    swing inward while rb/lf swing outward for the same stand command."""
+    pytest.importorskip("numpy")
+    from pymybot.mujoco_camera import _part_transforms
+
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    rig = build_rig_from_spec(load_world_spec(demo / "hero_world.toml"))
+    child = rig.world.instance_worlds["spider"]
+    nodes = child.articulated_parts()
+    joints = [joint.neutral for joint in child.shape.joints]
+    # std.mt commands 45 on all hips; s3/s7 read back reversed (135).
+    for joint_id, value in (("s1", 45), ("s3", 135), ("s5", 45), ("s7", 135)):
+        joints[child.shape.joint_index(joint_id)] = value
+    poses = {part["id"]: pos for part, pos, _rot in _part_transforms(nodes, joints)}
+    for leg in child.shape.legs:
+        thigh = poses[f"rest:{leg.id}.thigh"]
+        dx, dz = thigh[0] - leg.hip_x, thigh[2] - leg.hip_z
+        assert dx * leg.hip_x > 0 and abs(dx) > 0.03, f"{leg.id} hip swung the wrong way"
+        assert dz * leg.hip_z > 0 and abs(dz) > 0.03, f"{leg.id} hip swung the wrong way"
+        assert poses[f"rest:{leg.id}.palm"][1] < thigh[1]
+
+
+def test_passive_structured_spider_accepts_a_cube_gimbal_placeholder():
+    """The remote spider model declares [view.gimbal] primitive = "cube" (an
+    old placeholder). A structured passive instance still expands the two-axis
+    gimbal assembly and drops the placeholder part, matching the active view."""
+    np = pytest.importorskip("numpy")
+    from pymybot.mujoco_camera import _part_transforms
+    from pymybot.world_spec import parse_world_spec
+
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    original = (demo / "sim_spider" / "spider_world.toml").read_text(encoding="utf-8")
+    assert 'primitive = "gimbal_2dof"' in original
+    cube_model = original.replace('primitive = "gimbal_2dof"', 'primitive = "cube"')
+    scene = (demo / "hero_world.toml").read_text(encoding="utf-8")
+
+    def resolve(path):
+        if path == "sim_spider/spider_world.toml":
+            return cube_model
+        return (demo / path).read_text(encoding="utf-8")
+
+    spec = parse_world_spec(scene, model_resolver=resolve,
+                            structure_resolver=lambda path: demo / path)
+    rig = build_rig_from_spec(spec)
+    item = next(i for i in rig.world.snapshot()["scene"]["instances"] if i["id"] == "spider")
+    assert set(item["parts"]) == {"body", "sensor_pod"}
+    nodes = item["articulatedParts"]
+    visible = {node["id"] for node in nodes if node.get("primitive")}
+    assert {"rest:gimbal.base", "rest:gimbal", "rest:gimbal.lens"} <= visible
+    child = rig.world.instance_worlds["spider"]
+    by_role = {joint.role: joint for joint in child.shape.joints}
+    joints = [joint.neutral for joint in child.shape.joints]
+    lens_neutral = next(pos for part, pos, _rot in _part_transforms(nodes, joints)
+                        if part["id"] == "rest:gimbal.lens")
+    yawed = list(joints)
+    yawed[by_role["gimbal_yaw"].index] += 35
+    lens_yawed = next(pos for part, pos, _rot in _part_transforms(nodes, yawed)
+                      if part["id"] == "rest:gimbal.lens")
+    pitched = list(joints)
+    pitched[by_role["gimbal_pitch"].index] += 30
+    lens_pitched = next(pos for part, pos, _rot in _part_transforms(nodes, pitched)
+                        if part["id"] == "rest:gimbal.lens")
+    assert np.linalg.norm(lens_yawed - lens_neutral) > 0.005
+    assert np.linalg.norm(lens_pitched - lens_neutral) > 0.005
 
 
 def test_the_camera_draws_the_calibration_scene_props():
@@ -159,13 +339,79 @@ def test_the_rendered_leg_reaches_as_far_as_the_simulated_one():
             leg["limbLength"] * math.cos(math.radians(10.0)), abs=1.0)
 
 
+def test_scaled_primary_legs_and_scene_values_follow_the_scale():
+    from pymybot.world_spec import parse_world_spec
+
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    scene = '''spec_version = 1
+name = "scaled-primary"
+primary = "spider"
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [0.0, 0.06, 0.0]
+scale = 0.5
+'''
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (demo / path).read_bytes())
+    rig = build_rig_from_spec(spec)
+    world = rig.world
+    for _ in range(120):
+        world.step(1 / 60)
+    assert world.y == pytest.approx(0.06, abs=0.005)
+    assert world._support_height() == pytest.approx(0.06)
+    snapshot = world.snapshot()
+    assert snapshot["scene"]["scale"] == 0.5
+    leg = snapshot["scene"]["legs"][0]
+    assert leg["x"] == pytest.approx(36.0)
+    assert leg["z"] == pytest.approx(44.0)
+    assert leg["y"] == pytest.approx(60.0)
+    assert leg["armLength"] == pytest.approx(40.0)
+    assert leg["limbLength"] == pytest.approx(34.0)
+    assert leg["clawLength"] == pytest.approx(13.0)
+    assert leg["hipDiameter"] == pytest.approx(13.0)
+    assert snapshot["scene"]["parts"]["body"]["position"] == pytest.approx((0.0, 0.075, 0.0))
+    assert snapshot["scene"]["parts"]["body"]["scale"] == pytest.approx((0.8, 0.3, 1.0))
+
+
+def test_scaled_primary_fuxi_scales_articulated_parts():
+    from pymybot.world_spec import parse_world_spec
+
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    original = (demo / "instance_events_world.toml").read_text(encoding="utf-8")
+
+    def rig_for(scale_line):
+        text = original.replace(
+            'id = "fuxi-left"\nmodel = "sim_fuxi/fuxi.toml"\nposition = [0.0, 0.0, 0.0]',
+            'id = "fuxi-left"\nmodel = "sim_fuxi/fuxi.toml"\nposition = [0.0, 0.0, 0.0]'
+            + scale_line)
+        spec = parse_world_spec(
+            text, model_resolver=lambda path: (demo / path).read_bytes(),
+            structure_resolver=lambda path: (demo / path))
+        return build_rig_from_spec(spec)
+
+    plain = rig_for("").world.snapshot()["scene"]
+    scaled = rig_for("\nscale = 0.5").world.snapshot()["scene"]
+    assert "scale" not in plain and scaled["scale"] == 0.5
+    assert not plain["legs"] and not scaled["legs"]
+    plain_parts = {part["id"]: part for part in plain["articulatedParts"]}
+    scaled_parts = {part["id"]: part for part in scaled["articulatedParts"]}
+    assert set(plain_parts) == set(scaled_parts)
+    for ident, part in plain_parts.items():
+        assert scaled_parts[ident]["position"] == pytest.approx(
+            tuple(value * 0.5 for value in part["position"]), abs=1e-6)
+        assert scaled_parts[ident]["scale"] == pytest.approx(
+            tuple(value * 0.5 for value in part["scale"]), abs=1e-6)
+
+
 def test_the_qml_draws_the_legs_the_world_sends():
     """The scene must not go back to a hard-coded four-leg layout."""
     from pathlib import Path
     qml = (Path(__file__).resolve().parents[1] / "pymybot" / "gui" / "assets"
            / "robot_scene.qml").read_text(encoding="utf-8")
     assert "model: view.solved ? 0 : view.sceneLegs.length" in qml
-    assert "model: view.solved ? view.robotGeometry.links.length : 0" in qml
+    assert "view.robotGeometry.links.length" in qml
+    assert "!view.articulatedPrimary" in qml
     assert "view.sceneLegs[index]" in qml
     # The old literals: a fixed leg count and an inline mount table.
     assert "model: 4" not in qml

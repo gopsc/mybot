@@ -1,0 +1,35 @@
+# Main-character showcase scene: a lone wayfarer with a spear.
+# The hero is the primary instance, so it loads as the active robot rather
+# than as a passive prop. Physics, joints and appearance come from its model.
+spec_version = 1
+name = "hero-showcase"
+description = "A weathered wayfarer in layered charcoal robes, carrying a long spear"
+primary = "hero"
+
+[physics]
+backend = "kinematic"
+gravity = 9.81
+friction = 2.5
+substep_hz = 120
+
+[view]
+background_color = "#a7a5a0"
+camera_distance = 4.4
+camera_height = 1.05
+camera_pitch = -8.0
+
+# The hero is a two-legged walker; its structure SQL owns the SCSCL bus.
+
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.88, 0.0]  # stand_height: starts standing instead of springing up
+yaw_deg = 0
+
+# The sidekick spider runs its own structure, servos and motion devices.
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_scene.sql"
+position = [-0.85, 0.0, 0.18]
+yaw_deg = 0

@@ -118,7 +118,21 @@ def test_a_minimal_spec_parses():
     assert spec.name == "unit"
     assert len(spec.shape.joints) == 1
     assert spec.shape.joints[0].id == "a"
+    assert spec.shape.joints[0].max_rate is None
     assert spec.shape.neutrals == [0.0]
+
+
+def test_a_joint_can_override_the_world_rate_limit():
+    spec = parse_world_spec(MINIMAL.replace('role = "hip"',
+                                             'role = "hip"\nmax_rate = 45.5'))
+    assert spec.shape.joints[0].max_rate == 45.5
+
+
+@pytest.mark.parametrize("value", ["-1", '"fast"', "true", "inf", "100001"])
+def test_a_joint_rate_limit_is_strictly_validated(value):
+    text = MINIMAL.replace('role = "hip"', f'role = "hip"\nmax_rate = {value}')
+    with pytest.raises(WorldSpecError, match="max_rate"):
+        parse_world_spec(text)
 
 
 MODEL = 'model_version = 1\n[parts.pot]\nprimitive = "cylinder"\n'
@@ -169,6 +183,19 @@ def test_filesystem_reuses_a_model_at_different_positions(tmp_path):
     assert first.yaw_deg == 0 and second.yaw_deg == 90
 
 
+def test_passive_model_omits_active_only_view_primitives():
+    """A robot spec used as a scene instance drops gimbal_2dof, which only the
+    active robot renderer draws, instead of failing primitive validation."""
+    model = ('spec_version = 1\nname = "spider"\njoints = []\n'
+             '[view.body]\nprimitive = "cube"\nposition = [0, 0.15, 0]\nscale = [1.6, 0.6, 2.0]\n'
+             '[view.gimbal]\nprimitive = "gimbal_2dof"\nposition = [0, 0.214, -0.055]\n')
+    text = _with(PLACEMENT.replace("pot-a", "spider-a").replace("models/pot.toml", "models/spider.toml"))
+    spec = parse_world_spec(text, model_resolver={"models/spider.toml": model}.__getitem__)
+    parts = spec.instances[0].parts
+    assert parts["body"]["primitive"] == "cube"
+    assert "gimbal" not in parts
+
+
 def test_referenced_world_rejects_invalid_hardware_and_nested_instances():
     invalid = MINIMAL + '\n[[devices]]\nid = "probe"\ntype = "invalid"\n'
     with pytest.raises(WorldSpecError, match=r"devices\[0\] requires 'bus'"):
@@ -194,6 +221,113 @@ def test_scene_primary_owns_joints_physics_and_spawn():
         parse_world_spec('primary = "pot-a"\n' + _with(PLACEMENT))
     with pytest.raises(WorldSpecError, match="complete robot spec"):
         parse_world_spec(scene, model_resolver=lambda _: MODEL)
+
+
+def test_scene_primary_scale_scales_geometry_physics_and_camera():
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    scene = '''spec_version = 1
+name = "scaled-primary"
+primary = "spider"
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+position = [1.0, 0.12, -2.0]
+yaw_deg = 30
+scale = 0.5
+'''
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (demo / path).read_bytes())
+    assert spec.scale == 0.5
+    # Placement and heading stay as written; the model scales around its origin.
+    assert spec.state == pytest.approx({
+        "x": 1.0, "y": 0.12, "z": -2.0, "yaw": -0.5235987756,
+        "roll": 0.0, "pitch": 0.0})
+    physics = spec.shape.physics
+    assert physics.stand_height == pytest.approx(0.06)
+    assert physics.hip_arm == pytest.approx(0.04)
+    assert physics.limb == pytest.approx(0.034)
+    assert physics.stance_tolerance == pytest.approx(0.0015)
+    assert physics.chassis_size == pytest.approx((0.08, 0.03, 0.10))
+    assert physics.hip_radius == pytest.approx(0.0065)
+    assert physics.thigh_radius == pytest.approx(0.005)
+    assert physics.claw["length"] == pytest.approx(0.013)
+    assert physics.claw["radius"] == pytest.approx(0.0015)
+    assert physics.claw["outset"] == pytest.approx(0.008)
+    assert physics.claw["mass"] == pytest.approx(0.004)
+    expected_legs = {"rb": (0.036, 0.044), "lb": (-0.036, 0.044),
+                     "lf": (-0.036, -0.044), "rf": (0.036, -0.044)}
+    for leg in spec.shape.legs:
+        assert (leg.hip_x, leg.hip_z) == pytest.approx(expected_legs[leg.id])
+    body = spec.view.parts["body"]
+    assert body["position"] == pytest.approx((0.0, 0.075, 0.0))
+    assert body["scale"] == pytest.approx((0.8, 0.3, 1.0))
+    assert spec.view.parts["floor"]["grid_step"] == pytest.approx(0.2)
+    assert spec.camera.eye_height == pytest.approx(0.05)
+    assert spec.camera.near == pytest.approx(0.04)
+    assert spec.camera.focal_scale == pytest.approx(0.9)
+
+
+def test_primary_scale_scales_articulated_parts_and_rigid_body_only():
+    scene = '''spec_version = 1
+name = "scaled-hero"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+scale = 0.5
+'''
+    model = '''spec_version = 1
+name = "rigid-figure"
+joints = []
+[physics.rigid_body]
+motion = "static"
+shape = "cylinder"
+size = [0.22, 1.80]
+center = [0.0, 0.90, 0.0]
+[view.articulated_parts]
+left_boot = { primitive = "sphere", position = [0.105, 0.049, 0.052], scale = [1.1, 0.98, 2.4], color = "#514b45" }
+'''
+    spec = parse_world_spec(scene, model_resolver=lambda path: model.encode("utf-8"))
+    rigid = spec.shape.physics.rigid_body
+    assert rigid["size"] == pytest.approx((0.11, 0.90))
+    assert rigid["center"] == pytest.approx((0.0, 0.45, 0.0))
+    assert rigid["mass"] == pytest.approx(1.0)
+    boot = spec.view.articulated_parts["left_boot"]
+    assert boot["position"] == pytest.approx((0.0525, 0.0245, 0.026))
+    assert boot["scale"] == pytest.approx((0.55, 0.49, 1.2))
+
+
+def test_hero_primary_scale_scales_legs_physics_and_articulated_parts():
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    scene = '''spec_version = 1
+name = "scaled-hero"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.44, 0.0]
+scale = 0.5
+'''
+    spec = parse_world_spec(scene, model_resolver=lambda path: (demo / path).read_bytes())
+    assert spec.shape.physics.rigid_body is None
+    assert spec.shape.physics.stand_height == pytest.approx(0.44)
+    assert spec.shape.physics.limb == pytest.approx(0.41)
+    assert [leg.id for leg in spec.shape.legs] == ["left", "right"]
+    assert all(abs(leg.hip_x) == pytest.approx(0.0525) for leg in spec.shape.legs)
+    assert all(leg.hip_z == pytest.approx(-0.41) for leg in spec.shape.legs)
+    knee = spec.view.articulated_parts["left_knee_pivot"]
+    assert knee["position"] == pytest.approx((0.0, -0.275, 0.0))
+    assert [part for part in spec.view.articulated_parts.values()
+            if part.get("joint") == "left_hip"]
+
+
+def test_scene_primary_scale_range_is_validated():
+    scene = ('spec_version = 1\nname = "bad"\nprimary = "a"\n'
+             '[[instances]]\nid = "a"\nmodel = "m.toml"\n'
+             'position = [0, 0, 0]\nscale = 0.001\n')
+    with pytest.raises(WorldSpecError, match=r"instances\[0\]\.scale"):
+        parse_world_spec(scene, model_resolver=lambda _: MINIMAL)
 
 
 def test_scene_props_are_explicit_and_do_not_inherit_old_camera_targets():
@@ -534,6 +668,14 @@ def test_the_structure_owns_the_joint_count():
     merged = apply_structure(parse_world_spec(STRUCT_SPEC), PHYSICAL_STRUCTURE,
                              bus_map={"i2c-1": "sim://spider"})
     assert [joint.id for joint in merged.shape.joints] == ["s1", "s2"]
+
+
+def test_a_structure_keeps_a_joint_rate_override():
+    spec = parse_world_spec(STRUCT_SPEC.replace('role = "hip"',
+                                                 'role = "hip"\nmax_rate = 42'))
+    merged = apply_structure(spec, PHYSICAL_STRUCTURE,
+                             bus_map={"i2c-1": "sim://spider"})
+    assert [joint.max_rate for joint in merged.shape.joints] == [42.0, None]
 
 
 def test_a_spec_may_not_invent_a_joint():

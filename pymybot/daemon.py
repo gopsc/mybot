@@ -75,8 +75,12 @@ def validate_config(config: dict):
     # Never reinterpret its configuration as a host-scheduled driver.
     if not result.get("chunk") and "target" in result:
         result.pop("chunk", None)
-        if not _IDENT.fullmatch(result["target"]) or result["target"] == result.get("name"):
-            raise ScriptError("Daemon target must name a driver or public Reflex, not itself")
+        target = result["target"]
+        if target.endswith(".mt"):
+            from .include import validate_include_path
+            validate_include_path(target)
+        elif not _IDENT.fullmatch(target) or target == result.get("name"):
+            raise ScriptError("Daemon target must name a driver, public Reflex, or relative .mt script, not itself")
         extra = set(result) - {"name", "target", "interval"}
         if extra:
             raise ScriptError(f"Unsupported target Daemon fields: {sorted(extra)}")

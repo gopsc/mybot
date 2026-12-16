@@ -16,6 +16,7 @@ from .hardware import Alias, Budget, DriverVariable, FLOW, Metadata, NativeStopE
 from .include import expand_includes, with_public_reflexes
 from .matrix import Matrix, parse_matrices
 from .paths import asset_path
+from .security import read_file
 from .sql import apply_statement, load_structure, parse_sql
 
 MAX_SCRIPT_BYTES = 8 * 1024 * 1024
@@ -62,7 +63,11 @@ def module_roots(paths=None):
 class Robot:
     def __init__(self, sql_text, *, module_paths=None, camera_src_root=None, stop_event=None, allow_hardware=False,
                  vars=None, sim=None, world_spec=None, base_dir=None, structure_expander=None,
-                 _scene_child=False, _module_resolver=None, _instance_modules=None):
+                 _scene_child=False, _module_resolver=None, _instance_modules=None, _script_roots=None):
+        self._base_dir = Path(base_dir).absolute() if base_dir is not None else None
+        self._script_roots = tuple(dict.fromkeys(
+            ([self._base_dir] if self._base_dir is not None else [])
+            + [Path(path).absolute() for path in (_script_roots or ())]))
         self.tables = load_structure(check_script(sql_text), base_dir=base_dir, expander=structure_expander)
         self.bindings = check_bindings(vars)
         self.module_paths = module_roots(module_paths)
@@ -74,7 +79,8 @@ class Robot:
             # A world spec owns the space and the physics; the structure owns
             # the topology, so the two are merged into the rig here.
             from .sim import build_rig_from_spec
-            sim = build_rig_from_spec(world_spec, structure=sql_text, instance_modules=_instance_modules)
+            sim = build_rig_from_spec(world_spec, structure=sql_text, instance_modules=_instance_modules,
+                                      structure_base=self._base_dir)
         self.sim = sim
         self._scene_child = _scene_child
         self._module_resolver = _module_resolver
@@ -88,7 +94,7 @@ class Robot:
                     roots = [child_modules if child_modules.is_dir() else path.parent]
                 child = Robot(text, module_paths=roots, sim=rig, base_dir=path.parent,
                               _scene_child=True, _module_resolver=self._module_resolver,
-                              _instance_modules=modules)
+                              _instance_modules=modules, _script_roots=self._script_roots)
                 child.structure_path = str(path)
                 child._validate(child.tables)
             except Exception as exc:
@@ -159,6 +165,13 @@ class Robot:
 
     def _driver(self, name):
         safe_ident(name)
+        # Materialised scene instances keep their own driver copies under
+        # ``modules/`` relative to the instance folder; consult that mapping
+        # first so resolution does not depend on the folder layout on disk.
+        for suffix in (".py", ".lua"):
+            materialised = self._instance_modules.get(f"modules/{name}{suffix}")
+            if materialised is not None and Path(materialised).is_file():
+                return Path(materialised)
         for root in self.module_paths:
             for suffix in (".py", ".lua"):
                 candidate = root / (name + suffix)
@@ -215,8 +228,12 @@ class Robot:
                     if target in rows:
                         if rows[target][0].name in {"Alias", "Vars", "Daemon"}:
                             raise ScriptError(f"Daemon target '{target}' must be a driver or public Reflex")
-                    elif target not in tables.reflexes:
-                        raise ScriptError(f"Unknown Daemon target '{target}': expected driver or public Reflex")
+                    elif target in tables.reflexes:
+                        pass
+                    elif target.endswith(".mt"):
+                        self._resolve_daemon_script(target)
+                    else:
+                        raise ScriptError(f"Unknown Daemon target '{target}': expected driver, public Reflex, or relative .mt script")
                     earlier.add(name)
                     continue
                 self._module(config["chunk"])
@@ -348,6 +365,51 @@ class Robot:
             self._targets_paused = False
             self._targets.notify_all()
 
+    def _resolve_daemon_script(self, relative):
+        """Resolve a Daemon action-script target under the trusted script roots."""
+        from .include import validate_include_path
+        validate_include_path(relative)
+        parts = tuple(relative.split("/"))
+        roots = self._script_roots or ((self._base_dir,) if self._base_dir is not None else ())
+        seen = set()
+        for root in roots:
+            base = Path(root)
+            variants = [parts]
+            if base.name != "scripts":
+                variants.append(("scripts",) + parts)
+            elif parts[0] == "scripts" and len(parts) > 1:
+                variants.append(parts[1:])
+            for variant in variants:
+                current = base
+                rejected = False
+                for part in variant:
+                    current = current / part
+                    if current.is_symlink() or getattr(current, "is_junction", lambda: False)():
+                        rejected = True
+                        break
+                if rejected or current in seen:
+                    continue
+                seen.add(current)
+                try:
+                    if current.is_file():
+                        return current
+                except OSError:
+                    continue
+        raise ScriptError(f"Daemon script not found in script roots: {relative!r}")
+
+    def _run_daemon_script(self, relative, budget):
+        path = self._resolve_daemon_script(relative)
+        text = check_script(read_file(path, cap=MAX_SCRIPT_BYTES, check=budget.check))
+        matrices = expand_includes(parse_matrices(text), path.parent, {})
+        matrices = with_public_reflexes(matrices, self.tables.reflexes)
+        runner = ActionRunner(self.registry, budget, echo=False)
+        runner.declare_scalars(matrices)
+        outputs = runner.run(matrices)
+        last = outputs[-1] if outputs else None
+        result = dict(last) if isinstance(last, dict) else {}
+        result.setdefault("result", "OK")
+        return result
+
     def _target_tick(self, daemon):
         # Robot.run holds the lifecycle lock for the entire foreground script.
         # Don't queue behind it: a script can itself be waiting on a sample.
@@ -371,6 +433,8 @@ class Robot:
                     elif target is None and daemon.target in self.tables.reflexes:
                         runner = ActionRunner(self.registry, budget, echo=False)
                         result = runner.invoke_reflex(daemon.target, self.tables.reflexes)
+                    elif target is None and daemon.target.endswith(".mt"):
+                        result = self._run_daemon_script(daemon.target, budget)
                     else:
                         raise ScriptError(f"Invalid Daemon target '{daemon.target}'")
                     budget.check()

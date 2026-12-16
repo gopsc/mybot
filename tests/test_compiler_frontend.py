@@ -51,6 +51,21 @@ def test_classifies_cells_and_header_expressions():
     assert [e.value for e in action.rows[0][0].expressions] == ["dev", "msg"]
 
 
+def test_freezing_rejects_unexpanded_replay_directive():
+    from pymybot.security import SecurityError
+    with pytest.raises(SecurityError, match="Unexpanded file directive"):
+        freeze_matrices(parse_matrices("@Replay\npath;\na.mt;\n@\n"))
+
+
+def test_freezing_replayed_declarations_keeps_scope_wrapper(tmp_path):
+    from pymybot.include import expand_includes
+    (tmp_path / "part.mt").write_text(
+        "@Vars\nname value; x 1;\n@\n@Action\nd.p; $(x);\n@\n", encoding="utf-8")
+    matrices = expand_includes(parse_matrices("@Replay\npath;\npart.mt;\n@\n"), tmp_path)
+    frozen = freeze_matrices(matrices)
+    assert parse_matrices(frozen) == matrices
+
+
 @pytest.mark.parametrize("source", ["garbage", "@Action\n@\n1;", ";@Action\n@"])
 def test_rejects_stray_tokens(source):
     with pytest.raises(ScriptError, match="outside an @ block"):

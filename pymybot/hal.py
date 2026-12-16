@@ -341,11 +341,13 @@ class HALManager:
             with self._lock:
                 resources = list({id(item): item for item in self._handles.values()}.values())
         for item in resources:
-            if item.backend != "virtual":
-                continue
-            with item.lock:
-                item.state["models"].pop(owner, None)
-                item.state["rings"].pop(owner, None)
+            if item.backend == "virtual":
+                with item.lock:
+                    item.state["models"].pop(owner, None)
+                    item.state["rings"].pop(owner, None)
+            elif item.backend == "sim":
+                with item.lock:
+                    item.state.get("rings", {}).pop(owner, None)
 
     def release_owner(self, owner):
         """Close owned handles and detach models borrowed from other runtimes."""
@@ -409,18 +411,21 @@ class HALManager:
         if not isinstance(path, str):
             raise ValueError("device path must be text")
         cs = 0
-        sim = (kind in {"i2c", "spi"}
+        sim = (kind in {"i2c", "spi", "uart"}
                and (path.startswith("sim://") or re.fullmatch(r"sim-\w[\w_./-]*", path) is not None))
         if kind == "uart":
             baud = self._integer(baud, 1)
             if baud not in self.BAUDS:
                 raise ValueError("unsupported UART baud")
-            virtual = virtual or re.fullmatch(r"virt-\w[\w_./-]*", path) is not None
-            if re.fullmatch(r"(?:\\\\\.\\)?COM[1-9][0-9]*", path, re.I):
-                path = path.upper()
-            elif path != "loop://" and not virtual and not re.fullmatch(r"/dev/(?:tty[A-Za-z0-9._-]+|cu\.[A-Za-z0-9._-]+|serial[0-9]+)", path):
-                raise ValueError("UART requires COMn, a serial device, loop://, or a virt-* path")
-            backend, endpoint = ("virtual", path) if virtual else ("serial", path)
+            if sim:
+                backend, endpoint = "sim", path
+            else:
+                virtual = virtual or re.fullmatch(r"virt-\w[\w_./-]*", path) is not None
+                if re.fullmatch(r"(?:\\\\\.\\)?COM[1-9][0-9]*", path, re.I):
+                    path = path.upper()
+                elif path != "loop://" and not virtual and not re.fullmatch(r"/dev/(?:tty[A-Za-z0-9._-]+|cu\.[A-Za-z0-9._-]+|serial[0-9]+)", path):
+                    raise ValueError("UART requires COMn, a serial device, loop://, virt-* or sim-* path")
+                backend, endpoint = ("virtual", path) if virtual else ("serial", path)
         elif sim:
             backend, endpoint = "sim", path
         elif virtual or re.fullmatch(r"virt-\w[\w_./-]*", path):
@@ -632,6 +637,15 @@ class HALManager:
                     r.state["rings"].setdefault(self._current_owner(), bytearray()).extend(
                         self._bytes(reply, self.UART_MAX_BYTES))
                 return len(data)
+            if r.backend == "sim":
+                device = self.sim.device_on_bus("uart", r.key[2])
+                if device is None:
+                    raise IOError(f"sim UART device is not attached: {r.key[2]}")
+                reply = device.uart_write(data)
+                if reply:
+                    r.state["rings"].setdefault(self._current_owner(), bytearray()).extend(
+                        self._bytes(list(reply), self.UART_MAX_BYTES))
+                return len(data)
             n = r.device.write(data)
             if n != len(data):
                 raise IOError("short UART write")
@@ -647,7 +661,7 @@ class HALManager:
         out = bytearray()
         with r.lock:
             self._live(r)
-            if r.backend == "virtual":
+            if r.backend in {"virtual", "sim"}:
                 ring = r.state["rings"].get(self._current_owner())
                 if not ring:
                     return []
@@ -669,7 +683,7 @@ class HALManager:
         r = self._get(handle, "uart")
         with r.lock:
             self._live(r)
-            if r.backend == "virtual":
+            if r.backend in {"virtual", "sim"}:
                 r.state["rings"].pop(self._current_owner(), None)
             else:
                 r.device.reset_input_buffer()
