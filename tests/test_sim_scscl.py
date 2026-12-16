@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HERO = ROOT / "demos" / "sim_hero" / "hero.toml"
 SQL = (ROOT / "demos" / "sim_hero" / "hero_sim.sql").read_text(encoding="utf-8")
 WALK = (ROOT / "demos" / "sim_hero" / "scripts" / "walk.mt").read_text(encoding="utf-8")
+BACKWARD = (ROOT / "demos" / "sim_hero" / "scripts" / "backward.mt").read_text(encoding="utf-8")
 TURN_LEFT = (ROOT / "demos" / "sim_hero" / "scripts" / "left-turn.mt").read_text(encoding="utf-8")
 TURN_RIGHT = (ROOT / "demos" / "sim_hero" / "scripts" / "right-turn.mt").read_text(encoding="utf-8")
 ATTACK = (ROOT / "demos" / "sim_hero" / "scripts" / "attack.mt").read_text(encoding="utf-8")
@@ -331,6 +332,51 @@ def test_hero_walk_loop_moves_continuously_until_stand_stops(scale):
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
+def test_hero_backward_loop_moves_backward_continuously_until_stand_stops(scale):
+    assert "@while(1==1)" in BACKWARD
+    rig = build_rig_from_spec(_hero_scene("hero-backward", scale), structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    motion = rig.device("i2c", 0x30, "sim://hero")
+    dt = 1.0 / 60.0
+    for _ in range(120):
+        world.step(dt)
+    start = (world.x, world.y, world.z, world.yaw)
+    matrix = _loop_matrix(BACKWARD)
+    assert len(matrix.data) == 14
+    columns = [head.split(".") for head in matrix.header]
+    moving_frames = 0
+    frames = 0
+    for row in matrix.data:
+        delay = 0.0
+        for (name, param), cell in zip(columns, row):
+            if name == "beat":
+                delay = float(cell)
+            elif param == "position":
+                _write_goal(device, SERVOS[name], int(float(cell)))
+            elif name == "motion":
+                _write_motion(motion, name, param, cell)
+            else:
+                raise AssertionError(f"unexpected backward cell {name}.{param}={cell}")
+        for _ in range(round(delay / 1000.0 / dt)):
+            world.step(dt)
+            frames += 1
+            if world._motion_hold is not None:
+                moving_frames += 1
+    forward, side = _forward_side(world, start, start[3])
+    assert forward == pytest.approx(-0.98, abs=0.03)
+    assert abs(side) < 0.01
+    assert moving_frames == frames
+    assert world._motion_hold is not None
+    assert world.y == pytest.approx(start[1], abs=1e-9)
+    before_stand = (world.x, world.z)
+    _run_hero_script(world, device, STAND, dt, motion)
+    assert world._motion_hold is None
+    assert (world.x, world.z) == pytest.approx(before_stand, abs=1e-9)
+    assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.25])
 @pytest.mark.parametrize("script,direction", [(TURN_LEFT, -1.0), (TURN_RIGHT, 1.0)])
 def test_hero_turn_scripts_loop_continuously_without_double_foot_lift(scale, script, direction):
     rig = build_rig_from_spec(_hero_scene("hero-turn", scale), structure=SQL)
@@ -487,8 +533,8 @@ def test_hero_world_ships_motion_device_alongside_scscl_bus():
 def test_hero_walk_and_turn_events_are_keep_with_stand_finish():
     spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
     rules = {rule.key: rule for rule in spec.events if rule.event == "key"}
-    for key, script in (("w", "hero/walk.mt"), ("a", "hero/left-turn.mt"),
-                        ("d", "hero/right-turn.mt")):
+    for key, script in (("w", "hero/walk.mt"), ("s", "hero/backward.mt"),
+                        ("a", "hero/left-turn.mt"), ("d", "hero/right-turn.mt")):
         assert rules[key].script == script
         assert rules[key].mode == "keep"
         assert rules[key].final == "hero/stand.mt"

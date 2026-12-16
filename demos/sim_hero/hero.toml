@@ -261,6 +261,13 @@ final = "hero/stand.mt"
 
 [[events]]
 event = "key"
+key = "s"
+script = "hero/backward.mt"
+mode = "keep"
+final = "hero/stand.mt"
+
+[[events]]
+event = "key"
 key = "Space"
 script = "hero/stand.mt"
 mode = "keep"

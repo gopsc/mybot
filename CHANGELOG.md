@@ -48,6 +48,9 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   preliminary rows where both feet moved together before turning were removed.
   The `a`/`d` events use `mode = "keep"` and `final = "hero/stand.mt"`, so
   releasing the key cancels the loop immediately and clears the steering hold.
+- **Hero backward walk.** New `demos/sim_hero/scripts/backward.mt` mirrors the
+  continuous 14-row walk loop with `motion.forward = -0.6 m/s` (0.6 m/s
+  backward); bound to `s` with `mode = "keep"` and `final = "hero/stand.mt"`.
 - **Model-direction alignment for `motion`.** New optional `motion` device
   parameters `heading_offset` (degrees, default `0`) and `yaw_invert` (default
   `false`). The hero model (+Z forward) sets `heading_offset = 90` and

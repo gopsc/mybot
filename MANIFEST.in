@@ -21,7 +21,8 @@ include demos/multi_model_world.toml demos/autonomous_fuxi_world.toml demos/came
 include demos/instance_events_world.toml demos/sim_fuxi/pose.mt
 include demos/weather_world.toml demos/sim_spider/modules/RainSensor.py
 include demos/sim_hero/hero.toml demos/sim_hero/hero_sim.sql demos/hero_world.toml
-include demos/sim_hero/scripts/walk.mt demos/sim_hero/scripts/left-turn.mt
+include demos/sim_hero/scripts/walk.mt demos/sim_hero/scripts/backward.mt
+include demos/sim_hero/scripts/left-turn.mt
 include demos/sim_hero/scripts/right-turn.mt demos/sim_hero/scripts/attack.mt
 include demos/sim_hero/scripts/stand.mt
 include demos/sim_fuxi/fuxi.toml demos/sim_fuxi/fuxi.sql demos/sim_fuxi/autonomous.sql demos/sim_fuxi/_wave.mt

@@ -23,7 +23,8 @@
     `step_distance = 0.1`，单次非零写入只移动固定 0.1 米并自动停下；`walk.mt`
     是按住 `w`（`mode = "keep"`）时循环执行的 `@while(1==1)` 持续步态（14 行 × 120 ms
     左右腿交替），每行写 `motion.forward = 0.6` 持续刷新运动，因此按住期间人物
-    持续行走；松开按键时 keep 事件立即取消循环并调用 `final = "hero/stand.mt"`
+    持续行走；`backward.mt` 使用同一 14 行循环但每行写 `motion.forward = -0.6`
+    （绑定到 `s` 的 keep 事件），按住时人物持续向背后方向后退。松开 `w`/`s` 时 keep 事件立即取消循环并调用 `final = "hero/stand.mt"`
     清除 motion / steer 保持，人物马上停下并回到站姿；
   - **方向对齐**：游侠模型以 +Z 为正面，而仿真器运动坐标以 +X 为前进；`hero.toml`
     的 `motion` 器件设置 `heading_offset = 90` 与 `yaw_invert = true`，使
@@ -44,7 +45,8 @@
 | --- | --- |
 | `hero.toml` | 游侠模型：6 路 SCSCL 腿关节 + 6 个视觉内部关节、`motion` 器件、分层服饰与长矛视觉；无物理求解参数 |
 | `hero_sim.sql` | 仿真结构：`sim://hero` UART + 6 路 SCSCL、同一总线上的 `I2C` + `Motion` + `Steer` 表、`Timer beat` |
-| `scripts/walk.mt` | `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态，每行 `motion.forward = 0.6`）；按住 `w` 持续移动，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
+| `scripts/walk.mt` | `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态，每行 `motion.forward = 0.6`）；按住 `w` 持续向前移动，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
+| `scripts/backward.mt` | 与 `walk.mt` 类似的后退循环：每行 `motion.forward = -0.6`；按住 `s` 持续后退，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
 | `scripts/left-turn.mt` | `@while(1==1)` 持续左转循环：20 行 × 60 ms 交替抬膝视觉（无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = 60°/s`（按键 `a`，keep 松开停止） |
 | `scripts/right-turn.mt` | `@while(1==1)` 持续右转循环：20 行 × 60 ms 交替抬膝视觉（右腿先抬，无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = -60°/s`（按键 `d`，keep 松开停止） |
 | `scripts/attack.mt` | 持矛突刺纯视觉动作（按键 `j`），不改机身位姿 |
