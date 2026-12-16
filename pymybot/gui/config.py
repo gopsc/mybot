@@ -54,7 +54,6 @@ _TO_CONFIG = {
     "sandbox_mode": "agent.sandbox",
     "enable_web": "agent.web",
     "search_endpoint": "agent.search_endpoint",
-    "enable_dnfs": "agent.enable_dnfs",
     # agent.dnfs_prompts stays out of this table on purpose: the GUI takes the
     # prompt node from the robot's own `prompts` entry in dnfs.toml.
     "debug_tool_errors": "agent.debug_tool_errors",
@@ -148,7 +147,6 @@ class GuiConfig:
     intent_mode: str = "auto"
     sandbox_mode: str = "auto"
     enable_web: bool = False
-    enable_dnfs: bool = False
     # Bounded driver reason in tool receipts; operator opt-in, may expose driver text.
     debug_tool_errors: bool = False
     search_endpoint: str = ""
@@ -212,7 +210,6 @@ class GuiConfig:
             sandbox_mode=(self.sandbox_mode if self.sandbox_mode in {"auto", "off", "bwrap"}
                           else "auto"),
             enable_web=bool(self.enable_web),
-            enable_dnfs=bool(self.enable_dnfs),
             debug_tool_errors=bool(self.debug_tool_errors),
             search_endpoint=_text(self.search_endpoint, 2048),
             allow_web=bool(self.allow_web and self.enable_web),

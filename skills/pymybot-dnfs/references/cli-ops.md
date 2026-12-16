@@ -49,7 +49,7 @@ pymybot hardware --source dnfs --robot sim-spider
 - `[defaults].source = "dnfs"` 让机器人命令默认走 dnfs；显式 `--source` 覆盖。
 - `[defaults].dnfs_config` 指向清单（相对路径按配置解析规则解析）。
 - `[defaults].robot` / `[robots.<name>]` 预设：dnfs 模式下 `robot` 是清单里的机器人名；预设里的 `input` 相对路径相对机器人脚本目录（缓存 `scripts/`）解析，要用本地脚本时传绝对路径。
-- `[agent].enable_dnfs`、`[agent].dnfs_prompts` 分别对应 `--enable-dnfs`、`--dnfs-prompts`；`--dnfs-prompts` 优先。GUI 的提示词节点只取 `dnfs.toml` 中机器人的 `prompts`，不提供单独可编辑字段。
+- `[agent].dnfs_prompts` 对应 `--dnfs-prompts`；`--dnfs-prompts` 优先。GUI 的提示词节点只取 `dnfs.toml` 中机器人的 `prompts`，不提供单独可编辑字段。
 
 ## 4. 各入口接线
 
@@ -57,17 +57,17 @@ pymybot hardware --source dnfs --robot sim-spider
 
 ```sh
 pymybot agent --source dnfs --robot <name> --task "..." \
-  --enable-dnfs --dnfs-prompts <node> --allow-actions
+  --dnfs-prompts <node> --allow-actions
 ```
 
-- `--enable-dnfs` 暴露 `dnfs_list/read/add/update/delete`；写操作始终要宿主审批（不会被 `--allow-actions` 预授权）。
+- Agent 没有内建 dnfs 工具（`--enable-dnfs` / `[agent].enable_dnfs` 已移除）；需要让 Agent 操作 dnfs 时，使用 `pymybot-dnfs` 技能及其 `scripts/` 脚本，经 workspace + shell 工具审批执行（或操作者直接运行）。详见 [`scripts.md`](scripts.md) 与 [`agent-tools.md`](agent-tools.md)。
 - `--dnfs-prompts NODE` 也可由 `dnfs.toml` 的 `[robots.<name>].prompts` 自动带入；`[agent].dnfs_prompts` 作为配置种子。
 - 详见 [`agent-tools.md`](agent-tools.md)。
 
 ### `serve` JSON-RPC
 
 - `session.activate`、`run`、`agent.ask` 等接受 `source="dnfs"` 以及 `dnfsConfig`、`dnfsRobot`、`refresh`；`_resolve_dnfs` 还支持 `cachedOnly` 标志。
-- 参数含义：`robot` 作为机器人名；robot spec 的 `prompts` 随解析结果返回，`agent.ask` 在未给 `dnfsPrompts` 时回退使用它；`agent.ask` 另有 `enableDnfs`、`dnfsPrompts`。
+- 参数含义：`robot` 作为机器人名；robot spec 的 `prompts` 随解析结果返回，`agent.ask` 在未给 `dnfsPrompts` 时回退使用它；`agent.ask` 另有 `dnfsPrompts`（旧的 `enableDnfs` 参数已移除并被忽略）。
 - `_resolve_dnfs` 返回 `(structure, module_paths, scripts_dir, prompts, world, root, bindings)`；`root` 用于提示词相对路径解析。
 
 ### GUI

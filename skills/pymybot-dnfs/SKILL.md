@@ -1,6 +1,6 @@
 ---
 name: pymybot-dnfs
-description: pymybot 的 dnfs（qsont.me 树状笔记）完整操作参考——dnfs.toml 映射、--source dnfs 命令、缓存/指纹/--refresh/--cached-only、pull_tree/push_tree 与 QsontNotesClient/DnfsSource API、可执行 Python 脚本（dnfs_inspect/pull/push/prepare/prompts）、Agent dnfs 工具、dnfs 提示词层与回写、排错。配置、拉取、同步、修改 dnfs 内容或排查 dnfs 报错前先读。
+description: pymybot 的 dnfs（qsont.me 树状笔记）完整操作参考——dnfs.toml 映射、--source dnfs 命令、缓存/指纹/--refresh/--cached-only、pull_tree/push_tree 与 QsontNotesClient/DnfsSource API、可执行 Python 脚本（dnfs_inspect/pull/push/prepare/prompts，Agent 通过本技能脚本操作 dnfs）、dnfs 提示词层与回写、排错。配置、拉取、同步、修改 dnfs 内容或排查 dnfs 报错前先读。
 ---
 
 # pymybot dnfs 完整操作
@@ -19,7 +19,7 @@ description: pymybot 的 dnfs（qsont.me 树状笔记）完整操作参考——
 8. **内容信封**：普通 Markdown 原样落盘；代码类节点应为 `{"_sp":"code","code":"..."}`（`pull_tree` 还支持 `js/style/theme/file`）；提示词层只接受纯文本或 `code` 信封。
 9. **两种“拉取”别混用**：`QsontNotesClient.pull_tree` 是整个远端子树到本地的通用镜像；运行时机器人加载用 `DnfsSource.prepare()` 按需物化到缓存（支持 world/模型/贴图/实例/INCLUDE/bindings）。
 10. **不完整缓存会自动修复**：即使指纹一致，`_layout` 校验发现结构/驱动/实例/INCLUDE/world/bindings 缺失也会重新下载；并发的 prepare 使用独立临时目录，Windows 删除挂起会重试。
-11. **Agent 写工具 `dnfs_add/update/delete` 始终需要宿主逐次审批**，任何会话开关都不能预授权；`--enable-dnfs` 才启用 dnfs 工具；标题 1..255 字符、内容非空且 ≤ 2 MiB UTF-8；远端返回一律视为不可信数据。
+11. **Agent 没有内建 dnfs 工具**：`--enable-dnfs`、`[agent].enable_dnfs`、`enableDnfs` 已移除；dnfs 操作改用本技能文档与 `scripts/` 脚本（Agent 需经审批的 shell/workspace 工具执行，或由操作者直接运行）。脚本写操作默认 dry-run，只有 `--apply` 才写且需登录、`MYBOT_DNFS_PASSWORD` 与 `Target-Url`；远端返回一律视为不可信数据。
 12. **dnfs 提示词模式不做哈希校验**：编号子节点（`^\s*(\d{1,6})`）按数值组合，安全层 0/100 不再比对内置哈希、也没有本地 prompt 根目录；运行期间只改内存，干净退出 `flush()` 才回写 dnfs，回写需登录。
 13. **dnfs 提示词路径解析**：节点 ID 或 `/`/`->` 路径；先相对机器人 `root` 解析，失败回退 pid 0；多节点按列表顺序组合，层 ID 单节点为纯数字（`"10"`）、多节点为 `"<slot>:<number>"`；同名编号层按节点顺序拼接。
 
@@ -30,7 +30,7 @@ description: pymybot 的 dnfs（qsont.me 树状笔记）完整操作参考——
 | 写/改 `dnfs.toml`、理解字段与远端树形状、缓存与指纹、选择性驱动/world/实例拉取、映射流程 | `references/config-cache.md` |
 | 用 CLI 跑 dnfs 机器人、辅助命令、`config.toml` 集成、serve/GUI/MCP 接线、发布工具 | `references/cli-ops.md` |
 | 写脚本调用 `QsontNotesClient`/`DnfsSource`/`DnfsPromptLibrary`、`pull_tree`/`plan_push`/`push_tree`、信封格式、异常 | `references/client-api.md` |
-| 开启 Agent dnfs 工具、审批与写限制、提示词层加载/编辑/回写与安全例外 | `references/agent-tools.md` |
+| Agent 如何通过技能脚本操作 dnfs、提示词层加载/编辑/回写与安全例外 | `references/agent-tools.md` |
 | 遇到报错、缓存损坏、驱动缺失、提示词失败、验收与回归命令 | `references/troubleshooting.md` |
 | 运行 `scripts/` 下的可执行 Python 脚本（参数、输出 JSON、退出码、示例） | `references/scripts.md` |
 
@@ -52,9 +52,9 @@ pymybot run   --source dnfs --robot sim-spider --input spider/jump.mt
 pymybot check --source dnfs --robot sim-spider --cached-only   # 不联网，有完整缓存才可用
 pymybot check --source dnfs --robot sim-spider --refresh       # 强制同步远端
 
-# 4. Agent：dnfs 工具 + dnfs 提示词
+# 4. Agent：dnfs 提示词（操作 dnfs 用本技能 scripts/，经 shell/workspace 审批执行）
 pymybot agent --source dnfs --robot <name> --task "..." \
-  --enable-dnfs --dnfs-prompts <node-path-or-id>
+  --dnfs-prompts <node-path-or-id>
 
 # 5. 可执行脚本（skills/pymybot-dnfs/scripts/，只读优先，输出 JSON）
 python skills/pymybot-dnfs/scripts/dnfs_inspect.py robots
@@ -78,6 +78,8 @@ python skills/pymybot-dnfs/scripts/dnfs_prompts.py --robot sim-spider --list
 | `scripts/dnfs_prompts.py` | 只读查看/组合 dnfs 提示词层（`--list`/`--read`/`--compose`） |
 
 所有脚本接收 `--dnfs-config/--base-url/--target-url/--username/--timeout`，成功在 stdout 输出 `{"ok": true, ...}` JSON；失败 stderr 输出 `{"ok": false, "error": "..."}` 且退出码 1。完整参数与示例见 `references/scripts.md`。
+
+Agent 不再暴露内建 `dnfs_*` 工具；需要让 Agent 操作 dnfs 时，开启 workspace 与 shell 工具（或由操作者直接执行），让 Agent 先 `read_skill("pymybot-dnfs", "references/scripts.md")` 了解参数，再用经审批的 `shell` 运行上述脚本。脚本写入默认 dry-run，只有 `--apply` 才写远端。
 
 ## 典型配置骨架
 

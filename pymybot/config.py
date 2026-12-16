@@ -61,7 +61,7 @@ _SCHEMA = {
         "summary_keep_recent_turns": "int", "prompt_file": "str",
         "context_bytes": "int", "intent": "str", "sandbox": "str",
         "web": "bool", "search_endpoint": "str", "auto_stats": "bool",
-        "enable_dnfs": "bool", "dnfs_prompts": "str", "debug_tool_errors": "bool",
+        "dnfs_prompts": "str", "debug_tool_errors": "bool",
         "session_log": "bool", "enable_file_tools": "bool", "enable_shell": "bool",
         "workspace_dir": "str",
     },

@@ -264,6 +264,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `agent.dnfs_prompts` seeds `--dnfs-prompts`, and `agent.debug_tool_errors`
   is settable and persisted by the GUI.
 
+### Removed
+
+- **Agent built-in dnfs tools removed.** The Agent no longer exposes `dnfs_list`/`dnfs_read`/`dnfs_add`/`dnfs_update`/`dnfs_delete`; `--enable-dnfs`, `[agent].enable_dnfs`, the `enableDnfs` serve/GUI switch and the GUI dnfs-tools checkbox are gone. dnfs operations now go through the `pymybot-dnfs` skill and its executable `scripts/` helpers (run via shell/workspace or by the operator). dnfs prompt layers (`--dnfs-prompts`) and `--source dnfs` content loading are unchanged.
+
+
 ## [0.11.2] – 2026-12-13
 
 ### Added

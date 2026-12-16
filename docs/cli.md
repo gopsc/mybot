@@ -399,12 +399,7 @@ pymybot check --source dnfs --robot <robot-name>
 pymybot run   --source dnfs --robot <robot-name> --input <script-name>.mt
 ```
 
-The Agent can also read/write dnfs tree notes through `dnfs_list` / `dnfs_read` /
-`dnfs_add` / `dnfs_update` / `dnfs_delete` when started with `--enable-dnfs`
-(GUI **dnfs 工具** checkbox, or the `enableDnfs` serve parameter). Reads are
-unapproved; every add/update/delete calls the host approval prompt, and all
-results are treated as untrusted data. Writes need a logged-in owner
-(`[server].username` + `MYBOT_DNFS_PASSWORD`) and pass server-side moderation.
+The Agent has no built-in dnfs tools. To let the Agent operate dnfs, enable the operator-provided [`pymybot-dnfs`](../skills/pymybot-dnfs/SKILL.md) skill and a shell/workspace session; its `scripts/` helpers cover inspection, pull, push, cache preparation and prompt inspection. Writes still need a logged-in owner (`[server].username` + `MYBOT_DNFS_PASSWORD`) and the Target-Url relay, and running scripts is approval-gated by the shell/workspace tools.
 
 The Agent's own prompt layers can also live on dnfs. Pass
 `--dnfs-prompts <node-title-or-id>`; numbered child nodes load in
@@ -537,7 +532,6 @@ Agent mode is documented in the README. The important flags are:
 | `--workspace-dir DIR` | Enable bounded file tools inside `DIR`. |
 | `--enable-shell` | Enable the shell tool inside the workspace; protected prompts require usable bubblewrap, with no unisolated fallback. |
 | `--allow-actions` | Pre-approve action scripts/reads/captures for this session. |
-| `--enable-dnfs` | Expose dnfs tree-note tools `dnfs_list`/`dnfs_read`/`dnfs_add`/`dnfs_update`/`dnfs_delete`. Every add/update/delete requires host approval; connection uses `--dnfs-config` `[server]` (+ `MYBOT_DNFS_PASSWORD` to log in). |
 | `--debug-tool-errors` | Include a bounded, sanitized driver error reason on stderr and in the executed tool's receipt. Operator opt-in; may reveal driver text (secrets/user data). Default off. |
 | `--dnfs-prompts NODE` | Accepts an array of dnfs nodes (or a single id/title); numbered children compose in order **with no hash verification**, and the node owns its numbering. Runtime is read-only to the cloud; in-memory edits (incl. STATS) flush back on clean exit (needs `[server].username` + `MYBOT_DNFS_PASSWORD` and passes moderation). |
 | `--allow-file-writes` | Pre-approve file creation/editing. |

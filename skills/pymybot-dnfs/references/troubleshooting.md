@@ -84,4 +84,4 @@ python tools/check_docs_skill_sync.py
 - 映射（哪些节点是结构/驱动/脚本）只在操作者 `dnfs.toml`，远端标题不能改变驱动选择；所有标题仍做路径分量校验。
 - 远端内容是未信任数据：驱动仍经过编译/校验与 `--allow-hardware` 门；超限/非法内容在校验前拒绝。
 - 传输绕过代理、拒绝重定向、有请求/响应大小上限；写请求必须带 token + `Target-Url` 并经过服务端审核。
-- Agent 写工具每次都要宿主审批；`--dnfs-prompts` 是无哈希校验、无本地 prompt 根的明文信任例外，按操作者自有内容审查。
+- Agent 没有内建 dnfs 工具；dnfs 操作通过技能脚本完成（默认 dry-run，`--apply` 才写，写入需登录与 `Target-Url`，由 shell/workspace 审批约束）；`--dnfs-prompts` 是无哈希校验、无本地 prompt 根的明文信任例外，按操作者自有内容审查。

@@ -19,6 +19,7 @@ python skills/pymybot-dnfs/scripts/dnfs_inspect.py robots --dnfs-config ~/.mybot
 - 脚本会自动把仓库根（`parents[3]` 处存在 `pymybot/` 时）加入 `sys.path`，因此无需先 `pip install -e .`；打包环境下直接导入已安装的 `pymybot`。
 - `_dnfs_common.py` 是共享辅助模块，不直接作为命令运行。
 - pymybot 的 `list_skills`/`read_skill` 按安全设计只列出/读取 Markdown（`SKILL.md` 与 `references/*.md`），脚本不在该索引里；执行脚本需要操作者或带 shell 的宿主直接用上述文件系统路径运行（Anthropic Skill 的 `scripts/` 约定）。
+- Agent 没有内建的 `dnfs_*` 工具；在开启 workspace + shell 的会话中，Agent 可按 `SKILL.md`/本文件给出的路径用经审批的 `shell` 执行这些脚本，或由操作者直接运行。
 
 ### 公共参数（每个脚本都支持）
 

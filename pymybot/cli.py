@@ -436,9 +436,6 @@ def parser():
             command.add_argument("--camera-var", action="append", default=[], metavar="NAME", help="allow image capture from this declared Camera variable; repeatable")
             command.add_argument("--allow-actions", action="store_true",
                                  help="preapprove agent scripts/reads/capture for this session; does NOT imply --allow-hardware")
-            command.add_argument("--enable-dnfs", action="store_true",
-                                 help="expose dnfs tree-note tools (list/read/add/update/delete); writes always need approval. "
-                                      "Configure [server] in --dnfs-config (default: the runtime dnfs.toml)")
             command.add_argument("--debug-tool-errors", action="store_true",
                                  help="include a bounded, sanitized driver error reason on stderr and in the tool receipt; "
                                       "operator opt-in, may reveal driver text")
@@ -573,7 +570,7 @@ def _seed_defaults(settings, command, preset, agent_options=True):
                  "max_context_tokens", "context_reserve_tokens", "summarize_context",
                  "summary_target_tokens", "summary_keep_recent_turns", "prompt_file",
                  "context_bytes", "intent", "sandbox", "web", "search_endpoint",
-                 "enable_dnfs", "dnfs_prompts", "debug_tool_errors"):
+                 "dnfs_prompts", "debug_tool_errors"):
         if dest in agent:
             seed[dest] = agent[dest]
     # File tools and the shell both need a workspace. [agent].workspace_dir names
