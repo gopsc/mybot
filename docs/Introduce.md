@@ -255,7 +255,7 @@ pitch_var = "V"
 - 配置是纯数据，每个模型最多 32 条。`script` 和 `final` 都是相对 `.mt` 路径：本地相对于模型文件目录，dnfs 相对于该机器人下载的 `scripts` 根目录。拒绝绝对路径、`..`、反斜杠、URL 和可执行字段。找不到脚本时跳过该规则并显示原因。
 - 按键写法是 `Ctrl+1`、`F6`、`Ctrl+Shift+S`，最多 5 段。焦点在输入框或编辑器里时按键不会被抢；已被菜单项、控件快捷键（例如编辑器的 `F6`）或对话框占用的组合会被跳过。
 - 相机绑定只允许一条：视角相对初始角度或上次成功派发的角度，变化达到 `deadzone_deg` 才触发，且不快于 `throttle_ms`（20–2000 毫秒）。节流或忙时不会排队；条件允许后只派发当前角度。注入的 yaw/pitch 与 3D 视图的云台同一坐标系（度，`.3f` 文本），可以直接喂给头部 PTU 脚本，不需要再取反。
-- `camera_orbit` 规则要么写 `script`，要么设 `follow = true`（两者不能同时用）。`follow = true` 时不运行脚本，而由模拟世界直接把所选实例机身转向镜头方向：世界 yaw 取轨道 yaw 的相反数，因此 +Z 为正面的模型会面向镜头。该更新不占动作脚本运行槽，所以行走、攻击、转向等脚本以及编辑器或 Agent 动作运行期间也会继续旋转。follow 规则只接受 `throttle_ms` 和 `deadzone_deg`，拒绝 `script`、`vars`、`yaw_var`、`pitch_var`。示例：`event = "camera_orbit"`、`follow = true`、`throttle_ms = 40`、`deadzone_deg = 0.5`。
+- `camera_orbit` 规则要么写 `script`，要么设 `follow = true`（两者不能同时用）。`follow = true` 时不运行脚本，而由模拟世界直接把所选实例机身对齐到镜头观察方向（世界 `yaw = π - 轨道 yaw`）：人物面向镜头看的方向、镜头始终位于人物身后。该更新不占动作脚本运行槽，所以行走、攻击、转向等脚本以及编辑器或 Agent 动作运行期间也会继续旋转。follow 规则只接受 `throttle_ms` 和 `deadzone_deg`，拒绝 `script`、`vars`、`yaw_var`、`pitch_var`。示例：`event = "camera_orbit"`、`follow = true`、`throttle_ms = 40`、`deadzone_deg = 0.5`。
 - 按住一个按键只触发一次：系统的自动重复按键会被吞掉，不会每次重复都起一次运行。这是默认的 `mode = "press"`。
 - 需要连续动作时写 `mode = "keep"`：按住不放会反复执行 `script`，但**只有上一次动作结束后**才会起下一次，慢动作不会堆积；`script` 也可以是像游侠 `walk.mt` 那样 `@while(1==1)` 的持续循环脚本。**松开按键会立即取消当前正在运行的 `script`**，取消返回后立刻执行一次 `final`（若松开时本来空闲则立即执行），这样持续行走等循环动作会马上停下并由 `final` 把运动保持清零。`final` 必须和 `mode = "keep"` 一起用（配置字段名是 `final`，即松开后的 finish 脚本）。
 - 按住期间窗口失去焦点（例如 Alt+Tab 切走）会清除按住状态并取消正在运行的 `keep` 主脚本，但不执行 `final`——Qt 不会补发跨焦点的松开事件，避免在操作者背后启动动作。

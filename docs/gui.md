@@ -155,11 +155,11 @@ pitch_var = "V"
   the next dispatch uses only the current yaw/pitch. These one-shot variables
   are in degrees, in the orbit frame the 3D view's gimbal uses.
 - A `camera_orbit` rule either names `script` or sets `follow = true` (not both).
-  With `follow = true` the live simulator turns the selected instance's body
-  toward the camera direction directly: the world yaw mirrors the orbit yaw, so
-  a +Z-forward model faces the camera. The update does not use the action
-  script slot and therefore keeps rotating the body while walk/attack/turn
-  scripts ? including editor or agent actions ? are running. Follow rules
+  With `follow = true` the live simulator aligns the selected instance's body
+  with the camera view direction directly: the world yaw is `pi - orbit_yaw`,
+  so the camera stays behind the body as it orbits. The update does not use
+  the action script slot and therefore keeps rotating the body while
+  walk/attack/turn scripts ? including editor or agent actions ? are running. Follow rules
   accept only `throttle_ms` and `deadzone_deg`; `script`, `vars`, `yaw_var`
   and `pitch_var` are rejected. Example: `event = "camera_orbit"`,
   `follow = true`, `throttle_ms = 40`, `deadzone_deg = 0.5`.

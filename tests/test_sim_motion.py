@@ -172,25 +172,26 @@ def test_face_camera_sets_heading_rotates_linear_hold_and_clears_yaw_hold():
     motion = MotionSim(world, base=0x30)
     motion.i2c_write(0x30, [0x31, *_enc(0.5)])  # fixed 0.1 m step along +X
     assert world._motion_hold == pytest.approx((0.5, 0.0, 0.0))
-    # Orbit yaw 90 deg places the camera on +X; facing it maps to world -90 deg.
+    # Orbit yaw 90 deg places the camera on +X; keeping it behind the body
+    # aligns the hero's facing with the camera view (world yaw +90 deg).
     world.face_camera(90.0)
-    assert world.yaw == pytest.approx(-math.pi / 2, abs=1e-9)
-    assert world._motion_hold == pytest.approx((0.0, -0.5, 0.0), abs=1e-9)
+    assert world.yaw == pytest.approx(math.pi / 2, abs=1e-9)
+    assert world._motion_hold == pytest.approx((0.0, 0.5, 0.0), abs=1e-9)
     for _ in range(30):
         world.step(1 / 60)
     # The rotating body keeps the active linear hold's logical direction and
     # still completes exactly one fixed step.
     assert world.x == pytest.approx(0.0, abs=1e-6)
-    assert world.z == pytest.approx(-0.1, abs=1e-6)
+    assert world.z == pytest.approx(0.1, abs=1e-6)
     assert world._motion_hold is None
 
     motion.i2c_write(0x30, [0x35, *_enc(30.0)])
     assert world._motion_hold is not None
-    world.face_camera(-60.0)
-    assert world.yaw == pytest.approx(math.radians(60.0), abs=1e-9)
+    world.face_camera(60.0)
+    assert world.yaw == pytest.approx(2 * math.pi / 3, abs=1e-9)
     assert world._motion_hold is None
     world.step(1 / 60)
-    assert world.yaw == pytest.approx(math.radians(60.0), abs=1e-9)
+    assert world.yaw == pytest.approx(2 * math.pi / 3, abs=1e-9)
 
 
 def test_motion_device_is_bound_to_its_sim_bus_only():

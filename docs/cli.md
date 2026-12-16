@@ -493,7 +493,7 @@ without `jsonrpc`.
 | `agent.abort` | — | stop the Agent executor; closes an idle conversation |
 | `run` | `input`, optional `vars`, `timeout` | `outputs` for a direct robot session |
 | `gui.run` | absolute `.mt` `input`, `generation` from the active `gui.load`; optional absolute `structure`, `timeout`, `parallelDepth`, `parallelYield`, `parallelWait` | `outputs` from the active virtual GUI robot; concurrent operations and physical hardware are rejected |
-| `gui.camera` | `generation` from the active `gui.load`, `yaw` in the 3D orbit frame; optional `pitch` and `instance` | applies a `follow = true` camera-orbit rule by turning the selected simulator body toward the camera (`world yaw = -yaw`); unlike `gui.run` it keeps working while an action is running; physical hardware is rejected |
+| `gui.camera` | `generation` from the active `gui.load`, `yaw` in the 3D orbit frame; optional `pitch` and `instance` | applies a `follow = true` camera-orbit rule by aligning the selected simulator body with the camera view so the camera stays behind it (`world yaw = pi - yaw`); unlike `gui.run` it keeps working while an action is running; physical hardware is rejected |
 | `apply-sql` | `sql` | session mutation |
 | `sample` | `name`, optional `count`, `intervalMs`, `timeout` | `sample` notifications |
 | `sim.subscribe` | optional `intervalMs` (16–1000, default 66) | starts or keeps a throttled `sim.state` notification stream; returns `ok`, `intervalMs` |

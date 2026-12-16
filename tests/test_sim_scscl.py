@@ -498,11 +498,12 @@ def test_hero_structure_wires_sim_only_motion_drivers():
                             timeout=10)
         assert outputs and all(row["result"] == "OK" for row in outputs)
         world = robot.sim.world
-        # Hero +Z-forward frame alignment: logical forward maps onto the
-        # simulator +Z axis, and logical left yaw maps to negative world yaw.
+        # Hero +Z-forward frame alignment at the scene's starting heading
+        # (180 deg, facing -Z): logical forward maps onto the simulator -Z
+        # axis, and logical left yaw maps to negative world yaw.
         assert world._motion_hold is not None
         assert world.vx == pytest.approx(0.0, abs=0.02)
-        assert world.vz == pytest.approx(0.4, abs=0.02)
+        assert world.vz == pytest.approx(-0.4, abs=0.02)
         assert world._motion_hold[2] == pytest.approx(-math.radians(12.0), abs=0.02)
         assert robot.registry.require("motion").read()["forward"] == pytest.approx(0.4, abs=0.02)
         assert robot.registry.require("steer").read()["yaw_rate"] == pytest.approx(12.0, abs=0.05)
@@ -530,6 +531,17 @@ def test_hero_world_ships_motion_device_alongside_scscl_bus():
     assert rig.device("i2c", 0x30, "sim://hero") is not None
 
 
+def test_hero_starts_with_the_default_camera_behind_its_back():
+    spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
+    rig = build_rig_from_spec(spec, structure=SQL)
+    # The default orbit camera sits on +Z (orbit yaw 0) looking toward -Z and
+    # a world yaw of pi faces the hero along -Z, back toward the camera.
+    assert math.remainder(rig.world.yaw - math.pi, math.tau) == pytest.approx(0.0, abs=1e-9)
+    # The model default also faces away from that camera when loaded alone.
+    model = load_world_spec(ROOT / "demos" / "sim_hero" / "hero.toml")
+    assert math.remainder(model.state["yaw"] - math.pi, math.tau) == pytest.approx(0.0, abs=1e-9)
+
+
 def test_hero_camera_follow_rotates_during_walk_and_turn_holds():
     rig = build_rig_from_spec(_hero_scene("hero-camera-follow", 1.0), structure=SQL)
     world = rig.world
@@ -539,11 +551,12 @@ def test_hero_camera_follow_rotates_during_walk_and_turn_holds():
     for _ in range(120):
         world.step(dt)
     # While the continuous walk hold is active, a camera orbit event turns the
-    # body toward the camera and the walk keeps going along the new facing.
+    # body to match the camera view so the camera stays behind it, and the walk
+    # keeps going along the new facing.
     _run_hero_matrix(world, device, _loop_matrix(WALK), dt, motion)
     assert world._motion_hold is not None
     world.face_camera(90.0)
-    assert math.remainder(world.yaw + math.pi / 2, math.tau) == pytest.approx(0.0, abs=1e-9)
+    assert math.remainder(world.yaw - math.pi / 2, math.tau) == pytest.approx(0.0, abs=1e-9)
     start = (world.x, world.y, world.z, world.yaw)
     _run_hero_matrix(world, device, _loop_matrix(WALK), dt, motion)
     forward, side = _forward_side(world, start, start[3])
@@ -551,15 +564,16 @@ def test_hero_camera_follow_rotates_during_walk_and_turn_holds():
     assert abs(side) < 0.02
     assert math.remainder(world.yaw - start[3], math.tau) == pytest.approx(0.0, abs=1e-9)
     # A turn loop's yaw-rate hold is overridden by a mid-action camera event:
-    # the camera-facing heading is not spun away on the following ticks.
+    # the camera-behind heading is not spun away on the following ticks.
     _run_hero_matrix(world, device, _loop_matrix(TURN_LEFT), dt, motion)
     assert world._motion_hold is not None and abs(world._motion_hold[2]) > 1.0
-    world.face_camera(-45.0)
-    assert math.remainder(world.yaw - math.radians(45.0), math.tau) == pytest.approx(0.0, abs=1e-9)
+    world.face_camera(45.0)
+    expected = math.remainder(math.pi - math.radians(45.0), math.tau)
+    assert math.remainder(world.yaw - expected, math.tau) == pytest.approx(0.0, abs=1e-9)
     assert world._motion_hold is None or abs(world._motion_hold[2]) < 1e-12
     for _ in range(10):
         world.step(dt)
-    assert math.remainder(world.yaw - math.radians(45.0), math.tau) == pytest.approx(0.0, abs=1e-9)
+    assert math.remainder(world.yaw - expected, math.tau) == pytest.approx(0.0, abs=1e-9)
     _run_hero_script(world, device, STAND, dt, motion)
 
 

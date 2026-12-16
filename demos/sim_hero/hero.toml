@@ -117,6 +117,8 @@ joints = ["right_hip", "right_knee", "right_foot"]
 
 [state]
 y = 0.0
+# Face -Z by default so the default +Z orbit camera sits behind the hero.
+yaw = 3.141592653589793
 
 # Geometry used by the presentation-only world. Leg actions at the six SCSCL
 # servos animate the 3D model only; body movement is driven by the simulator-
@@ -293,9 +295,9 @@ key = "j"
 script = "hero/attack.mt"
 mode = "press"
 
-# Camera-orbit binding: the hero turns automatically toward the camera
-# direction while any action script is running. The simulator world applies
-# this directly (no script slot), so it works during walk/attack/turn actions.
+# Camera-orbit binding: the hero aligns with the camera view while any action
+# script is running, keeping the camera behind its back. The simulator world
+# applies this directly (no script slot), so it works during walk/attack/turn.
 [[events]]
 event = "camera_orbit"
 follow = true

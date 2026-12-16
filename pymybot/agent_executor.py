@@ -711,7 +711,9 @@ class RobotExecutor:
             for item in sim.world.instances)]
 
     def camera_follow(self, instance, yaw_deg):
-        """Turn a live scene body toward the camera for a follow binding.
+        """Align a live scene body with the camera view for a follow binding.
+
+        The camera stays behind the body; only the world orientation changes.
 
         Called from the serve event loop rather than the robot owner thread: it
         only checks executor state and applies a lock-protected world mutation,

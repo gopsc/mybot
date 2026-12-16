@@ -623,16 +623,17 @@ class SimWorld:
                         self._motion_distance_left = None
 
     def face_camera(self, camera_yaw_deg):
-        """Turn the body to face the 3D view camera's orbit yaw (degrees).
+        """Face the body away from the 3D view camera so it stays behind.
 
         The QML camera orbits the robot at ``cameraYawDeg``; at 0 it sits on +Z
-        looking toward the origin. Body world yaw uses the opposite sign from
-        that orbit frame, so facing the camera means ``world_yaw = -orbit_yaw``.
-        Any active body-frame linear hold rotates with the body so walking or
-        fixed steps keep their logical direction; an active yaw-rate hold is
-        cleared so the new facing is not immediately spun away by the next tick.
+        looking toward the origin. Matching the body's forward vector to the
+        camera view direction keeps the camera behind the character, so
+        ``world_yaw = pi - orbit_yaw``. Any active body-frame linear hold
+        rotates with the body so walking or fixed steps keep their logical
+        direction; an active yaw-rate hold is cleared so the new facing is not
+        immediately spun away by the next tick.
         """
-        target = math.remainder(-math.radians(float(camera_yaw_deg)), math.tau)
+        target = math.remainder(math.pi - math.radians(float(camera_yaw_deg)), math.tau)
         with self._lock:
             delta = target - self.yaw
             self.yaw = target

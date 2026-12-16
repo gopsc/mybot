@@ -283,7 +283,7 @@ def test_gui_camera_follow_turns_hero_while_action_script_is_busy(tmp_path, clie
     reply = client.call("gui.camera", {"generation": 1, "instance": "hero",
                                        "yaw": 90.0, "pitch": -8.0})
     assert reply["ok"] is True
-    assert reply["yaw"] == pytest.approx(-1.570796, abs=1e-5)
+    assert reply["yaw"] == pytest.approx(1.570796, abs=1e-5)
     deadline = time.monotonic() + 5
     while True:
         remaining = deadline - time.monotonic()
@@ -291,7 +291,7 @@ def test_gui_camera_follow_turns_hero_while_action_script_is_busy(tmp_path, clie
         message = client.notes.pop(0) if client.notes else client.next(remaining)
         if message.get("method") == "sim.state":
             pose = message["params"]["pose"]
-            if abs(pose["yaw"] + 1.5708) < 0.05:
+            if abs(pose["yaw"] - 1.5708) < 0.05:
                 break
     # The action slot is still occupied by the infinite walk loop.
     assert client.error("gui.run", dict(args, timeout=5))["code"] == serve.BUSY

@@ -13,10 +13,10 @@ optional ``final`` action runs once the cancelled run returns. The rule is
 still data — the state machine lives in the GUI dispatcher.
 
 A ``camera_orbit`` rule either runs a script with the live camera yaw/pitch
-injected, or sets ``follow = true`` to turn the simulated body toward the
-camera direction directly (without a script). The follow action is applied by
-the simulator world, so it keeps working while another action script is
-running.
+injected, or sets ``follow = true`` to align the simulated body with the
+camera view directly (without a script), keeping the camera behind it. The
+follow action is applied by the simulator world, so it keeps working while
+another action script is running.
 """
 from __future__ import annotations
 

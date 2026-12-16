@@ -53,10 +53,12 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   backward); bound to `s` with `mode = "keep"` and `final = "hero/stand.mt"`.
 - **Hero camera-follow binding.** `hero.toml` now declares a `camera_orbit`
   rule with `follow = true` (`throttle_ms = 40`, `deadzone_deg = 0.5`): dragging
-  the 3D view turns the hero toward the camera direction by updating the world
-  yaw directly (mirroring the orbit yaw, so a +Z-forward model faces the
-  camera). Camera `follow = true` rules are native world updates rather than
-  one-shot MT runs, so they keep rotating the body while walk/attack/turn
+  the 3D view aligns the hero with the camera view direction by updating the
+  world yaw directly (`pi - orbit_yaw`), so the camera stays behind the body
+  and sees its back. `hero_world.toml` starts the hero at `yaw_deg = 180` (and
+  the model state matches), so the default +Z orbit camera begins behind the
+  hero at launch. Camera `follow = true` rules are native world updates rather
+  than one-shot MT runs, so they keep rotating the body while walk/attack/turn
   scripts or editor/agent actions are running. Added the `gui.camera` RPC and
   the `follow` binding field; a `camera_orbit` rule now takes either `script`
   or `follow = true`.

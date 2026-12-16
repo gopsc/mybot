@@ -40,9 +40,10 @@
     前进、侧向和偏航全部归零。
 - **镜头跟随绑定**：`hero.toml` 声明一条 `event = "camera_orbit"`、
   `follow = true` 的绑定（`throttle_ms = 40`、`deadzone_deg = 0.5`）。拖动 GUI 的
-  3D 视角时，人物会自动转向镜头方向（世界 `yaw = -CAM_YAW`，镜头在 0° 时 +Z 正面
-  朝向镜头）；该转向由模拟世界直接应用，不占动作脚本运行槽，因此无论正在行走、
-  后退、转向还是持矛突刺，人物都会继续随镜头旋转。
+  3D 视角时，人物会自动对齐镜头观察方向（世界 `yaw = 180° - CAM_YAW`），镜头始终
+  位于人物身后、看到人物背面；`hero_world.toml` 的游侠初始 `yaw_deg = 180`，因此
+  默认 +Z 镜头一开始就在主角身后。该转向由模拟世界直接应用，不占动作脚本运行槽，
+  因此无论正在行走、后退、转向还是持矛突刺，人物都会继续随镜头旋转。
 
 ## 文件
 
@@ -56,7 +57,7 @@
 | `scripts/right-turn.mt` | `@while(1==1)` 持续右转循环：20 行 × 60 ms 交替抬膝视觉（右腿先抬，无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = -100°/s`（按键 `d`，keep 松开停止） |
 | `scripts/attack.mt` | 持矛突刺纯视觉动作（按键 `j`），不改机身位姿 |
 | `scripts/stand.mt` | 回中立站姿并清除 motion / steer 保持（按键 `Space`） |
-| `../hero_world.toml` | 场景入口：游侠主实例 + 蜘蛛挂载实例（`yaw_deg = 0`，`stand_height = 0.88`） |
+| `../hero_world.toml` | 场景入口：游侠主实例（`yaw_deg = 180`，默认镜头位于身后）+ 蜘蛛挂载实例（`stand_height = 0.88`） |
 
 ## 运行（本地文件系统）
 
@@ -84,6 +85,6 @@ python -m pymybot gui --source filesystem \
   --module-path tests/fixtures/basic
 ```
 
-事件绑定为：`w` 前进、`s` 后退、`a`/`d` 左右转、`j` 持矛攻击、`Space` 回中站立；拖动 3D 视角会通过 `camera_orbit` 的 `follow = true` 绑定让游侠自动转向镜头方向。
+事件绑定为：`w` 前进、`s` 后退、`a`/`d` 左右转、`j` 持矛攻击、`Space` 回中站立；拖动 3D 视角会通过 `camera_orbit` 的 `follow = true` 绑定让游侠对齐镜头观察方向（镜头保持在身后）。
 旧版含 `[physics.biped]` / `backend = "mujoco"` 的模型或场景会被世界校验器
 明确拒绝；请使用本目录更新后的文件。
