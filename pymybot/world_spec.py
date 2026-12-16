@@ -323,6 +323,17 @@ class MonsterSpec:
 
 
 @dataclass(frozen=True)
+class AuraSpec:
+    """Timed visual aura/halo emitted by an actor after a delay."""
+
+    delay: float = 10.0
+    duration: float = 4.0
+    radius: float = 0.8
+    color: str = "amber"
+    intensity: float = 2.0
+
+
+@dataclass(frozen=True)
 class ModelInstance:
     id: str
     position: tuple[float, float, float]
@@ -334,6 +345,7 @@ class ModelInstance:
     role: str = "prop"
     monster: MonsterSpec = field(default_factory=MonsterSpec)
     collision_radius: float | None = None
+    aura: AuraSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -377,6 +389,30 @@ def _parse_monster(raw, where, *, base=None):
     return replace(base, **changes)
 
 
+def _parse_aura(raw, where, *, base=None):
+    table = _require_table(raw, where)
+    _reject_unknown(table, ("delay", "duration", "radius", "color", "intensity"), where)
+    base = AuraSpec() if base is None else base
+    changes = {}
+    if "delay" in table:
+        changes["delay"] = _number(table["delay"], f"{where}.delay", minimum=0.0, maximum=86400.0)
+    if "duration" in table:
+        changes["duration"] = _number(table["duration"], f"{where}.duration",
+                                      minimum=0.1, maximum=86400.0)
+    if "radius" in table:
+        changes["radius"] = _number(table["radius"], f"{where}.radius", minimum=0.05, maximum=100.0)
+    if "intensity" in table:
+        changes["intensity"] = _number(table["intensity"], f"{where}.intensity",
+                                       minimum=0.0, maximum=20.0)
+    if "color" in table:
+        color = table["color"]
+        if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            changes["color"] = color.lower()
+        else:
+            changes["color"] = _enum(color, COLOR_NAMES, f"{where}.color")
+    return replace(base, **changes)
+
+
 @dataclass(frozen=True)
 class WorldSpec:
     """A parsed world: the body it simulates and the devices it exposes."""
@@ -402,6 +438,7 @@ class WorldSpec:
     role: str = "prop"
     monster: MonsterSpec = field(default_factory=MonsterSpec)
     collision_radius: float | None = None
+    aura: AuraSpec | None = None
 
 
 # ---------------------------------------------------------------- parsing
@@ -409,7 +446,7 @@ class WorldSpec:
 _TOP_LEVEL_KEYS = ("spec_version", "name", "seed", "description", "dt",
                    "limits", "state", "physics", "joints", "legs", "devices",
                    "bindings", "props", "camera", "view", "instances", "primary", "events", "weather",
-                   "role", "monster", "collision_radius")
+                   "role", "monster", "collision_radius", "aura")
 _SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "dt",
                "physics", "view", "props", "weather")
 _ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
@@ -1164,7 +1201,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
         label = f"{where}[{index}]"
         instance = _require_table(raw_instance, label)
         _reject_unknown(instance, ("id", "model", "position", "yaw_deg", "scale", "structure",
-                                   "role", "monster", "collision_radius"), label)
+                                   "role", "monster", "collision_radius", "aura"), label)
         ident = _name(instance.get("id"), f"{label}.id")
         if ident in ids:
             raise WorldSpecError(f"{where} has duplicate id {ident!r}")
@@ -1180,6 +1217,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
             _number(instance["collision_radius"], f"{label}.collision_radius",
                     minimum=0.0, maximum=100.0)
             if "collision_radius" in instance else None)
+        aura_raw = instance.get("aura") if "aura" in instance else None
         structure = None
         if "structure" in instance:
             if ident == primary:
@@ -1188,7 +1226,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
             if structure_resolver is None:
                 raise WorldSpecError(f"{label}.structure requires a local filesystem world")
         placements.append((ident, model, position, yaw, scale, structure, role, monster_raw,
-                           collision_radius, label))
+                           collision_radius, aura_raw, label))
     if primary is not None and primary not in ids:
         raise WorldSpecError(f"world spec.primary references unknown instance {primary!r}")
     if placements and resolver is None:
@@ -1205,7 +1243,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
     result = []
     raw_models = {}
     for (ident, model, position, yaw, scale, structure, raw_role, monster_raw,
-         raw_radius, label) in placements:
+         raw_radius, aura_raw, label) in placements:
         active = ident == primary
         key = (model, active)
         if key not in models:
@@ -1236,8 +1274,12 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
                 raise WorldSpecError(f"{label}.role: monster requires a model with a motion device")
         collision_radius = (raw_radius if raw_radius is not None
                             else (source_spec.collision_radius if source_spec is not None else None))
+        base_aura = source_spec.aura if source_spec is not None else None
+        aura = (_parse_aura(aura_raw, f"{label}.aura", base=base_aura)
+                if aura_raw is not None else base_aura)
         item = ModelInstance(ident, position, yaw, parts, source_spec, scale, structure,
-                             role=role, monster=monster, collision_radius=collision_radius)
+                             role=role, monster=monster, collision_radius=collision_radius,
+                             aura=aura)
         if structure is not None:
             if source_spec is None:
                 raise WorldSpecError(f"instance {ident!r}: structure requires a complete robot spec")
@@ -1465,6 +1507,7 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
                        primary=primary, weather=weather, scale=scale,
                        role=active.role, monster=active.monster,
                        collision_radius=active.collision_radius,
+                       aura=active.aura,
                        instances=tuple(instance for instance in instances if instance.id != primary))
     dt = _number(document.get("dt", 1.0 / 60.0), "world spec.dt", minimum=1e-6, maximum=0.1)
 
@@ -1518,12 +1561,13 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         _number(document["collision_radius"], "world spec.collision_radius",
                 minimum=0.0, maximum=100.0)
         if "collision_radius" in document else None)
+    aura = _parse_aura(document["aura"], "world spec.aura") if "aura" in document else None
     shape = BodyShape(joints=joints, legs=legs, physics=physics)
     return WorldSpec(name=name, seed=seed, description=description, dt=dt, limits=limits,
                       state=state, shape=shape, devices=devices, bindings=bindings,
                       props=props, camera=camera, view=view, instances=instances, events=events,
                       weather=weather, role=role, monster=monster,
-                      collision_radius=collision_radius)
+                      collision_radius=collision_radius, aura=aura)
 
 
 # ------------------------------------------------------- structure topology

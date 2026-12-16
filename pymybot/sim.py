@@ -14,9 +14,9 @@ import time
 from dataclasses import dataclass, field, replace
 
 from .security import SecurityError, read_file
-from .world_spec import (MONSTER_TARGET_ROLES, BindingSpec, BodyShape, CameraSpec, DeviceSpec,
-                         JointSpec, LegSpec, MonsterSpec, PhysicsSpec, PropSpec, ViewSpec,
-                         WeatherSpec, WorldSpec, WorldSpecError, apply_structure,
+from .world_spec import (MONSTER_TARGET_ROLES, AuraSpec, BindingSpec, BodyShape, CameraSpec,
+                         DeviceSpec, JointSpec, LegSpec, MonsterSpec, PhysicsSpec, PropSpec,
+                         ViewSpec, WeatherSpec, WorldSpec, WorldSpecError, apply_structure,
                          validate_topology)
 
 MAX_JOINTS = 16
@@ -353,6 +353,20 @@ class _SceneCollider:
     movable: bool = False
 
 
+@dataclass
+class _AuraActor:
+    """One timed aura source attached to a primary, child or static instance."""
+
+    ident: str
+    spec: AuraSpec
+    world: "SimWorld | None" = None
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    half_height: float = 0.1
+    primary: bool = False
+
+
 def _footprint_radius(view=None, parts=None):
     """Horizontal footprint radius in metres from visual primitive bounds.
 
@@ -393,6 +407,36 @@ def _instance_collision_radius(item):
     return base * float(item.scale or 1.0)
 
 
+def _view_height(view=None, parts=None):
+    """Approximate visible model height in metres from primitive bounds."""
+    height = 0.0
+    entries = []
+    if view is not None:
+        entries.extend(part for name, part in (view.parts or {}).items() if name != "floor")
+        entries.extend((view.articulated_parts or {}).values())
+    if parts:
+        entries.extend(part for name, part in parts.items() if name != "floor")
+    for part in entries:
+        if not isinstance(part, dict) or not part.get("primitive"):
+            continue
+        position = part.get("position") or (0.0, 0.0, 0.0)
+        scale = part.get("scale") or (1.0, 1.0, 1.0)
+        try:
+            y = abs(float(position[1])) + abs(float(scale[1])) * 0.05
+        except (IndexError, TypeError, ValueError):
+            continue
+        if y > height:
+            height = y
+    return height
+
+
+def _aura_rgb(color):
+    if isinstance(color, str) and color.startswith("#") and len(color) == 7:
+        return tuple(int(color[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+    red, green, blue = palette_rgb(color)
+    return (red / 255.0, green / 255.0, blue / 255.0)
+
+
 @dataclass
 class SimWorld:
     """A small deterministic world: pose, joint targets and a gimbal.
@@ -431,6 +475,7 @@ class SimWorld:
     instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _monster_agents: list = field(default_factory=list, init=False, repr=False, compare=False)
     _colliders: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _aura_actors: list = field(default_factory=list, init=False, repr=False, compare=False)
     # (vx, vz, yaw_rate) commanded by a sim-only MotionSim. The hold stays
     # active until the script writes zero to the same axis, or (for linear
     # motion) until the fixed step distance has been travelled.
@@ -599,6 +644,51 @@ class SimWorld:
         """Install the scene's horizontal circle colliders (built once by the rig builder)."""
         with self._lock:
             self._colliders = list(colliders)
+
+    def configure_auras(self, actors=()):
+        """Install the scene's timed aura emitters (built once by the rig builder)."""
+        with self._lock:
+            self._aura_actors = list(actors)
+
+    def _active_auras(self):
+        if not self._aura_actors:
+            return []
+        now = self.t
+        result = []
+        for actor in self._aura_actors:
+            delay, duration = actor.spec.delay, actor.spec.duration
+            if actor.spec.intensity <= 0.0:
+                continue
+            if now < delay or now >= delay + duration:
+                continue
+            progress = max(0.0, min(1.0, (now - delay) / duration))
+            if actor.world is not None:
+                world = actor.world
+                with world._lock:
+                    x, z = world.x, world.z
+                    root_y = world.y - (world.shape.physics.stand_height
+                                        if world.shape.legs else 0.0)
+                    y = root_y + actor.half_height
+            else:
+                x, y, z = actor.x, actor.y, actor.z
+            color = actor.spec.color
+            if color.startswith("#"):
+                color_hex = color.lower()
+            else:
+                red8, green8, blue8 = palette_rgb(color)
+                color_hex = f"#{red8:02x}{green8:02x}{blue8:02x}"
+            red, green, blue = _aura_rgb(color)
+            result.append({
+                "id": actor.ident,
+                "x": round(x, 4), "y": round(y, 4), "z": round(z, 4),
+                "radius": round(actor.spec.radius, 4),
+                "color": color_hex,
+                "r": round(red, 4), "g": round(green, 4), "b": round(blue, 4),
+                "intensity": round(actor.spec.intensity, 4),
+                "progress": round(progress, 4),
+                "primary": bool(actor.primary),
+            })
+        return result
 
     def _resolve_collisions(self):
         """Keep actors and static scene props from overlapping on the XZ plane.
@@ -1104,6 +1194,7 @@ class SimWorld:
                        "pitch": gimbal.get("gimbal_pitch", 0.0)},
             "objects": self._objects(),
             "scene": self.scene(),
+            **({"auras": auras} if (auras := self._active_auras()) else {}),
             **({"instance_joints": self.instance_joints(),
                 "instance_world_poses": self._instance_world_poses()}
                if self.instance_worlds else {}),
@@ -1902,6 +1993,30 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
                                             x=float(prop.position[0]), z=float(prop.position[2]),
                                             movable=False))
     world.configure_colliders(colliders)
+    aura_actors = []
+    if spec.aura is not None:
+        height = _view_height(view=spec.view) or float(spec.shape.physics.stand_height)
+        aura_actors.append(_AuraActor(spec.primary or "primary", spec.aura, world=world,
+                                      half_height=max(0.02, height * 0.5), primary=True))
+    for item in spec.instances:
+        if item.aura is None:
+            continue
+        entry = rig.instances.get(item.id)
+        if entry is not None:
+            child = entry[2]
+            world_view = child.world.view or (item.source_spec.view if item.source_spec else None)
+            height = _view_height(view=world_view)
+            aura_actors.append(_AuraActor(item.id, item.aura, world=child.world,
+                                          half_height=max(0.02, height * float(item.scale or 1.0) * 0.5)))
+        else:
+            height = (_view_height(view=item.source_spec.view)
+                      if item.source_spec is not None else _view_height(parts=item.parts))
+            height = max(0.02, height * float(item.scale or 1.0))
+            aura_actors.append(_AuraActor(item.id, item.aura,
+                                          x=float(item.position[0]),
+                                          y=float(item.position[1]) + height * 0.5,
+                                          z=float(item.position[2])))
+    world.configure_auras(aura_actors)
     world.configure_monsters(agents, primary_id=spec.primary or "", primary_role=spec.role)
     return rig
 

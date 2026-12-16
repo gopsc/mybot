@@ -802,3 +802,106 @@ def test_camera_pivot_teleport_aligns_at_once(monkeypatch):
         assert recorder.values["cameraFollowX"] == pytest.approx(5000.0)
     finally:
         widget.close()
+
+
+def test_set_scene_publishes_auras_and_primary_id(monkeypatch):
+    widget, recorder = _patched_scene(monkeypatch)
+    aura = {"id": "fuxi", "primary": True, "x": 0.0, "y": 0.8, "z": 0.0,
+            "radius": 0.8, "color": "#ffbe5a", "r": 1.0, "g": 0.7451,
+            "b": 0.3529, "intensity": 2.2, "progress": 0.25}
+    frame = _scene_snapshot()
+    frame["auras"] = [aura]
+    try:
+        widget.set_scene(frame)
+        assert recorder.values["auras"] == [aura]
+        assert recorder.values["primaryAuraId"] == "fuxi"
+        frame.pop("auras")
+        widget.set_scene(frame)
+        assert recorder.values["auras"] == []
+        assert recorder.values["primaryAuraId"] == ""
+    finally:
+        widget.close()
+
+
+def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    from pymybot.gui.scene3d import _QML, RobotScene3D
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import load_world_spec
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    demo = Path(__file__).resolve().parents[1] / "demos" / "sim_fuxi"
+    rig = build_rig_from_spec(load_world_spec(demo / "fuxi.toml"),
+                              structure=(demo / "fuxi.sql").read_text(encoding="utf-8"))
+    view = RobotScene3D()
+    monkeypatch.setattr(view, "_set", root.setProperty)
+
+    def material_of(node):
+        for child in node.children():
+            if "Material" in child.metaObject().className():
+                return child
+        raise AssertionError("no material on articulated part")
+
+    try:
+        rig.world.t = 9.9
+        assert view.set_scene(rig.snapshot())
+        app.processEvents()
+        assert root.findChild(QObject, "aura-primary") is None
+        hand = root.findChild(QObject, "articulated-left_hand")
+        assert material_of(hand).property("emissiveFactor").x() == pytest.approx(0.0)
+
+        rig.world.t = 10.5
+        snapshot = rig.snapshot()
+        aura = snapshot["auras"][0]
+        assert aura["progress"] == pytest.approx(0.125)
+        assert view.set_scene(snapshot)
+        app.processEvents()
+        node = root.findChild(QObject, "aura-primary")
+        assert node is not None and node.property("visible")
+        light = root.findChild(QObject, "auraLight-primary")
+        assert light is not None
+        assert light.property("color").name() == aura["color"]
+        assert light.property("brightness") == pytest.approx(aura["intensity"] * 1.6)
+        assert light.property("quadraticFade") == pytest.approx(4.0 / aura["radius"] ** 2)
+        assert root.findChild(QObject, "auraGlow-primary") is not None
+        assert root.findChild(QObject, "auraRing-primary") is not None
+        pool = root.findChild(QObject, "auraPool-primary")
+        halo_radius = aura["radius"] * (0.25 + 0.75 * aura["progress"])
+        assert pool.property("scale").x() == pytest.approx(20 * halo_radius)
+        glow = material_of(hand).property("emissiveFactor")
+        assert (glow.x(), glow.y(), glow.z()) == pytest.approx(
+            (aura["r"] * aura["intensity"], aura["g"] * aura["intensity"],
+             aura["b"] * aura["intensity"]), rel=1e-3)
+
+        rig.world.t = 13.0
+        late = rig.snapshot()
+        late_aura = late["auras"][0]
+        fade = (1.0 - late_aura["progress"]) / 0.45
+        assert view.set_scene(late)
+        app.processEvents()
+        assert root.findChild(QObject, "auraLight-primary").property("brightness") == pytest.approx(
+            aura["intensity"] * fade * 1.6, rel=1e-2)
+        late_glow = material_of(hand).property("emissiveFactor")
+        assert late_glow.x() == pytest.approx(
+            aura["r"] * aura["intensity"] * fade, rel=1e-2)
+
+        rig.world.t = 14.1
+        expired = rig.snapshot()
+        assert "auras" not in expired
+        assert view.set_scene(expired)
+        app.processEvents()
+        assert root.findChild(QObject, "aura-primary") is None
+        assert material_of(hand).property("emissiveFactor").x() == pytest.approx(0.0, abs=1e-6)
+    finally:
+        view.close()
+        root.deleteLater()

@@ -691,6 +691,11 @@ class RobotScene3D(QWidget):
                 transforms[item["id"]] = _articulated_transforms(
                     nodes, {"joints": angles.get(item["id"]), "t": state.get("t", 0.0)})
         ok = self._set("instancePartTransforms", transforms) and ok
+        auras = list(state.get("auras") or [])
+        ok = self._set("auras", auras) and ok
+        primary_aura = next((aura.get("id", "") for aura in auras
+                             if isinstance(aura, dict) and aura.get("primary")), "")
+        ok = self._set("primaryAuraId", primary_aura) and ok
         return self._apply_scene_pose(state, values, ok)
 
     def _describe_scene(self, scene, legs):

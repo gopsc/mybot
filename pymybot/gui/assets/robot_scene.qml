@@ -79,10 +79,14 @@ View3D {
     }
     component PartMaterial: PrincipledMaterial {
         property var surface: null
+        property string auraKey: view.primaryAuraId
+        property var auraMap: view.auras
+        readonly property vector3d glowVector: view.auraGlow(auraKey, auraMap)
         readonly property string mapSource: surface ? surface.texture || "" : ""
         property color fallbackColor: "#ffffff"
         baseColor: mapSource ? "#ffffff" : fallbackColor
         baseColorMap: mapSource ? imageMap : null
+        emissiveFactor: glowVector
         Texture {
             id: imageMap
             objectName: mapSource ? "partTexture" : ""
@@ -99,6 +103,36 @@ View3D {
     property var instancePartTransforms: ({})
     property var sceneInstances: []
     property var instancePoses: ({})
+    property var auras: []
+    property string primaryAuraId: ""
+    function auraEnvelope(progress) {
+        var p = Math.max(0, Math.min(1, Number(progress || 0)))
+        return Math.max(0, Math.min(1, p / 0.08)) * Math.max(0, Math.min(1, (1 - p) / 0.45))
+    }
+    function auraInfo(id, list) {
+        if (!list) return null
+        for (var i = 0; i < list.length; ++i) {
+            var a = list[i]
+            if (a && a.id === id) {
+                return { id: a.id, color: a.color || "#ffd166",
+                         r: a.r === undefined ? 1 : Number(a.r),
+                         g: a.g === undefined ? 1 : Number(a.g),
+                         b: a.b === undefined ? 1 : Number(a.b),
+                         amount: view.auraEnvelope(a.progress),
+                         intensity: a.intensity === undefined ? 1 : Number(a.intensity),
+                         progress: Number(a.progress || 0),
+                         radius: a.radius === undefined ? 0.8 : Number(a.radius),
+                         x: Number(a.x || 0), y: Number(a.y || 0.2), z: Number(a.z || 0) }
+            }
+        }
+        return null
+    }
+    function auraGlow(id, list) {
+        var a = view.auraInfo(id, list)
+        if (!a) return Qt.vector3d(0, 0, 0)
+        var k = Math.min(2.5, Math.max(0, a.intensity)) * a.amount
+        return Qt.vector3d(a.r * k, a.g * k, a.b * k)
+    }
     function worldPoint(p) { return Qt.vector3d(1000*p[0], 1000*p[1], 1000*p[2]) }
     function worldRotation(q) { return Qt.quaternion(q[0], q[1], q[2], q[3]) }
     // The grid the floor is drawn with, in scene millimetres. A world that
@@ -698,6 +732,7 @@ View3D {
     // this repeater alone.
     component ScenePart: SurfaceModel {
         required property var modelData
+        property string auraId: ""
         readonly property var partPoses: modelData.instanceId
                                          && Object.prototype.hasOwnProperty.call(view.instancePartTransforms, modelData.instanceId)
                                          ? view.instancePartTransforms[modelData.instanceId] : null
@@ -713,6 +748,7 @@ View3D {
         scale: view.propScale(modelData.sx, modelData.sy, modelData.sz)
         materials: PartMaterial {
             surface: modelData
+            auraKey: modelData.instanceId || auraId
             fallbackColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
             metalness: 0.1
             roughness: 0.85
@@ -721,7 +757,7 @@ View3D {
 
     Repeater3D {
         model: view.sceneParts
-        delegate: ScenePart {}
+        delegate: ScenePart { auraId: view.primaryAuraId }
     }
 
     Repeater3D {
@@ -763,7 +799,113 @@ View3D {
                                            Math.sin(modelData.yaw * Math.PI / 360), 0)
             Repeater3D {
                 model: instanceRoot.modelData.parts
-                delegate: ScenePart {}
+                delegate: ScenePart { auraId: instanceRoot.modelData.id }
+            }
+        }
+    }
+
+    // Timed actor auras: a point light illuminates the scene, a translucent
+    // glow sphere surrounds the body, and a floor pool plus segmented halo ring
+    // expand and fade with the simulation-driven progress.
+    // Fixed slots keep delegate bindings live as the snapshot's active aura list
+    // changes; slots without an entry stay hidden and unlit.
+    Repeater3D {
+        model: 32
+        delegate: Node {
+            id: auraRoot
+            required property int index
+            readonly property var auraData: index < view.auras.length ? view.auras[index] : null
+            readonly property string auraId: auraData ? (auraData.id || "") : ""
+            readonly property real progress: auraData ? Number(auraData.progress || 0) : 0
+            readonly property real amount: auraData ? view.auraEnvelope(progress) : 0
+            readonly property real intensity: auraData && auraData.intensity !== undefined
+                                              ? Number(auraData.intensity) : 0
+            readonly property real strength: Math.min(1, Math.max(0, intensity)) * amount
+            readonly property real radius: auraData && auraData.radius !== undefined
+                                           ? Number(auraData.radius) : 0.8
+            readonly property real auraX: auraData ? Number(auraData.x || 0) : 0
+            readonly property real auraY: auraData && auraData.y !== undefined
+                                          ? Number(auraData.y) : 0.2
+            readonly property real auraZ: auraData ? Number(auraData.z || 0) : 0
+            readonly property real red: auraData && auraData.r !== undefined ? Number(auraData.r) : 1
+            readonly property real green: auraData && auraData.g !== undefined ? Number(auraData.g) : 1
+            readonly property real blue: auraData && auraData.b !== undefined ? Number(auraData.b) : 1
+            readonly property color auraColor: auraData && auraData.color ? auraData.color : "#ffd166"
+            readonly property real haloRadius: radius * (0.25 + 0.75 * progress)
+            readonly property real glowRadius: Math.max(0.06, radius * 0.30)
+            objectName: "aura-" + auraId
+            visible: auraData !== null && strength > 0.001
+            position: view.propPosition(auraX, 0.0, auraZ)
+            PointLight {
+                objectName: "auraLight-" + auraRoot.auraId
+                position: Qt.vector3d(0, auraRoot.auraY * 1000, 0)
+                color: auraRoot.auraColor
+                brightness: Math.max(0, auraRoot.intensity * auraRoot.amount * 1.6)
+                constantFade: 1.0
+                linearFade: 0.0
+                quadraticFade: 4.0 / Math.max(0.01, auraRoot.radius * auraRoot.radius)
+                castsShadow: false
+            }
+            Model {
+                objectName: "auraGlow-" + auraRoot.auraId
+                source: "#Sphere"
+                position: Qt.vector3d(0, auraRoot.auraY * 1000, 0)
+                scale: Qt.vector3d(20 * auraRoot.glowRadius, 20 * auraRoot.glowRadius,
+                                   20 * auraRoot.glowRadius)
+                castsShadows: false
+                materials: PrincipledMaterial {
+                    lighting: PrincipledMaterial.NoLighting
+                    baseColor: auraRoot.auraColor
+                    emissiveFactor: Qt.vector3d(auraRoot.red * 1.6, auraRoot.green * 1.6,
+                                                auraRoot.blue * 1.6)
+                    opacity: 0.14 * auraRoot.strength
+                    alphaMode: PrincipledMaterial.Blend
+                    cullMode: Material.NoCulling
+                }
+            }
+            Model {
+                objectName: "auraPool-" + auraRoot.auraId
+                source: "#Cylinder"
+                position: Qt.vector3d(0, 2, 0)
+                scale: Qt.vector3d(20 * auraRoot.haloRadius, 0.02, 20 * auraRoot.haloRadius)
+                castsShadows: false
+                receivesShadows: false
+                materials: PrincipledMaterial {
+                    lighting: PrincipledMaterial.NoLighting
+                    baseColor: auraRoot.auraColor
+                    emissiveFactor: Qt.vector3d(auraRoot.red, auraRoot.green, auraRoot.blue)
+                    opacity: 0.10 * auraRoot.strength
+                    alphaMode: PrincipledMaterial.Blend
+                    cullMode: Material.NoCulling
+                }
+            }
+            Node {
+                objectName: "auraRing-" + auraRoot.auraId
+                Repeater3D {
+                    model: 16
+                    delegate: Model {
+                        required property int index
+                        readonly property real angle: index * Math.PI * 2 / 16
+                        readonly property real radiusMm: auraRoot.haloRadius * 1000
+                        readonly property real arcMm: 2 * Math.PI * radiusMm / 16 * 1.35
+                        source: "#Cube"
+                        position: Qt.vector3d(Math.cos(angle) * radiusMm, 6,
+                                             Math.sin(angle) * radiusMm)
+                        eulerRotation.y: -angle * 180 / Math.PI - 90
+                        scale: Qt.vector3d(arcMm / 100, 0.06,
+                                           Math.max(0.08, auraRoot.radius * 0.12))
+                        castsShadows: false
+                        materials: PrincipledMaterial {
+                            lighting: PrincipledMaterial.NoLighting
+                            baseColor: auraRoot.auraColor
+                            emissiveFactor: Qt.vector3d(auraRoot.red * 1.8, auraRoot.green * 1.8,
+                                                        auraRoot.blue * 1.8)
+                            opacity: 0.72 * auraRoot.strength
+                            alphaMode: PrincipledMaterial.Blend
+                            cullMode: Material.NoCulling
+                        }
+                    }
+                }
             }
         }
     }

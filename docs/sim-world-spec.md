@@ -71,6 +71,7 @@
 | `role` | str | 否 | `prop` | 角色：`prop` / `human` / `npc` / `monster`；模型可声明默认值，`[[instances]]` 可覆盖 |
 | `monster` | table | 否 | 见下 | `role = "monster"` 的追击参数：`speed`、`turn_rate`、`stop_distance` |
 | `collision_radius` | float | 否 | 自动 | 水平圆形碰撞半径（米，`0` 禁用）；模型声明默认值，`[[instances]]` 可覆盖 |
+| `aura` | table | 否 | 无 | 定时光环/身体光晕：`delay` / `duration` / `radius` / `color` / `intensity`；模型或独立世界声明，`[[instances]]` 可局部覆盖 |
 | `dt` | float | 否 | `1/60` | `0 < dt <= 0.1` |
 | `[limits]` | table | 否 | 见下 | 上限约束 |
 | `[state]` | table | 否 | 见下 | 初始位姿与速度 |
@@ -146,6 +147,26 @@ INSERT INTO RainSensor (name, I2C, address) VALUES ('rain', '$i2c-sim', '0x31');
 ```
 
 读取 `rain` 返回 `rain_mm_h`（毫米/小时），晴天为 0。模拟器件 `rain_sensor` 纯读 2 字节，大端无符号数除以 100，分辨率 0.01 mm/h。挂载结构的附属实例读取同一个场景雨强。
+
+#### 定时光环/身体光晕 `[aura]`（可选，game 分支）
+
+模型顶层、独立运行的单文件世界或 `[[instances]]` 行内表可声明定时视觉光环（场景入口中的模型/实例表，不写在带 `primary` 的场景顶层）：
+
+```toml
+[aura]
+delay = 10.0      # 0–86400 秒，从模拟时间 t=0 起算；默认 10.0
+duration = 4.0    # 0.1–86400 秒，delay <= t < delay+duration 期间激活；默认 4.0
+radius = 0.8      # 0.05–100 米，决定地面光池/光环扩散半径与点光源衰减；默认 0.8
+color = "amber"   # 命名色或 "#rrggbb"；默认 amber
+intensity = 2.2   # 0–20，0 关闭；驱动身体发光与局部 PointLight 亮度；默认 2.0
+```
+
+实例级覆盖为局部合并：`[[instances]]` 的 `aura = { delay = 2.0, color = "#00ff80", ... }` 只改列出的字段，其余继承模型默认值；`intensity = 0` 可关闭模型中声明的默认光环。同一场景可有多个实例各自激活（快照按实例列出，最多 32 个活动槽位）。
+
+- `fuxi.toml` 默认配置 `delay = 10.0`、`duration = 4.0`、`radius = 0.8`、`color = "amber"`、`intensity = 2.2`：仿真时间到 10 秒时伏羲释放光环，身体部件发出同色光晕，并在身体中心放置局部点光源照亮附近场景物体，同时脚底出现随 `progress` 扩散并渐隐的光环环带，`delay+duration` 后自动结束。
+- 光环时间只随 `SimWorld.step` 推进（暂停、抓图或读取快照不触发）；重载/重建 rig 从 `t = 0` 重新计时。活动光环跟随所属主实例、结构化子世界或静态实例的世界位姿（结构化实例移动时每帧更新位置），不影响机身运动、碰撞、AI、关节或确定性物理数据。
+- 只有至少一个 `intensity > 0` 的光环处于活动期时，快照顶层才追加 `auras` 数组：每项含 `id`、`primary`、世界坐标 `x/y/z`（米）、`radius`、`color`、归一化 `r/g/b`、`intensity`、进度 `progress`（0–1）；无活动光环时省略该字段，GUI 同步清空光效。`serve.py` 的 `sim.state` 变更 key 已纳入 `auras`，活动期间进度/位置变化会持续推送。
+- 3D GUI（`robot_scene.qml`）负责渲染：主体材质 `emissiveFactor` 随光环强度和淡入淡出系数变化；每个活动槽位包含 `PointLight`、半透明发光球、地面光池与 16 段环形光环。Pillow 第一人称抓图仅绘制地面/道具/天气，不渲染该 3D 光效。
 
 ### 4.3 `[[joints]]`
 
@@ -302,7 +323,7 @@ tile_size = 0.5                # 一张图平铺的边长，单位米
 
 一个世界最多 32 个实例（含主实例）。`primary` 指定玩家默认控制的物体；本地世界中的非主实例可通过 `structure` 独立启动自己的设备和 Daemon。未挂载结构的实例仍是道具。
 
-实例可选 `role` 覆盖模型默认角色（`prop` / `human` / `npc` / `monster`），并可写 `monster = { speed = 0.4, turn_rate = 90.0, stop_distance = 0.45 }` 覆盖模型的怪物参数（未写的字段继承模型值）。`role = "monster"` 的可运行实例必须挂载 `structure` 且模型声明 `motion` 器件；没有结构的被动实例即使模型默认角色是 `monster` 也只作静态外观。显式给无结构实例写 `role = "monster"` 会在解析时被拒绝。实例还可写 `collision_radius` 覆盖模型默认值或自动几何半径（`0` 禁用该实例的碰撞）；模型顶层同名键声明模型默认值。
+实例可选 `role` 覆盖模型默认角色（`prop` / `human` / `npc` / `monster`），并可写 `monster = { speed = 0.4, turn_rate = 90.0, stop_distance = 0.45 }` 覆盖模型的怪物参数（未写的字段继承模型值）。`role = "monster"` 的可运行实例必须挂载 `structure` 且模型声明 `motion` 器件；没有结构的被动实例即使模型默认角色是 `monster` 也只作静态外观。显式给无结构实例写 `role = "monster"` 会在解析时被拒绝。实例还可写 `collision_radius` 覆盖模型默认值或自动几何半径（`0` 禁用该实例的碰撞）；模型顶层同名键声明模型默认值。实例还可写 `aura = { delay = 2.0, duration = 3.0, radius = 1.0, color = "#00ff80", intensity = 1.5 }` 局部覆盖模型的 `[aura]` 参数（未写字段继承模型；`intensity = 0` 关闭；同一模型的不同实例可配置不同延迟、颜色和亮度，同步后各自按 `SimWorld` 时间释放；见 §4.2 光环说明）。
 
 物理刚体字段（`[physics.rigid_body]`、`[[instances]].rigid_body`、`chassis_size/chassis_mass/hip_mass/thigh_mass/servo_kp/servo_kv/max_torque` 等）已在 game 分支移除，出现时会报未知键错误。腿式模型 `[physics]` 仍保留 `hip_radius` / `thigh_radius`（米）用于 3D 腿部件外观尺寸。
 
@@ -378,6 +399,8 @@ game 分支的快照不再包含 `robot_geometry`、`claws`、`instance_poses` �
 已实施（§8.4）：`objects` 实际包含 `body`（带 `transform`）、每条 `leg`（带 `joints` 字典与 `foot` 坐标）、`gimbal`（带 `joints` 字典）与每个 `prop`（带 `position`/`height`/`color`）。顶层 `gimbal` 字段同时接线到真实关节，不再是没人写入的死值。
 
 **`serve.py` 的变更检测 key 必须纳入 `objects`**：否则静态物品变化永远推送不到 GUI。已改为把 `(id, position)` 一并纳入。
+
+**光环字段**：活动光环存在时，快照顶层追加 `auras`（数组，元素结构见 §4.2）；光环激活、进度推进、位置跟随和结束消失都会改变快照内容，`serve.py` 流式推送 key 已包含 `auras`。无活动光环时该字段省略，保持旧快照兼容。
 
 ---
 
