@@ -35,6 +35,18 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and turns through the internal hip-yaw joints; the following alternating
   knee lifts re-place each unloaded foot with a torque-limited hip-yaw unwind
   and latch the new heading, so straight walking works immediately afterwards.
+- Hero spear attack: new `attack.mt` action (bound to `j` in `hero.toml`) is a
+  ~1.25 s two-handed thrust. The script squats both knees and leans the body in
+  through the physical `waist_pitch` joint, while the biped backend detects the
+  bilateral crouch and drives new visual internal joints `attack_yaw` /
+  `attack_pitch` (`strike_slide` / `strike_aim` / `strike_pivot` carriers
+  shared by both arms and the spear) through wind-up, fast forward strike and
+  recovery. `attack_stance` blades the torso/head ~70° sideways and
+  `attack_side` slides the carrier ~0.10 m aside (via a new per-joint `slide`
+  visual offset), so the leveled spear passes beside the body instead of
+  through the torso; the sleeves stay on the chest as shoulder pieces. Both
+  hands remain on the spear shaft and walk/turn scripts never trigger the
+  attack.
 
 - Simulator UART `sim://` backend and `SCSCL` bus-servo endpoint (`[[devices]] type = "scscl"`):
   structure SQL `UART` + `SCSCL` tables derive the device and station-id bindings, HAL routes

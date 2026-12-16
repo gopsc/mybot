@@ -169,10 +169,15 @@ def _articulated_transforms(parts, state):
         rest = QQuaternion.fromEulerAngles(*visual_rotation(part, state.get("t", 0.0)))
         index = part["jointIndex"]
         if index is not None and 0 <= index < len(joints):
+            delta_units = joints[index] - part["zero"]
+            slide = part.get("slide")
+            if slide:
+                local += QVector3D(*(1000 * slide[axis] * delta_units for axis in range(3)))
             axis = part["axis"]
-            delta = ((joints[index] - part["zero"]) * (-1 if axis.startswith("-") else 1)
-                     * part.get("jointScale", 1.0))
-            rest *= QQuaternion.fromAxisAndAngle(*_PART_AXES[axis[-1]], delta)
+            if axis != "none":
+                delta = (delta_units * (-1 if axis.startswith("-") else 1)
+                         * part.get("jointScale", 1.0))
+                rest *= QQuaternion.fromAxisAndAngle(*_PART_AXES[axis[-1]], delta)
         transforms[part["id"]] = (position + rotation.rotatedVector(local), rotation * rest)
     result = {}
     for part in parts:

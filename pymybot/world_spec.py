@@ -868,7 +868,7 @@ def _parse_articulated_parts(raw, joints, where):
         label = f"{where}.{name}"
         _name(name, label)
         part = _require_table(value, label)
-        _reject_unknown(part, (*_VIEW_PART_KEYS, "parent", "rotation", "joint", "axis", "sway"), label)
+        _reject_unknown(part, (*_VIEW_PART_KEYS, "parent", "rotation", "joint", "axis", "slide", "sway"), label)
         motion = {}
         if "sway" in part:
             key = f"{label}.sway"
@@ -887,6 +887,15 @@ def _parse_articulated_parts(raw, joints, where):
             raise WorldSpecError(f"{label}.joint references unknown joint {joint!r}")
         if "axis" in part and joint is None:
             raise WorldSpecError(f"{label}.axis requires a joint")
+        slide = None
+        if "slide" in part:
+            if joint is None:
+                raise WorldSpecError(f"{label}.slide requires a joint")
+            slide = _vector(part["slide"], f"{label}.slide", length=3)
+        axis = _enum(part.get("axis", "none" if slide is not None else "x"),
+                     ("x", "y", "z", "-x", "-y", "-z", "none"), f"{label}.axis")
+        if axis == "none" and slide is None:
+            raise WorldSpecError(f"{label}.axis 'none' requires slide")
         primitive = part.get("primitive")
         if primitive is not None:
             primitive = _enum(primitive, _MODEL_PRIMITIVES, f"{label}.primitive")
@@ -895,16 +904,21 @@ def _parse_articulated_parts(raw, joints, where):
         color = part.get("color", "slate")
         if not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
             color = _enum(color, COLOR_NAMES, f"{label}.color")
-        parts[name] = {
+        node = {
             **motion,
             "parent": parent, "joint": joint, "primitive": primitive,
-            "axis": _enum(part.get("axis", "x"), ("x", "y", "z", "-x", "-y", "-z"), f"{label}.axis"),
+            "axis": axis,
             "position": _vector(part.get("position", [0, 0, 0]), f"{label}.position", length=3),
             "rotation": _vector(part.get("rotation", [0, 0, 0]), f"{label}.rotation", length=3),
             "scale": _dimensions(part.get("scale", [1, 1, 1]), f"{label}.scale", 3),
             "color": color,
             **_texture(part, label),
         }
+        # Optional visual translation driven by the node's joint value:
+        # local metres per joint unit (degrees), added before the rest rotation.
+        if slide is not None:
+            node["slide"] = slide
+        parts[name] = node
     return parts
 
 
@@ -1433,6 +1447,8 @@ def _scale_view_part(part, scale):
     updated = dict(part)
     if "position" in updated:
         updated["position"] = tuple(value * scale for value in updated["position"])
+    if "slide" in updated:
+        updated["slide"] = tuple(value * scale for value in updated["slide"])
     if "scale" in updated:
         updated["scale"] = tuple(value * scale for value in updated["scale"])
     return updated

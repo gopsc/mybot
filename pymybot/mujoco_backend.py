@@ -644,6 +644,31 @@ class MujocoBackend:
         self.biped_turn_base = self.biped_yaw0
         self.biped_turn_int = 0.0
         self.biped_foot_geoms = {side: m.geom(f"{side}_foot").id for side in ("L", "R")}
+        # Spear-attack gesture: the script's bilateral knee crouch triggers a
+        # short visual strike through the internal attack joints and a small
+        # physical waist-pitch lean. Both remain neutral until that cue.
+        self.biped_attack_joints = {}
+        for joint_id in ("attack_yaw", "attack_pitch", "attack_stance", "attack_side"):
+            try:
+                spec = world.shape.joint_by_id(joint_id)
+            except KeyError:
+                spec = None
+            if spec is None:
+                continue
+            self.biped_attack_joints[joint_id] = spec
+            self.dynamic_indices.add(spec.index)
+            while len(world.joints) <= spec.index:
+                world.joints.append(spec.neutral)
+            while len(world.targets) <= spec.index:
+                world.targets.append(spec.neutral)
+            world.joints[spec.index] = spec.neutral
+        self.biped_attack_values = {
+            "attack_yaw": 0.0, "attack_pitch": 0.0,
+            "attack_stance": 0.0, "attack_side": 0.0,
+        }
+        self.biped_attack_crouch = False
+        self.biped_attack_elapsed = None
+        self.biped_waist_pitch_target = 0.0
         self._publish(world)
 
     def robot_geometry(self):
@@ -744,6 +769,31 @@ class MujocoBackend:
                     u = max(0.0, u)
                     self.biped_ref[name] = start_value + (end_value - start_value) * u
                     self.biped_ref_vel[name] = (end_value - start_value) / duration
+            # Spear attack: both knees bending together (the attack script's
+            # lunge/crouch) starts a short visual strike timeline. Walking and
+            # turning alternate knee lifts, so their minimum knee stays near 0.
+            crouch = min(raw_ref["L_knee"], raw_ref["R_knee"]) > 0.08
+            if crouch and not self.biped_attack_crouch:
+                self.biped_attack_elapsed = 0.0
+            elif self.biped_attack_elapsed is not None:
+                if not crouch:
+                    self.biped_attack_elapsed = None
+                else:
+                    self.biped_attack_elapsed += span
+                    if self.biped_attack_elapsed >= self._BIPED_ATTACK_KEYS[-1][0]:
+                        self.biped_attack_elapsed = None
+            self.biped_attack_crouch = crouch
+            if self.biped_attack_elapsed is None:
+                attack_yaw, attack_pitch, attack_stance, attack_side, waist_lean = (
+                    0.0, 0.0, 0.0, 0.0, 0.0)
+            else:
+                attack_yaw, attack_pitch, attack_stance, attack_side, waist_lean = (
+                    self._biped_attack_pose(self.biped_attack_elapsed))
+            self.biped_attack_values["attack_yaw"] = attack_yaw
+            self.biped_attack_values["attack_pitch"] = attack_pitch
+            self.biped_attack_values["attack_stance"] = attack_stance
+            self.biped_attack_values["attack_side"] = attack_side
+            self.biped_waist_pitch_target = waist_lean
             # Turning command: a turn script holds a common-mode hip offset
             # (both hips the same way, ankles compensating) above the deadband.
             # The command is a small yaw request: while it is present the
@@ -877,7 +927,7 @@ class MujocoBackend:
                 d.ctrl[self.biped_actuators[f"{side}_ankle_roll"]["act"]] = -lat_target
                 d.ctrl[self.biped_actuators[f"{side}_hip_yaw"]["act"]] = hy
             d.ctrl[self.biped_internal["waist_roll"]["act"]] = sway
-            d.ctrl[self.biped_internal["waist_pitch"]["act"]] = 0.0
+            d.ctrl[self.biped_internal["waist_pitch"]["act"]] = self.biped_waist_pitch_target
             self.mj.mj_step(m, d)
             self.biped_time += span
         self.mj.mj_forward(m, d)
@@ -891,6 +941,36 @@ class MujocoBackend:
             if contact.geom1 == fid or contact.geom2 == fid:
                 return True
         return False
+
+    _BIPED_ATTACK_KEYS = (
+        # seconds, attack_pitch (deg, + tips the spear forward), attack_yaw
+        # (deg, slight diagonal), attack_stance (deg, torso blades sideways),
+        # attack_side (deg of 0.001 m lateral carrier slide), physical
+        # waist_pitch lean (rad)
+        (0.00, 0.0, 0.0, 0.0, 0.0, 0.0),
+        (0.16, -20.0, 6.0, 70.0, 100.0, -0.06),
+        (0.22, -22.0, 8.0, 70.0, 100.0, -0.07),
+        (0.42, 84.0, -10.0, 70.0, 100.0, 0.20),
+        (0.54, 88.0, -12.0, 70.0, 100.0, 0.22),
+        (0.74, 0.0, 0.0, 70.0, 100.0, 0.0),
+        (0.88, 0.0, 0.0, 0.0, 0.0, 0.0),
+    )
+
+    @classmethod
+    def _biped_attack_pose(cls, t):
+        keys = cls._BIPED_ATTACK_KEYS
+        if t <= keys[0][0] or t >= keys[-1][0]:
+            return 0.0, 0.0, 0.0, 0.0, 0.0
+        for start, end in zip(keys, keys[1:]):
+            if start[0] <= t <= end[0]:
+                u = (t - start[0]) / (end[0] - start[0])
+                u = u * u * (3.0 - 2.0 * u)
+                return (start[2] + (end[2] - start[2]) * u,
+                        start[1] + (end[1] - start[1]) * u,
+                        start[3] + (end[3] - start[3]) * u,
+                        start[4] + (end[4] - start[4]) * u,
+                        start[5] + (end[5] - start[5]) * u)
+        return 0.0, 0.0, 0.0, 0.0, 0.0
 
     def step(self, world, dt):
         if not dt:
@@ -953,6 +1033,10 @@ class MujocoBackend:
                     continue
                 raw = math.degrees(float(d.qpos[info["qpos"]])) + info["zero"]
                 world.joints[spec.index] = 180.0 - raw if info["mirror"] else raw
+            for name, value in self.biped_attack_values.items():
+                spec = self.biped_attack_joints.get(name)
+                if spec is not None:
+                    world.joints[spec.index] = float(value)
             return
         for k, joint in enumerate(self.axes):
             raw = math.degrees(d.actuator_length[k]) + self.zeros[k]

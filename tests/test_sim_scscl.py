@@ -23,6 +23,7 @@ SQL = (ROOT / "demos" / "sim_hero" / "hero_sim.sql").read_text(encoding="utf-8")
 WALK = (ROOT / "demos" / "sim_hero" / "scripts" / "walk.mt").read_text(encoding="utf-8")
 TURN_LEFT = (ROOT / "demos" / "sim_hero" / "scripts" / "left-turn.mt").read_text(encoding="utf-8")
 TURN_RIGHT = (ROOT / "demos" / "sim_hero" / "scripts" / "right-turn.mt").read_text(encoding="utf-8")
+ATTACK = (ROOT / "demos" / "sim_hero" / "scripts" / "attack.mt").read_text(encoding="utf-8")
 BASIC = ROOT / "tests" / "fixtures" / "basic"
 SERVOS = {"left_hip": 1, "left_knee": 2, "left_foot": 3,
           "right_hip": 4, "right_knee": 5, "right_foot": 6}
@@ -68,11 +69,12 @@ def test_hero_structure_reads_uart_scscl_topology_and_maps_servo_ids():
                 if binding.device == device.id}
     assert bindings == {"left_hip": 1, "left_knee": 2, "left_foot": 3,
                         "right_hip": 4, "right_knee": 5, "right_foot": 6}
+    internal = ["waist_roll", "waist_pitch", "attack_yaw", "attack_pitch",
+                "attack_stance", "attack_side"]
     assert [joint.id for joint in merged.shape.joints] == [
         "left_hip", "left_knee", "left_foot", "right_hip", "right_knee", "right_foot",
-        "waist_roll", "waist_pitch"]
-    assert [joint.id for joint in merged.shape.joints if joint.internal] == [
-        "waist_roll", "waist_pitch"]
+        *internal]
+    assert [joint.id for joint in merged.shape.joints if joint.internal] == internal
 
 
 def test_scscl_world_spec_validation_and_binding_ranges():
@@ -214,7 +216,7 @@ def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
     assert abs(world.yaw - start[2]) < 0.01
     assert world.contact
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
-    assert world.joints[6:] == pytest.approx([0.0, 0.0], abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
     # The waist joint visibly sways side to side while walking and settles.
     assert max(waist_samples) - min(waist_samples) > 4.0
     assert world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
@@ -276,7 +278,7 @@ def test_hero_turn_scripts_are_small_fast_and_recover(scale, script, direction):
     assert world.contact
     assert world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
-    assert world.joints[6:] == pytest.approx([0.0, 0.0], abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
@@ -305,6 +307,65 @@ def test_hero_walk_after_turn_keeps_new_heading(scale):
     assert abs(math.remainder(world.yaw - start[2], math.tau)) < math.radians(2.0)
     assert world.contact and world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.25])
+def test_hero_attack_script_thrusts_spear_and_recovers(scale):
+    pytest.importorskip("mujoco")
+    scene = ('spec_version = 1\nname = "hero-attack"\nprimary = "hero"\n'
+             '[physics]\nbackend = "mujoco"\n'
+             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
+             'position = [0.0, %.6f, 0.0]\nscale = %s\n' % (0.88 * scale, scale))
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (ROOT / "demos" / path).read_bytes())
+    rig = build_rig_from_spec(spec, structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    dt = 1.0 / 60.0
+    for _ in range(120):
+        world.step(dt)
+    start = (world.x, world.z, world.yaw)
+    matrix = parse_matrices(ATTACK)[0]
+    columns = [head.split(".") for head in matrix.header]
+    elapsed = 0.0
+    peak_pitch = 0.0
+    peak_yaw = 0.0
+    peak_waist = 0.0
+    peak_stance = 0.0
+    peak_side = 0.0
+    min_y = world.y
+    for row in matrix.data:
+        delay = 0.0
+        for (name, param), cell in zip(columns, row):
+            if name == "beat":
+                delay = float(cell)
+            elif param == "position":
+                _write_goal(device, SERVOS[name], int(float(cell)))
+            else:
+                raise AssertionError(f"unexpected attack cell {name}.{param}={cell}")
+        elapsed += delay / 1000.0
+        for _ in range(round(delay / 1000.0 / dt)):
+            world.step(dt)
+            peak_pitch = max(peak_pitch, world.joints[9])
+            peak_yaw = min(peak_yaw, world.joints[8])
+            peak_waist = max(peak_waist, world.joints[7])
+            peak_stance = max(peak_stance, world.joints[10])
+            peak_side = max(peak_side, world.joints[11])
+            min_y = min(min_y, world.y)
+    assert 1.0 < elapsed < 1.4
+    assert peak_pitch > math.radians(80.0)
+    assert peak_yaw < math.radians(-8.0)
+    assert peak_waist > math.radians(8.0)
+    assert peak_stance > math.radians(65.0)
+    assert peak_side > 90.0
+    assert min_y < 0.88 * scale - 0.02 * scale
+    assert world.contact
+    assert world.y == pytest.approx(0.88 * scale, abs=0.02 * scale)
+    assert abs(world.x - start[0]) < 0.05 * scale
+    assert abs(world.z - start[1]) < 0.05 * scale
+    assert abs(math.remainder(world.yaw - start[2], math.tau)) < math.radians(2.0)
+    assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
 
 
 def test_legged_primary_at_ground_position_starts_standing():

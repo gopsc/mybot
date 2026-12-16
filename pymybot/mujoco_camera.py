@@ -44,13 +44,18 @@ def _part_transforms(nodes, joints, t=0.0):
         rotation = parent @ _yaw(yaw) @ rx @ rz
         index = part["jointIndex"]
         if index is not None:
+            delta_units = joints[index] - part["zero"]
+            slide = part.get("slide")
+            if slide:
+                origin = origin + parent @ (np.asarray(slide, dtype=float) * delta_units)
             axis = part["axis"]
-            delta = (math.radians(joints[index] - part["zero"])
-                     * (-1 if axis.startswith("-") else 1) * part.get("jointScale", 1.0))
-            c, s = math.cos(delta), math.sin(delta)
-            rotation = rotation @ {"x": ((1, 0, 0), (0, c, -s), (0, s, c)),
-                                   "y": ((c, 0, s), (0, 1, 0), (-s, 0, c)),
-                                   "z": ((c, -s, 0), (s, c, 0), (0, 0, 1))}[axis[-1]]
+            if axis != "none":
+                delta = (math.radians(delta_units)
+                         * (-1 if axis.startswith("-") else 1) * part.get("jointScale", 1.0))
+                c, s = math.cos(delta), math.sin(delta)
+                rotation = rotation @ {"x": ((1, 0, 0), (0, c, -s), (0, s, c)),
+                                       "y": ((c, 0, s), (0, 1, 0), (-s, 0, c)),
+                                       "z": ((c, -s, 0), (s, c, 0), (0, 0, 1))}[axis[-1]]
         poses[name] = origin, rotation
         if part["primitive"]:
             yield part, origin, rotation

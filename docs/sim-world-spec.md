@@ -114,7 +114,7 @@
 
 在模型的 `[physics]` 下增加 `[physics.biped]` 后，MuJoCo 后端会生成带自由关节的动态双足，而不再生成蜘蛛的两铰链腿。模型必须声明恰好两条 `[[legs]]`，且不能同时使用 `[physics.claw]` 或 `[physics.rigid_body]`。六路 SCSCL 舵机仍按 `left_hip/left_knee/left_foot/right_hip/right_knee/right_foot` 绑定到每条腿的髋俯仰、膝、踝俯仰关节（`neutral = 90`，读数 `0..1023` 对应 `0..180°`）；`left_foot`/`right_foot` 现在驱动真实脚踝，3D 视觉的膝/踝枢轴也使用相同轴向与角度。
 
-`[[joints]]` 新增可选字段 `internal = true`：这类 `role = "aux"` 关节由模型或 MuJoCo 后端驱动，不要求结构 SQL 有对应舵机行。`apply_structure` 会把它们保留在合并后的关节表中，因此已有 6 路 SCSCL 结构（如 `demos/sim_hero/hero_sim.sql`）无需改动即可配合带腰部/平衡内部关节的新模型。没有对应视觉部件的内部关节（髋偏航、髋/踝侧摆）也可以只存在于后端生成的物理模型中；声明在模型里的 `waist_roll`/`waist_pitch` 会通过 `snapshot().joints` 发布实测角度，供 `[view.articulated_parts]` 分层绘制。
+`[[joints]]` 新增可选字段 `internal = true`：这类 `role = "aux"` 关节由模型或 MuJoCo 后端驱动，不要求结构 SQL 有对应舵机行。`apply_structure` 会把它们保留在合并后的关节表中，因此已有 6 路 SCSCL 结构（如 `demos/sim_hero/hero_sim.sql`）无需改动即可配合带腰部/平衡/攻击内部关节的新模型。没有对应视觉部件的内部关节（髋偏航、髋/踝侧摆）也可以只存在于后端生成的物理模型中；声明在模型里的 `waist_roll`/`waist_pitch` 会通过 `snapshot().joints` 发布实测角度，供 `[view.articulated_parts]` 分层绘制；`attack_yaw`/`attack_pitch`/`attack_stance`/`attack_side` 是攻击动作的可视内部关节，由后端按攻击脚本时间线写入 `snapshot().joints`。
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
@@ -140,6 +140,7 @@
 - 每个子步读取六路 SCSCL 的 `world.targets`（`raw = 180 - value if mirror else value`，再减去 `offset + neutral` 得到弧度目标），目标变化时在 `row_period`/实测行间隔内线性插值，并用 `ctrl = ref + (kv/kp) * ref_vel` 的位置伺服速度前馈跟踪；脚底接触位掩码与 `group = 3` 沿用主机器人约定，MuJoCo 图传只绘制 `[view.articulated_parts]`。
 - `waist_roll` 目标为 `waist_sway * (ref_left_hip - ref_right_hip)`；内部髋偏航两关节目标由朝向误差的 PI/PD 给出；其余内部侧摆关节默认保持 0。快照 `joints` 会回读六路舵机关节与内部腰关节的实测角度，`robot_geometry` 给出双足大腿/小腿胶囊连杆列表。
 - 原地转向复用同一组 6 路 SCSCL 舵机：动作脚本先让双腿髋目标同向偏移（踝目标反向补偿）一段短时间，后端检测到超过 `turn_deadband` 的共模髋偏置后，把该偏置从物理腿目标中扣除（腿部保持中立）并以 `turn_gain` 映射为内部偏航目标角，通过内部髋偏航关节旋转机身；命令撤销后，脚本中交替抬膝的行让后端检测离地脚，用 `turn_torque` 限制的力矩把该脚髋偏航角回正并落位（支撑腿按 `turn_stance_gain` 保持航向），两脚落位后锁定新航向并恢复正常直行控制，因此转向后可直接接 `walk.mt`。`demos/sim_hero/scripts/left-turn.mt` / `right-turn.mt` 约 `1.85 s` 转约 `15°`（每个实例缩放一致）。
+- 长矛攻击：`hero.toml` 的 `attack_yaw` / `attack_pitch` 内部关节挂在 `strike_slide` → `strike_aim` → `strike_pivot` 载具上，双臂与长矛同属该节点组（双手始终落在矛杆轴线上），双袖肩部留在胸枢轴；`attack_stance` 旋转独立的 `torso_pivot`（躯干与头部，约 `70°`）形成侧身，`attack_side` 用 `slide = [0.001, 0, 0]`（米/度）把持矛组件横移约 `0.10 m`，使前刺时长矛从身体侧面经过、矛尾不穿过躯干。脚本让双腿同时下蹲（左右膝目标同时大于 `0.08 rad`）触发后端约 `0.88 s` 的突刺时间线（蓄力后仰 → 前刺约 `84°/88°` → 收回 → 转回正身，同时把实际 `waist_pitch` 目标前倾到约 `0.22 rad`），`demos/sim_hero/scripts/attack.mt` 约 `1.25 s` 完成并回中。行走/转向脚本的交替抬膝不会同时弯曲双膝，因此不会误触发；攻击关节仅驱动可视姿态，不改变碰撞体。`stand` 等其它脚本不会触发。
 - 视觉上 `hero.toml` 的手、长矛和头部都挂在 `waist_pivot` → `chest_pivot` 下；双手坐标落在长矛轴线上，因此腰部晃动时双手始终持矛一起运动。`[view]` 缩放同样作用于这些分层关节枢轴。
 
 #### 双指爪夹（仅 MuJoCo，模型可选）
@@ -302,6 +303,8 @@ tile_size = 0.1          # 每张图片宽度，单位米，默认 0.1，范围 
 
 `[view.articulated_parts]` 的节点可加 `sway = { amplitude = [0, 6, 0], period = 3.2, lag = 65 }`。`amplitude` 是局部 X、Y、Z 三轴转角振幅（度），`period` 是仿真秒数（最小 0.01），`lag` 是滞后角（度，默认 0）。每个轴在原 `rotation` 上叠加 `amplitude × sin(360° × t / period − lag)`。父节点带动子节点，逐节增大滞后角就能形成从根部向末端传递的波。示例见 `demos/sim_fuxi/fuxi.toml` 的 `tail_root` 至 `tail_end`。摆动只影响显示，随仿真暂停，不占用舵机通道，也不改变碰撞体。
 
+带 `joint` 的节点还可加 `slide = [x, y, z]`：按该关节相对 `zero` 的每度值平移的局部向量（米/度，位于父节点坐标系，随实例 `scale` 缩放）。`axis` 可取 `"none"` 表示只平移不旋转；不写 `axis` 且给了 `slide` 时默认为 `"none"`。平移同样只影响显示姿态。
+
 #### World 地面与背景
 
 在场景入口或单独运行的世界中设置，不写进 `[[instances]]` 引用的模型。已有 `[view]` 时合并字段，不要重复声明同名表。
@@ -345,7 +348,7 @@ yaw_deg = 90
 - 非主实例可用 `[instances.rigid_body]` 为当前摆放声明静态碰撞体，字段与 `[physics.rigid_body]` 相同，只支持 `motion = "static"`。它替换该实例的模型碰撞体，不修改模型本身，也不改变视觉几何；尺寸和中心同样随实例缩放。主实例仍在模型中声明碰撞体。
 - 挂载结构的实例用入口配置的驱动目录，但各有独立的变量、设备、Reflex 和 Daemon。设备全部构建后才开始执行 Daemon；预览和静态检查不启动。实例 HAL 不允许真机、宿主网络或命令执行；只使用可信驱动，Python 驱动不因此变成沙箱。
 - DNFS 下实例结构可自行解析：按 `root` 解析节点路径并下载到该机器人自己的缓存，驱动仍只能取自 `dnfs.toml` 里该机器人的 `modules` 组；结构需要的驱动在组内找不到时 `prepare` 直接失败，不会启动半套实例。结构里的 `INCLUDE` 从该结构的 dnfs 同名目录下载到 `instances/<id>/` 下，保持相对路径；若缓存缺少这些脚本或实例的驱动副本，`prepare` 会重新下载。CLI 的 `--world` 也以世界文件所在目录为根解析缓存实例，避免 `check` 与服务端加载路径不一致。
-- 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角，`instance_world_poses` 给出结构化子世界的场景位姿（带腿模型的位置已扣除站立基准高度）和四元数。父世界每个 tick 用子世界自己的 `SimWorld` 推进关节、支撑、倾斜、摩擦和 `motion` 保持，但不推进父时钟。Qt 更新实例位姿和关节节点而不重建场景；MuJoCo 抓图使用同一子世界位姿与关节绘制这些实例。结构化实例不进入父世界的刚体碰撞求解；`instance_poses` 仍只给求解器内刚体实例的位姿。轻量后端的第一人称抓图仍不渲染附属实例。
+- 快照的 `scene.instances` 提供静态摆放、几何和关节绑定；`instance_joints` 按实例 ID 给出当前关节角，`instance_world_poses` 给出结构化子世界的场景位姿（带腿模型的位置已扣除站立基准高度）和四元数。父世界每个 tick 用子世界自己的 `SimWorld` 推进关节、支撑、倾斜、摩擦和 `motion` 保持，但不推进父时钟。Qt 更新实例位姿和关节节点而不重建场景；MuJoCo 抓图使用同一子世界位姿与关节绘制这些实例。结构化实例不进入父世界的刚体碰撞求解；为了让它与主机器人和被动刚体碰撞，MuJoCo 父模型会为未声明 `rigid_body` 的带腿结构化实例自动生成隐藏的运动学（mocap）碰撞代理：每腿从 `[[legs]]` 与关节构造髋/大腿胶囊，加一个底盘盒，每拍跟随子世界位姿和关节角更新。代理是单向的运动学障碍（主机器人会被挡住/推开，不会反过来改变子世界的运动），不含爪指与云台；显式 `[instances.rigid_body]` 外壳仍优先。`instance_poses` 仍只给求解器内刚体实例的位姿。轻量后端的第一人称抓图仍不渲染附属实例。
 - 示例：[`autonomous_fuxi_world.toml`](../demos/autonomous_fuxi_world.toml)，主结构仍用 `sim_spider/spider_sim.sql`；两只伏羲加载同一份结构，各自运行 `idle_wave`。在仓库根目录启动：
 
   ```sh

@@ -66,6 +66,38 @@ neutral = 0.0
 role = "aux"
 internal = true
 
+# Simulated attack gesture joints: visual-only internal joints driven by the
+# MuJoCo biped controller during the spear attack action. The arms and spear
+# ride `strike_aim` (yaw) -> `strike_pivot` (pitch) together, so both hands stay
+# on the shaft through the whole strike.
+[[joints]]
+id = "attack_yaw"
+index = 8
+neutral = 0.0
+role = "aux"
+internal = true
+
+[[joints]]
+id = "attack_pitch"
+index = 9
+neutral = 0.0
+role = "aux"
+internal = true
+
+[[joints]]
+id = "attack_stance"
+index = 10
+neutral = 0.0
+role = "aux"
+internal = true
+
+[[joints]]
+id = "attack_side"
+index = 11
+neutral = 0.0
+role = "aux"
+internal = true
+
 # yaw = -90 points the thigh's forward reach along +Z (the hero's face).
 # Both legs are mirrored around the pelvis; positive hip angle moves the foot
 # towards -Z (back), matching the visual pivot's +X rotation.
@@ -159,6 +191,16 @@ camera_pitch = -4.0
 # The upper body, both hands and the spear ride a waist pivot at Y=0.98.
 waist_pivot = { joint = "waist_roll", axis = "z", position = [0.0, 0.98, 0.0] }
 chest_pivot = { parent = "waist_pivot", joint = "waist_pitch", axis = "x", position = [0.0, 0.0, 0.0] }
+# Torso/head can blade sideways during an attack while the arms and spear ride
+# a separate carrier so the thrust still aims at the target.
+torso_pivot = { parent = "chest_pivot", joint = "attack_stance", axis = "y", position = [0.0, 0.0, 0.0] }
+# Shoulder-axis carrier for the two-handed spear attack; rotation zero keeps
+# the original rest pose, and the arms and spear share it as one rigid holder.
+# attack_side slides the carrier laterally (0.001 m per degree) so the leveled
+# spear passes beside the side-on torso instead of through it.
+strike_slide = { parent = "chest_pivot", joint = "attack_side", axis = "none", slide = [0.001, 0.0, 0.0], position = [0.0, 0.0, 0.0] }
+strike_aim = { parent = "strike_slide", joint = "attack_yaw", axis = "y", position = [0.0, 0.274, 0.0] }
+strike_pivot = { parent = "strike_aim", joint = "attack_pitch", axis = "x", position = [0.0, 0.0, 0.0] }
 left_hip_pivot = { joint = "left_hip", axis = "x", position = [0.105, 0.9, 0] }
 left_trouser = { parent = "left_hip_pivot", primitive = "sphere", position = [0, -0.35, 0], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
 left_knee_pivot = { parent = "left_hip_pivot", joint = "left_knee", axis = "x", position = [0, -0.55, 0] }
@@ -186,12 +228,12 @@ pouch = { parent = "belt_lower", primitive = "sphere", position = [-0.131, -0.05
 rope_loop_a = { parent = "belt_lower", primitive = "cylinder", position = [0.104, -0.024, 0.009], scale = [0.19, 0.83, 0.19], color = "#a18a68" }
 jar_a = { parent = "belt_lower", primitive = "cylinder", position = [0.079, -0.051, 0.01], scale = [0.28, 1.0, 0.28], color = "#d0bd91" }
 jar_b = { parent = "belt_lower", primitive = "cylinder", position = [0.131, -0.043, 0.01], scale = [0.24, 0.88, 0.24], color = "#b9a783" }
-shirt = { parent = "chest_pivot", primitive = "sphere", position = [0, 0.1479999999999999, 0], scale = [4.0, 5.48, 2.18], color = "#484847" }
-tunic_front = { parent = "chest_pivot", primitive = "cube", position = [0, 0.1260000000000001, 0.086], scale = [2.74, 4.38, 0.49], color = "#554f48" }
-collar_left = { parent = "chest_pivot", primitive = "cube", position = [0.025, 0.2470000000000001, 0.115], rotation = [0, 0, -34], scale = [0.49, 3.0, 0.18], color = "#343f42" }
-collar_right = { parent = "chest_pivot", primitive = "cube", position = [-0.005, 0.22199999999999998, 0.121], rotation = [0, 0, 34], scale = [0.49, 3.56, 0.23], color = "#313c40" }
-neck = { parent = "chest_pivot", primitive = "cylinder", position = [0, 0.41999999999999993, 0.008], scale = [1.05, 1.72, 1.03], color = "#9b715b" }
-head = { parent = "chest_pivot", primitive = "sphere", position = [0, 0.5740000000000001, 0.027], scale = [1.64, 2.26, 1.78], color = "#bd9072" }
+shirt = { parent = "torso_pivot", primitive = "sphere", position = [0, 0.1479999999999999, 0], scale = [4.0, 5.48, 2.18], color = "#484847" }
+tunic_front = { parent = "torso_pivot", primitive = "cube", position = [0, 0.1260000000000001, 0.086], scale = [2.74, 4.38, 0.49], color = "#554f48" }
+collar_left = { parent = "torso_pivot", primitive = "cube", position = [0.025, 0.2470000000000001, 0.115], rotation = [0, 0, -34], scale = [0.49, 3.0, 0.18], color = "#343f42" }
+collar_right = { parent = "torso_pivot", primitive = "cube", position = [-0.005, 0.22199999999999998, 0.121], rotation = [0, 0, 34], scale = [0.49, 3.56, 0.23], color = "#313c40" }
+neck = { parent = "torso_pivot", primitive = "cylinder", position = [0, 0.41999999999999993, 0.008], scale = [1.05, 1.72, 1.03], color = "#9b715b" }
+head = { parent = "torso_pivot", primitive = "sphere", position = [0, 0.5740000000000001, 0.027], scale = [1.64, 2.26, 1.78], color = "#bd9072" }
 collar_trim_left = { parent = "collar_left", primitive = "cube", position = [0.018, 0, 0.009], scale = [0.065, 3.0, 0.04], color = "#88704e" }
 collar_trim_right = { parent = "collar_right", primitive = "cube", position = [-0.018, 0, 0.012], scale = [0.065, 3.56, 0.04], color = "#88704e" }
 hair_cap = { parent = "head", primitive = "sphere", position = [0, 0.071, -0.012], rotation = [-12, 0, 0], scale = [1.78, 1.15, 1.94], color = "#17191a" }
@@ -207,25 +249,25 @@ eye_right = { parent = "head", primitive = "sphere", position = [-0.031, 0.005, 
 nose = { parent = "head", primitive = "sphere", position = [0, -0.014, 0.088], rotation = [-12, 0, 0], scale = [0.17, 0.36, 0.21], color = "#ae7c60" }
 mouth = { parent = "head", primitive = "cube", position = [0, -0.048, 0.08], rotation = [20, 0, 0], scale = [0.33, 0.049, 0.058], color = "#704d42" }
 scar_left = { parent = "head", primitive = "cube", position = [0.043, -0.021, 0.073], rotation = [10, 35, -22], scale = [0.032, 0.27, 0.05], color = "#79564a" }
-left_arm_pivot = { parent = "chest_pivot", position = [0.181, 0.274, 0.0], rotation = [59.14, -178.45, 0.0] }
-left_sleeve = { parent = "left_arm_pivot", primitive = "sphere", position = [0, -0.054, 0], scale = [1.68, 2.71, 1.86], color = "#514e48" }
-left_sleeve_band = { parent = "left_arm_pivot", primitive = "cylinder", position = [0, -0.146, 0], scale = [1.34, 0.35, 1.47], color = "#354247" }
+left_arm_pivot = { parent = "strike_pivot", position = [0.181, 0.0, 0.0], rotation = [59.14, -178.45, 0.0] }
+left_sleeve = { parent = "chest_pivot", primitive = "sphere", position = [0.182254, 0.246301, 0.046338], rotation = [59.14, -178.45, 0.0], scale = [1.68, 2.71, 1.86], color = "#514e48" }
+left_sleeve_band = { parent = "chest_pivot", primitive = "cylinder", position = [0.18439, 0.19911, 0.125284], rotation = [59.14, -178.45, 0.0], scale = [1.34, 0.35, 1.47], color = "#354247" }
 left_upper_arm = { parent = "left_arm_pivot", primitive = "sphere", position = [0, -0.223, 0], scale = [0.89, 2.69, 0.91], color = "#a77f65" }
 left_elbow = { parent = "left_arm_pivot", position = [0, -0.33, 0], rotation = [9.47, 19.65, 142.26] }
 left_forearm = { parent = "left_elbow", primitive = "sphere", position = [0, -0.098, 0], scale = [0.75, 2.49, 0.78], color = "#a77f65" }
 left_wrap_1 = { parent = "left_elbow", primitive = "cylinder", position = [0, -0.124, 0], scale = [0.81, 0.56, 0.83], color = "#49423a" }
 left_wrap_2 = { parent = "left_elbow", primitive = "cylinder", position = [0, -0.166, 0], scale = [0.72, 0.29, 0.74], color = "#716153" }
 left_hand = { parent = "left_elbow", primitive = "sphere", position = [0, -0.202, 0], rotation = [0, 0, -127], scale = [0.73, 0.96, 0.72], color = "#a77f65" }
-right_arm_pivot = { parent = "chest_pivot", position = [-0.181, 0.274, 0.0], rotation = [40.01, 177.91, 0.0] }
-right_sleeve = { parent = "right_arm_pivot", primitive = "sphere", position = [0, -0.054, 0], scale = [1.68, 2.71, 1.86], color = "#514e48" }
-right_sleeve_band = { parent = "right_arm_pivot", primitive = "cylinder", position = [0, -0.146, 0], scale = [1.34, 0.35, 1.47], color = "#354247" }
+right_arm_pivot = { parent = "strike_pivot", position = [-0.181, 0.0, 0.0], rotation = [40.01, 177.91, 0.0] }
+right_sleeve = { parent = "chest_pivot", primitive = "sphere", position = [-0.182266, 0.23264, 0.034695], rotation = [40.01, 177.91, 0.0], scale = [1.68, 2.71, 1.86], color = "#514e48" }
+right_sleeve_band = { parent = "chest_pivot", primitive = "cylinder", position = [-0.184423, 0.162174, 0.093804], rotation = [40.01, 177.91, 0.0], scale = [1.34, 0.35, 1.47], color = "#354247" }
 right_upper_arm = { parent = "right_arm_pivot", primitive = "sphere", position = [0, -0.223, 0], scale = [0.89, 2.69, 0.91], color = "#a77f65" }
 right_elbow = { parent = "right_arm_pivot", position = [0, -0.33, 0], rotation = [50.91, 7.36, -98.22] }
 right_forearm = { parent = "right_elbow", primitive = "sphere", position = [0, -0.119, 0], scale = [0.75, 2.88, 0.78], color = "#a77f65" }
 right_wrap_1 = { parent = "right_elbow", primitive = "cylinder", position = [0, -0.147, 0], scale = [0.81, 0.66, 0.83], color = "#49423a" }
 right_wrap_2 = { parent = "right_elbow", primitive = "cylinder", position = [0, -0.197, 0], scale = [0.72, 0.33, 0.74], color = "#716153" }
 right_hand = { parent = "right_elbow", primitive = "sphere", position = [0, -0.255, 0], scale = [0.67, 1.16, 0.74], color = "#a77f65" }
-spear_pivot = { parent = "chest_pivot", position = [0.06, 0.205, 0.16] }
+spear_pivot = { parent = "strike_pivot", position = [0.06, -0.069, 0.16] }
 spear_shaft = { parent = "spear_pivot", primitive = "cylinder", position = [0.0, 0.0, 0.0], scale = [0.075, 17.6, 0.075], color = "#554334" }
 spear_grip = { parent = "spear_pivot", primitive = "cylinder", position = [0.0, -0.135, 0.019], scale = [0.12, 2.55, 0.12], color = "#80684d" }
 spear_neck = { parent = "spear_pivot", primitive = "cylinder", position = [0.0, 0.755, 0.0], scale = [0.15, 0.55, 0.15], color = "#69635b" }
@@ -256,4 +298,10 @@ mode = "press"
 event = "key"
 key = "d"
 script = "hero/right-turn.mt"
+mode = "press"
+
+[[events]]
+event = "key"
+key = "j"
+script = "hero/attack.mt"
 mode = "press"
