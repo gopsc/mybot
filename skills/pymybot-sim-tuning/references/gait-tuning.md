@@ -128,7 +128,7 @@ N 行/周期，行延时 = T/N；四腿相位 p[leg] = {0, 0.25, 0.5, 0.75}
 | 包络 | 梯形/正弦/平台 | 离散采样下梯形/平台通常更平滑 |
 | `step_distance` | 0.02–0.5 m（默认 0.1；0=连续） | 每次非零前进/侧向写入的固定移动距离；0.1 m 为“小步”默认 |
 | `motion.forward` | 0.05–1.0 m/s（受 `max_speed` 钳位） | 单次写入时只决定完成 `step_distance` 的耗时；持续循环每行刷新时即为持续行走速度。`walk-drive.mt` 取 0.40，`hero/walk.mt` 循环取 0.6 |
-| `steer.yaw_rate` | ±5–90 °/s（受 `max_yaw_rate` 钳位） | 单次写入为角速度保持，持续循环每行刷新时即为持续转向速度；示例英雄循环取 `±60°/s` |
+| `steer.yaw_rate` | ±5–120 °/s（受 `max_yaw_rate` 钳位） | 单次写入为角速度保持，持续循环每行刷新时即为持续转向速度；示例英雄循环取 `±100°/s` |
 
 评分示例（按稳态每周期平均）：
 
@@ -145,7 +145,7 @@ score   = 目标位移/转角达成 - 0.5*lat - 0.03*|yaw 残差| - 惩罚(残�
 
 - `demos/sim_spider/scripts/walk-fl.mt`：16 行 × 50 ms = 0.8 s，腿序 `rb -> rf -> lb -> lf`，髋 `[58, 90]`（`dtheta = 32°`），抬腿大腿 26°，只写 `s1..s8` 与 `spk.delay`。**只写动作、不产生位移**。
 - `demos/sim_spider/scripts/walk-drive.mt`：在同样的步态行上增加 `motion.forward` 列，首行 `0.40 m/s` 触发一次固定 0.1 m 步进，中间行 `?` 不重复触发，末行 `0`。`spider_scene.sql` 的 Daemon 每轮执行一次固定小步。
-- `demos/sim_hero/scripts/walk.mt`：`@Action` 内 `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态），每行写 `motion.forward = 0.6` 刷新固定步进预算，按住按键期间机身连续移动不停止；`hero.toml` 的 `w` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开后 BindingController 立即取消循环脚本并调用 `stand.mt` 清零 `motion.forward/right` 与 `steer.yaw_rate`，角色马上停步回站姿。`left-turn.mt`/`right-turn.mt` 同样是 `@while(1==1)` 持续循环（20 行 × 60 ms 左右腿交替抬膝，已移除起始双腿同时抬起的预备行），每行刷新 `steer.yaw_rate = ±60°/s`，`a`/`d` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开立即取消并清零转向保持；`backward.mt` 使用同样的 14 行循环并把每行 `motion.forward` 设为 `-0.6`（绑定到 `s`，`mode="keep"`、`final="hero/stand.mt"`），实现持续后退；`attack.mt` 只驱动视觉内部关节与腿部姿态，不改机身位姿。
+- `demos/sim_hero/scripts/walk.mt`：`@Action` 内 `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态），每行写 `motion.forward = 0.6` 刷新固定步进预算，按住按键期间机身连续移动不停止；`hero.toml` 的 `w` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开后 BindingController 立即取消循环脚本并调用 `stand.mt` 清零 `motion.forward/right` 与 `steer.yaw_rate`，角色马上停步回站姿。`left-turn.mt`/`right-turn.mt` 同样是 `@while(1==1)` 持续循环（20 行 × 60 ms 左右腿交替抬膝，已移除起始双腿同时抬起的预备行），每行刷新 `steer.yaw_rate = ±100°/s`，`a`/`d` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开立即取消并清零转向保持；`backward.mt` 使用同样的 14 行循环并把每行 `motion.forward` 设为 `-0.6`（绑定到 `s`，`mode="keep"`、`final="hero/stand.mt"`），实现持续后退；`attack.mt` 只驱动视觉内部关节与腿部姿态，不改机身位姿。
 
 ## 5. 定稿检查清单
 

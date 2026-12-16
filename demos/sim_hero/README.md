@@ -33,7 +33,7 @@
   - `motion.height`：离地高度；
   - `steer.yaw_rate`（或 `steer.left` / `steer.right`）：偏航角速度（deg/s，正值左转）；
     `left-turn.mt` / `right-turn.mt` 为 `@while(1==1)` 持续转向循环（20 行 × 60 ms
-    左右腿交替抬膝，已去掉转向开始前双腿同时抬起的预备动作），每行刷新 `±60°/s`，
+    左右腿交替抬膝，已去掉转向开始前双腿同时抬起的预备动作），每行刷新 `±100°/s`（`max_yaw_rate = 120`），
     按住 `a`/`d`（`mode = "keep"`、`final = "hero/stand.mt"`）时持续转向，松开立即
     取消循环并由 `stand.mt` 清零转向保持；
   - `motion.stop` / `steer.stop` 可分别一键清零速度/偏航保持；`stand.mt` 会把
@@ -47,8 +47,8 @@
 | `hero_sim.sql` | 仿真结构：`sim://hero` UART + 6 路 SCSCL、同一总线上的 `I2C` + `Motion` + `Steer` 表、`Timer beat` |
 | `scripts/walk.mt` | `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态，每行 `motion.forward = 0.6`）；按住 `w` 持续向前移动，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
 | `scripts/backward.mt` | 与 `walk.mt` 类似的后退循环：每行 `motion.forward = -0.6`；按住 `s` 持续后退，松开由 keep 事件取消并执行 `stand.mt` 立即停止 |
-| `scripts/left-turn.mt` | `@while(1==1)` 持续左转循环：20 行 × 60 ms 交替抬膝视觉（无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = 60°/s`（按键 `a`，keep 松开停止） |
-| `scripts/right-turn.mt` | `@while(1==1)` 持续右转循环：20 行 × 60 ms 交替抬膝视觉（右腿先抬，无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = -60°/s`（按键 `d`，keep 松开停止） |
+| `scripts/left-turn.mt` | `@while(1==1)` 持续左转循环：20 行 × 60 ms 交替抬膝视觉（无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = 100°/s`（按键 `a`，keep 松开停止） |
+| `scripts/right-turn.mt` | `@while(1==1)` 持续右转循环：20 行 × 60 ms 交替抬膝视觉（右腿先抬，无同时抬双脚预备动作）+ 每行 `steer.yaw_rate = -100°/s`（按键 `d`，keep 松开停止） |
 | `scripts/attack.mt` | 持矛突刺纯视觉动作（按键 `j`），不改机身位姿 |
 | `scripts/stand.mt` | 回中立站姿并清除 motion / steer 保持（按键 `Space`） |
 | `../hero_world.toml` | 场景入口：游侠主实例 + 蜘蛛挂载实例（`yaw_deg = 0`，`stand_height = 0.88`） |

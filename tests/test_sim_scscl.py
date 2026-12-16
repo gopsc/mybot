@@ -401,11 +401,11 @@ def test_hero_turn_scripts_loop_continuously_without_double_foot_lift(scale, scr
     start = (world.x, world.y, world.z, world.yaw)
     elapsed, _frames = _run_hero_matrix(world, device, matrix, dt, motion)
     dyaw = math.remainder(world.yaw - start[3], math.tau)
-    assert direction * dyaw > math.radians(70.0)
-    assert direction * dyaw < math.radians(90.0)
+    assert direction * dyaw > math.radians(120.0)
+    assert direction * dyaw < math.radians(140.0)
     assert 1.0 < elapsed < 1.4
     assert world._motion_hold is not None
-    assert world._motion_hold[2] == pytest.approx(direction * math.radians(60.0), abs=0.02)
+    assert world._motion_hold[2] == pytest.approx(direction * math.radians(100.0), abs=0.02)
     assert abs(world.x - start[0]) < 0.01 * scale
     assert abs(world.z - start[2]) < 0.01 * scale
     assert world.y == pytest.approx(start[1], abs=1e-9)

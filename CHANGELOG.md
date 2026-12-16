@@ -44,7 +44,7 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   targets also cancels in-flight keep main runs.
 - **Hero turns continuously while `a`/`d` is held.** `left-turn.mt` and
   `right-turn.mt` are now continuous `@while(1==1)` loops of the alternating
-  20-row knee-lift animation with per-row `steer.yaw_rate = ±60°/s`; the old
+  20-row knee-lift animation with per-row `steer.yaw_rate = ±100°/s`; the old
   preliminary rows where both feet moved together before turning were removed.
   The `a`/`d` events use `mode = "keep"` and `final = "hero/stand.mt"`, so
   releasing the key cancels the loop immediately and clears the steering hold.
