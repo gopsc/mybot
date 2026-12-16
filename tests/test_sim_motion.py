@@ -48,15 +48,21 @@ def _parse_extra(body):
 def test_motion_is_sim_path_only_and_rejects_bad_numbers():
     minimal = ('spec_version = 1\nname = "unit"\n[[joints]]\nid = "a"\nindex = 0\n'
                'neutral = 0.0\nrole = "aux"\n')
-    spec = parse_world_spec(minimal + _parse_extra('max_speed = 2.5\nmax_yaw_rate = 120.0\n'))
+    spec = parse_world_spec(minimal + _parse_extra('max_speed = 2.5\nmax_yaw_rate = 120.0\nstep_distance = 0.25\n'))
     motion = next(device for device in spec.devices if device.type == "motion")
     assert motion.params["base"] == 0x30
     assert motion.params["max_speed"] == 2.5
     assert motion.params["max_yaw_rate"] == 120.0
+    assert motion.params["step_distance"] == 0.25
+    defaulted = next(device for device in parse_world_spec(minimal + _parse_extra("")).devices
+                     if device.type == "motion")
+    assert defaulted.params["step_distance"] == 0.1
     with pytest.raises(WorldSpecError, match="sim://"):
         parse_world_spec(minimal + _parse_extra("").replace("sim://motion", "/dev/i2c-0"))
     with pytest.raises(WorldSpecError, match="max_speed"):
         parse_world_spec(minimal + _parse_extra("max_speed = -1\n"))
+    with pytest.raises(WorldSpecError, match="step_distance"):
+        parse_world_spec(minimal + _parse_extra("step_distance = -0.1\n"))
 
 
 def test_motion_registers_round_trip_and_clamp():
@@ -73,7 +79,7 @@ def test_motion_registers_round_trip_and_clamp():
     assert world._motion_hold == pytest.approx((0.0, -1.5, math.radians(90.0)), abs=0.02)
 
 
-def test_motion_hold_moves_the_kinematic_body_and_stops_on_zero():
+def test_motion_hold_moves_one_fixed_step_then_stops():
     rig = build_rig_from_spec(_world_spec())
     world = rig.world
     motion = rig.device("i2c", 0x30, "sim://spider")
@@ -81,8 +87,39 @@ def test_motion_hold_moves_the_kinematic_body_and_stops_on_zero():
     motion.i2c_write(0x30, [0x30 + 1, *_enc(0.5)])
     for _ in range(60):
         world.step(1 / 60)
+    # One command moves exactly step_distance (0.1 m) regardless of duration;
+    # speed only changes how long the fixed step takes (0.2 s here).
+    assert world.x == pytest.approx(0.1, abs=1e-6)
+    assert world.vx == pytest.approx(0.0, abs=1e-6)
+    assert world._motion_hold is None
+    for _ in range(30):
+        world.step(1 / 60)
+    assert world.x == pytest.approx(0.1, abs=1e-6)
+    # A new nonzero command triggers the next small fixed step.
+    motion.i2c_write(0x30, [0x30 + 1, *_enc(0.5)])
+    for _ in range(30):
+        world.step(1 / 60)
+    assert world.x == pytest.approx(0.2, abs=1e-6)
+    assert world._motion_hold is None
+    # Zero still clears a hold before the fixed distance is complete.
+    motion.i2c_write(0x30, [0x30 + 1, *_enc(0.5)])
+    for _ in range(3):
+        world.step(1 / 60)
+    motion.i2c_write(0x30, [0x30 + 1, *_enc(0.0)])
+    assert world._motion_hold is None
+    assert 0.2 < world.x < 0.3
+
+
+def test_motion_step_distance_zero_keeps_continuous_hold():
+    rig = build_rig_from_spec(_world_spec(step_distance=0))
+    world = rig.world
+    motion = rig.device("i2c", 0x30, "sim://spider")
+    motion.i2c_write(0x30, [0x30 + 1, *_enc(0.5)])
+    for _ in range(60):
+        world.step(1 / 60)
     assert world.x == pytest.approx(0.5, abs=0.02)
     assert world.vx == pytest.approx(0.5, abs=1e-6)
+    assert world._motion_hold is not None
     motion.i2c_write(0x30, [0x30 + 1, *_enc(0.0)])
     for _ in range(60):
         world.step(1 / 60)
@@ -123,17 +160,20 @@ def test_structure_writes_motion_through_driver_and_mt():
         result = robot.run("@Action\nmotion.forward;\n0.5;\n@\n",
                            base_dir=str(DEMO / "scripts"), timeout=5)
         assert result == [{"result": "OK", "forward": 0.5, "right": 0.0, "yaw_rate": 0.0}]
-        for _ in range(30):
-            world.step(1 / 60)
-        assert world.x == pytest.approx(0.25, abs=0.02)
         read = robot.registry.require("motion").read()
         assert read["forward"] == pytest.approx(0.5, abs=0.01)
+        for _ in range(30):
+            world.step(1 / 60)
+        assert world.x == pytest.approx(0.1, abs=0.01)
+        assert world._motion_hold is None
+        read = robot.registry.require("motion").read()
+        assert read["forward"] == pytest.approx(0.0, abs=0.01)
     finally:
         robot.deactivate()
 
 
 def test_structure_steers_with_separate_driver_and_keeps_motion_hold():
-    spec = _world_spec()
+    spec = _world_spec(step_distance=0)
     sql = BASE_SQL.replace("CREATE TABLE Camera", MOTION_SQL + STEER_SQL + "CREATE TABLE Camera")
     robot = Robot(sql, module_paths=[DEMO / "modules", BASIC], world_spec=spec)
     robot.active()
@@ -178,7 +218,7 @@ def test_structure_steers_with_separate_driver_and_keeps_motion_hold():
 
 
 def test_motion_driver_stop_clears_all_velocity_axes_but_keeps_height():
-    spec = _world_spec()
+    spec = _world_spec(step_distance=0)
     sql = BASE_SQL.replace("CREATE TABLE Camera", MOTION_SQL + STEER_SQL + "CREATE TABLE Camera")
     robot = Robot(sql, module_paths=[DEMO / "modules", BASIC], world_spec=spec)
     robot.active()

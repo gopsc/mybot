@@ -62,7 +62,8 @@ def test_an_arbitrary_initial_velocity_is_cleared_without_a_driver_hold():
 
 def test_motion_driver_moves_and_turns_the_body_until_cleared():
     world = _world()
-    motion = MotionSim(world, base=0x30, max_speed=2.0, max_yaw_rate=90.0)
+    motion = MotionSim(world, base=0x30, max_speed=2.0, max_yaw_rate=90.0,
+                       step_distance=0.0)
 
     def word(value):
         raw = int(round(value * 100.0)) & 0xFFFF

@@ -26,6 +26,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   spear-attack internal joints moved into the presentation layer.
 - Spider scene demos now use `scripts/walk-drive.mt` (wave gait + motion
   driver); `spider_scene.sql` includes `Motion` / `Steer` tables.
+- **Fixed-distance `motion` steps.** The `motion` device has a new
+  `step_distance` parameter (default `0.1` m; `0` keeps the old continuous
+  hold). Each nonzero forward/right write moves exactly that distance and then
+  clears the linear hold automatically, so one key/action press moves only a
+  small fixed amount instead of holding the velocity forever. Speed values now
+  only control how quickly the fixed step completes. Hero `walk.mt` and spider
+  `walk-drive.mt` write `motion.forward` only on the first row (`?` on later
+  rows) and clear it on the last row.
 
 ### Added
 

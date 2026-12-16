@@ -30,7 +30,7 @@
 | `spider_world.toml` | 蜘蛛世界 spec：关节/腿/设备/呈现；声明 `motion` 器件（`sim://spider`，地址 `0x30`） |
 | `spider_scene.sql` | 场景附属实例薄包装：`INCLUDE 'spider_sim.sql'`，追加 `Motion`/`Steer` 表与 Daemon（执行 `scripts/walk-drive.mt`） |
 | `scripts/walk-fl.mt` | 纯腿部步态动作脚本（16 行 wave gait，只动 s1..s8） |
-| `scripts/walk-drive.mt` | 在 `walk-fl.mt` 基础上增加 `motion.forward = 0.40`，末行归零；Daemon 用它行走 |
+| `scripts/walk-drive.mt` | 在 `walk-fl.mt` 基础上首行写 `motion.forward = 0.40` 触发一次固定 0.1 m 步进（后续行 `?`），末行归零；Daemon 用它行走 |
 | `scripts/left-turn.mt` / `right-turn.mt` | 腿部转向视觉动作 |
 | `scripts/left-turn-slight.mt` / `right-turn-slight.mt` | 小幅转向视觉动作 |
 | `scripts/snap.mt` | 从仿真相机取一帧 PNG（b64） |
@@ -40,8 +40,11 @@
 
 `motion` 器件寄存器（大端有符号 16 位，100/单位，相对 `base`）：`+1` 前进
 速度（m/s）、`+3` 右向速度（m/s）、`+5` 偏航角速度（deg/s，内部换算 rad/s）、
-`+7` 离地高度（m）。写入即保持，直到同轴写 `0` 或调用 `stop`。`Motion.py` 与
-`Steer.py` 只写本动作出现的轴，因此可以同时保持前进和转向。
+`+7` 离地高度（m）。非零前进/侧向写入触发一次固定距离步进：`step_distance`
+默认 `0.1` 米（本世界显式声明 `step_distance = 0.1`），走完自动清除线速度保持；
+速度值只决定走这 0.1 米要多久。动作脚本后续行用 `?` 不重复写驱动，避免重复触发；
+`steer` 偏航保持仍持续到写 `0` 或 `stop`；`step_distance = 0` 可恢复连续速度
+保持。`Motion.py` 与 `Steer.py` 只写本动作出现的轴，因此可以同时保持前进和转向。
 
 ```sql
 CREATE TABLE Motion (name String, I2C String, address String);
@@ -51,9 +54,11 @@ INSERT INTO Steer (name, I2C, address) VALUES ('steer', '$i2c-sim', '0x30');
 ```
 
 ```mt
-# 步态动画 + 驱动行走
+# 步态动画 + 驱动固定 0.1 m 步进（后续行用 ? 不重复触发驱动）
 s1.A ... spk.delay motion.forward;
 58 ... 50 0.40;
+66 ... 50 ?;
+# ...末行写 0
 ```
 
 ## 运行（本地文件系统）

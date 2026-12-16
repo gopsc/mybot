@@ -19,7 +19,7 @@ description: 在 pymybot 模拟器（game 分支，纯表现层）中量化诊�
 1. **先分清动作与位移**：本分支没有物理引擎。舵机动作只改变关节值与 3D 视觉，不会推动机身、倾斜、下落或产生接触响应；机身 `x/z/yaw/y` 只由模拟器专用 `motion` 器件（`motion.forward/right`、`steer.yaw_rate`、`motion.height`）的保持量积分。
 2. **先对齐结构，再看脚本**：脚本列名对应 `Servo`/`SCSCL` 行的 `max/min/offset/channel` 与世界 spec 关节 `neutral`/`index`/`max_rate`；符号、限位和索引没对齐时，参数搜索无意义。
 3. **先测量旧脚本，不先改**：用真实 `SimWorld` 逐拍跑出关节目标/实际值、`motion._motion_hold`、机身 `x/z/yaw/y` 和 `max_rate` 滞后，再定位问题。
-4. **尊重限速与保持语义**：目标跳变受 `max_rate` 限制；`motion` 写入即保持直到同轴写 `0` 或调用 `stop`/`halt`。脚本结束或回中立姿态时应显式清零，避免残留速度。
+4. **尊重限速与固定步进语义**：目标跳变受 `max_rate` 限制；每次非零 `motion.forward/right` 写入只移动器件 `step_distance`（默认 0.1 m）后自动停下，速度只决定耗时；`steer.yaw_rate` 偏航保持仍持续到写 `0`/`stop`。动作脚本只在首行写非零速度、后续行用 `?`（不重复触发），末行写 `0` 清零；`step_distance = 0` 才恢复连续保持。
 5. **最后用真实链路复核**：直接 `world.set_joint` + `MotionSim.i2c_write` 的评估器只用于搜索；定稿后用 `Robot` + 真实驱动（`Servo.lua`/`PCA9685.lua`/`SCSCL.lua`/`Timer.lua`/`Motion.py`/`Steer.py`）跑一遍并过 `python -m pymybot check`。
 
 ## 工作流
@@ -47,12 +47,13 @@ description: 在 pymybot 模拟器（game 分支，纯表现层）中量化诊�
 - 舵机指令是否超过 `abs(max)` 被钳位；
 - 实际关节是否跟不上目标（`max_rate` 默认 180 deg/s，SCSCL/脚本行间隔是否够）；
 - 动作是否缺少 `motion.forward`/`steer.yaw_rate` 列（只摆腿不会产生位移）；
-- 驱动列是否在末行/站立脚本里清零；`walk-drive.mt` 等循环脚本是否有明确保持与停止行为；
+- 前进/侧向列是否只在首行写非零值、后续行用 `?`；每行重复写非零值会触发多次固定步进导致越走越远；
+- 驱动列是否在末行/站立脚本里清零；`walk-drive.mt` 等循环脚本是否每轮只触发一次固定步进；
 - 转向脚本的 `steer.yaw_rate` 符号（正值左转）与期望方向是否一致，持续时间 × 角速度是否等于目标角度。
 
 ### 4. 参数化候选并搜索
 
-四足 wave gait 的视觉参数包括周期 `T`、每行延时、相位顺序、髋摆动区间、抬腿大腿角、包络（梯形/正弦/平台）；位移参数包括 `motion.forward`/`right` 速度、`steer.yaw_rate` 与持续时间。用仿真评分筛选，例如：
+四足 wave gait 的视觉参数包括周期 `T`、每行延时、相位顺序、髋摆动区间、抬腿大腿角、包络（梯形/正弦/平台）；位移参数包括 `motion` 器件的 `step_distance`（每次固定距离）、触发步进时的速度值（只影响完成耗时）、`steer.yaw_rate` 与持续时间。用仿真评分筛选，例如：
 
 ```text
 score = 目标位移达成 − 0.5·|横向漂移| − 0.03·|yaw 误差| − 惩罚(残留速度/关节滞后/超限)
@@ -72,9 +73,10 @@ score = 目标位移达成 − 0.5·|横向漂移| − 0.03·|yaw 误差| − �
 | 现象 | 根因 | 处理 |
 | --- | --- | --- |
 | 只摆腿机身不动 | 动作脚本没有写 `motion.*` 驱动列 | 在动作里增加 `motion.forward` 等列，并确认结构有 `Motion` 表 |
-| 脚本结束还一直走 | `motion` 写入即保持，末行未清零 | 末行或 `stand.mt` 写 `0`，或调用 `motion.stop`/`steer.stop` |
+| 移动太远/一直走 | 后续行重复写非零 `motion.forward/right` 触发多次固定步进，或 `step_distance = 0` | 只在首行写非零、后续行用 `?`；末行写 `0` 或 `motion.stop`；需要小步就调小 `step_distance` |
+| 走了一段就停但脚本还没结束 | 正常：线性命令默认固定走 `step_distance`（0.1 m）后自动停下 | 优化视觉步态节奏与完成的 0.1 m 匹配；连续移动才设 `step_distance = 0` |
 | 转向角度不对/反了 | `steer.yaw_rate` 符号或持续时间错 | 正值左转；目标角度 ≈ 角速度 × 有效保持时间 |
-| 转向后前进方向偏 | 前进保持按写入时朝向投影；朝向变了需重新写 `motion.forward` | 转向结束后再发 `motion.forward`，或每行同时写入 |
+| 转向后前进方向偏 | 前进保持按写入时朝向投影；朝向变了需重新写 `motion.forward` | 转向结束后再触发下一次固定步进 |
 | 髋摆幅看着够大但不动/被压平 | 指令超过 `abs(max)` 被 `Servo.lua`/`SCSCL.lua` 钳位 | 先反推有效范围，髋只在合法区间内调 |
 | 关节动作抖动/跟不上 | 行延时太短、目标跳变超过 `max_rate` | 加大延时或平滑过渡；检查关节 `max_rate` |
 | 位移/朝向看起来“穿模”或姿态奇怪 | 动作只驱动视觉，驱动只管机身平移/转向 | 按视觉效果调步态频率与速度匹配，不依赖物理接触 |

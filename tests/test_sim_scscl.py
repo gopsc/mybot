@@ -194,6 +194,8 @@ def _motion_word(value):
 
 
 def _write_motion(motion, name, param, cell):
+    if cell in ("?", "-"):
+        return
     value = float(cell)
     if name == "motion" and param == "forward":
         register = 0x31
@@ -277,8 +279,10 @@ def test_hero_walk_script_advances_forward_and_returns_to_stand(scale):
             world.step(dt)
             waist_samples.append(world.joints[6])
     forward, side = _forward_side(world, start, start[3])
-    assert forward > 1.0 * scale
-    assert abs(side) < 0.05 * scale
+    # One action run moves one fixed 0.1 m step, independent of script length.
+    assert forward == pytest.approx(0.1, abs=0.01)
+    assert abs(side) < 0.01
+    assert world._motion_hold is None
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
     assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
     # The waist joint visibly sways side to side while walking and settles.
@@ -333,8 +337,8 @@ def test_hero_walk_after_turn_keeps_new_heading(scale):
     start = (world.x, world.y, world.z, world.yaw)
     _run_hero_script(world, device, WALK, dt, motion)
     forward, side = _forward_side(world, start, start[3])
-    assert forward > 1.0 * scale
-    assert abs(side) < 0.15 * scale
+    assert forward == pytest.approx(0.1, abs=0.02)
+    assert abs(side) < 0.02
     assert abs(math.remainder(world.yaw - start[3], math.tau)) < math.radians(2.0)
     assert world.y == pytest.approx(start[1], abs=1e-9)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)

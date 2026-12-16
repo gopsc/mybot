@@ -395,7 +395,8 @@ _JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "off
                "max_rate", "internal")
 _LEG_KEYS = ("id", "yaw", "hip_x", "hip_z", "joints")
 _DEVICE_KEYS = ("id", "type", "bus", "path", "address", "frame", "base",
-                "temperature", "humidity", "pressure", "lux", "max_speed", "max_yaw_rate")
+                "temperature", "humidity", "pressure", "lux", "max_speed", "max_yaw_rate",
+                "step_distance")
 _BINDING_KEYS = ("device", "channel", "joint")
 _PROP_KEYS = ("id", "kind", "position", "height", "color")
 _CAMERA_KEYS = ("id", "yaw_joint", "pitch_joint", "width", "height",
@@ -637,6 +638,11 @@ def _parse_devices(raw, where):
             params["max_yaw_rate"] = _number(
                 item.get("max_yaw_rate", 360.0), f"{where}[{position}].max_yaw_rate",
                 minimum=0.0, maximum=100000.0)
+            # Each linear command moves this fixed distance (metres), then
+            # stops automatically. Zero disables the limit (continuous hold).
+            params["step_distance"] = _number(
+                item.get("step_distance", 0.1), f"{where}[{position}].step_distance",
+                minimum=0.0, maximum=100.0)
         devices.append(DeviceSpec(id=device_id, type=device_type, bus=bus, path=path,
                                    address=address, params=params))
     return tuple(devices)

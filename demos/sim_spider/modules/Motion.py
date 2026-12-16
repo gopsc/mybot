@@ -11,8 +11,15 @@ speed (m/s), ``base+3`` lateral speed +right (m/s), ``base+5`` yaw rate
 physical units directly and converts. It only writes the axes present in an
 action so a separate ``Steer.py`` can hold the heading at the same time; the
 legacy ``speed`` / ``walk`` and ``yaw_rate`` / ``turn`` aliases are accepted.
-Pass ``stop = 1`` (or ``halt = 1``) to clear forward, lateral and yaw holds in
-one call without touching the height register.
+
+Each nonzero forward/right write starts one fixed-distance step configured by
+the world ``motion`` device's ``step_distance`` (default 0.1 m): the body
+moves exactly that far and stops automatically, regardless of how long the
+action stays on the same value. Speed (``forward``/``right``) only controls how
+quickly the small step completes. Avoid repeating the same nonzero forward/
+right cell on later rows (use ``?`` for no-op rows) or each repeat will start
+another fixed step. Pass ``stop = 1`` (or ``halt = 1``) to clear forward,
+lateral and yaw holds in one call without touching the height register.
 """
 
 

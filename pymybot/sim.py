@@ -353,8 +353,13 @@ class SimWorld:
     scale: float = 1.0
     instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     # (vx, vz, yaw_rate) commanded by a sim-only MotionSim. The hold stays
-    # active until the script writes zero to the same axis.
+    # active until the script writes zero to the same axis, or (for linear
+    # motion) until the fixed step distance has been travelled.
     _motion_hold: tuple | None = field(default=None, init=False, repr=False, compare=False)
+    # Remaining linear distance for a fixed-distance MotionSim step. ``None``
+    # means the linear hold is continuous (step_distance == 0 or a direct
+    # command_velocity call).
+    _motion_distance_left: float | None = field(default=None, init=False, repr=False, compare=False)
     # Per-joint max_rate overrides (joint index -> deg/s); absent indexes use
     # the world-wide self.max_rate.
     _joint_rate_overrides: dict = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -515,13 +520,33 @@ class SimWorld:
         self._update_visual_aux(span)
         # Body motion comes only from a simulator-only MotionSim velocity
         # hold. Actions never move, tilt or accelerate the body.
-        if self._motion_hold is not None:
-            self.vx, self.vz, self.yaw_rate = self._motion_hold
-            self.x += self.vx * span
-            self.z += self.vz * span
-            self.yaw += self.yaw_rate * span
-        else:
+        if self._motion_hold is None:
             self.vx = self.vz = self.yaw_rate = 0.0
+            self._motion_distance_left = None
+            self.vy = 0.0
+            return
+        vx, vz, yaw_rate = self._motion_hold
+        self.vx, self.vz, self.yaw_rate = vx, vz, yaw_rate
+        if self._motion_distance_left is not None and (vx or vz):
+            travel = math.hypot(vx, vz) * span
+            if travel >= self._motion_distance_left - 1e-12:
+                ratio = (self._motion_distance_left / travel) if travel > 1e-15 else 0.0
+                self.x += vx * span * ratio
+                self.z += vz * span * ratio
+                self.yaw += yaw_rate * span
+                self._motion_distance_left = None
+                if abs(yaw_rate) > 1e-12:
+                    self._motion_hold = (0.0, 0.0, yaw_rate)
+                    self.vx = self.vz = 0.0
+                else:
+                    self._motion_hold = None
+                    self.vx = self.vz = self.yaw_rate = 0.0
+                self.vy = 0.0
+                return
+            self._motion_distance_left -= travel
+        self.x += vx * span
+        self.z += vz * span
+        self.yaw += yaw_rate * span
         self.vy = 0.0
 
     def _foot(self, leg):
@@ -545,13 +570,18 @@ class SimWorld:
         return (spec.hip_x + reach * math.cos(beta),
                 spec.hip_z - reach * math.sin(beta) - physics.body_drop * math.sin(theta))
 
-    def command_velocity(self, *, forward=None, right=None, yaw_rate=None):
+    def command_velocity(self, *, forward=None, right=None, yaw_rate=None, step_distance=None):
         """Set a body-frame velocity hold.
 
         ``forward`` is +X in the body frame (m/s), ``right`` is +Z (the
         model's lateral axis, m/s), and ``yaw_rate`` is radians per second --
         the same unit as ``SimWorld.yaw``. Omitting an axis leaves it
         unchanged. The hold is re-applied on every world tick.
+
+        ``step_distance`` limits a newly written linear command to a fixed
+        travel distance in metres: once the body has travelled that far, the
+        linear part of the hold is cleared automatically (an active yaw hold
+        remains). ``None`` or ``0`` keeps the linear hold continuous.
         """
         with self._lock:
             heading = self.yaw
@@ -570,6 +600,7 @@ class SimWorld:
                 local_yaw = self._motion_hold[2]
             else:
                 local_yaw = self.yaw_rate
+            linear_written = forward is not None or right is not None
             # Body-frame components pass through cos/sin when a hold exists, so
             # a zero command can carry a tiny float residue; treat it as zero so
             # clearing all three axes actually releases the hold.
@@ -578,11 +609,18 @@ class SimWorld:
                 self.vx = self.vz = 0.0
                 self.yaw_rate = 0.0
                 self._motion_hold = None
+                self._motion_distance_left = None
             else:
                 self.vx = local_forward * cos_y - local_right * sin_y
                 self.vz = local_forward * sin_y + local_right * cos_y
                 self.yaw_rate = local_yaw
                 self._motion_hold = (self.vx, self.vz, self.yaw_rate)
+                if linear_written:
+                    moving = math.hypot(self.vx, self.vz) > 1e-12
+                    if moving and step_distance is not None and step_distance > 0:
+                        self._motion_distance_left = float(step_distance)
+                    else:
+                        self._motion_distance_left = None
 
     def set_joint(self, index, degrees):
         index = int(index)
@@ -856,18 +894,24 @@ class MotionSim:
 
     A write to a speed register arms a hold for the next tick of the world.
     The world integrates only this hold, so actions never produce body
-    motion. A zero value clears that axis. Writes are clamped to the device's
-    ``max_speed`` / ``max_yaw_rate``. No real hardware has this register map;
-    it only exists on ``sim://`` buses.
+    motion. Each nonzero linear write activates one fixed-distance step:
+    ``step_distance`` metres (default 0.1, 0 disables the limit) are
+    travelled and the linear hold then clears itself; speed only controls
+    how fast that small step completes. The yaw-rate hold stays active until
+    zero is written. A zero value clears that axis. Writes are clamped to
+    the device's ``max_speed`` / ``max_yaw_rate``. No real hardware has this
+    register map; it only exists on ``sim://`` buses.
     """
 
     SCALE = 100.0
 
-    def __init__(self, world, *, base=0x00, max_speed=10.0, max_yaw_rate=360.0):
+    def __init__(self, world, *, base=0x00, max_speed=10.0, max_yaw_rate=360.0,
+                 step_distance=0.1):
         self.world = world
         self.base = int(base)
         self.max_speed = float(max_speed)
         self.max_yaw_rate = float(max_yaw_rate)
+        self.step_distance = float(step_distance)
 
     @staticmethod
     def _encode(value):
@@ -910,12 +954,13 @@ class MotionSim:
         # Registers are addressed relative to the device base, so a driver can
         # use the same base..base+8 window it reads.
         register = (data[0] & 0xFF) - self.base
+        limit = self.step_distance if self.step_distance > 0 else None
         if register == 1:
             value = max(-self.max_speed, min(self.max_speed, self._decode(data[1], data[2])))
-            self.world.command_velocity(forward=value)
+            self.world.command_velocity(forward=value, step_distance=limit)
         elif register == 3:
             value = max(-self.max_speed, min(self.max_speed, self._decode(data[1], data[2])))
-            self.world.command_velocity(right=value)
+            self.world.command_velocity(right=value, step_distance=limit)
         elif register == 5:
             # Clamp the raw signed value before scaling: a large command wraps in
             # the 16-bit register (e.g. 1000 deg/s * 100 -> negative), so clamp
@@ -1367,7 +1412,8 @@ COMPONENT_REGISTRY = {
     "motion": lambda world, device, spec: MotionSim(
         world, base=device.params.get("base", device.address),
         max_speed=device.params.get("max_speed", 10.0),
-        max_yaw_rate=device.params.get("max_yaw_rate", 360.0)),
+        max_yaw_rate=device.params.get("max_yaw_rate", 360.0),
+        step_distance=device.params.get("step_distance", 0.1)),
     "pose_sensor": lambda world, device, spec: PoseSensor(
         world, base=device.params.get("base", 0x40)),
     "servo_bank": lambda world, device, spec: ServoBank(world),

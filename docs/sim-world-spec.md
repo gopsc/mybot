@@ -180,7 +180,7 @@ v1 注册表：
 | `rain_sensor` | `RainSensorSim` | — |
 | `bme280` | `Bme280Sim` | `temperature` / `humidity` / `pressure`（可选） |
 | `bh1750` | `Bh1750Sim` | `lux`（可选） |
-| `motion` | `MotionSim` | `base` / `max_speed` / `max_yaw_rate`（可选） |
+| `motion` | `MotionSim` | `base` / `max_speed` / `max_yaw_rate` / `step_distance`（可选；`step_distance` 默认 `0.1` 米，`0` 关闭固定距离限制） |
 | `scscl` | `SCSCLSim` | `bus = "uart"`，`path` 为 `sim://` UART 总线（`address` 可省，默认 0） |
 
 `scscl` 是总线舵机（飞特 FT-SCS 协议）的仿真端点：结构 SQL 的 `UART` 表接在
@@ -194,7 +194,11 @@ v1 注册表：
 `bus_map` 显式映射。示例见 [`demos/sim_hero/hero_sim.sql`](../demos/sim_hero/hero_sim.sql)
 与 [`demos/sim_hero/hero.toml`](../demos/sim_hero/hero.toml)。
 
-`motion` 是**仅模拟器可用**的速度来源，也是本分支机身移动的唯一来源：校验器要求它的 `path` 必须是 `sim://` 总线，真实硬件不存在这套寄存器，因此任何结构打开它都只会落到进程内的 `SimWorld`。寄存器为大端有符号 16 位、`100/单位`，相对 `base` 的固定偏移：`+1` 前进速度（m/s×100，+X）、`+3` 右向速度（m/s×100，+Z）、`+5` 偏航角速度（deg/s×100，内部换算为 rad/s）、`+7` 离支撑面高度即离地高度（m×100）。写入 `+1/+3/+5` 后该速度成为保持量，每个子步按当前朝向积分到机身 `x/z/yaw`；写 `0` 清除该轴；动作脚本不会产生任何额外位移。结构 SQL 在 `sim://` 总线上用普通 I2C 表绑定驱动，例如 `demos/sim_spider/modules/Motion.py` 负责前进/侧向速度与高度（额外支持 `stop`/`halt` 一键清零三个速度轴），`demos/sim_spider/modules/Steer.py` 负责转向：只写 `base+5` 偏航角速度，接受有符号 `yaw_rate`/`turn`（deg/s，正值左转）、无符号 `left`/`right` 或 `stop`/`halt` 清零偏航。`Motion.py` 只写动作里出现的轴，因此两个驱动可在同一动作行里分别保持移动与转向：
+`motion` 是**仅模拟器可用**的速度来源，也是本分支机身移动的唯一来源：校验器要求它的 `path` 必须是 `sim://` 总线，真实硬件不存在这套寄存器，因此任何结构打开它都只会落到进程内的 `SimWorld`。寄存器为大端有符号 16 位、`100/单位`，相对 `base` 的固定偏移：`+1` 前进速度（m/s×100，+X）、`+3` 右向速度（m/s×100，+Z）、`+5` 偏航角速度（deg/s×100，内部换算为 rad/s）、`+7` 离支撑面高度即离地高度（m×100）。
+
+- **固定距离线性步进**：每次向 `+1` 或 `+3` 写入非零值，都会触发一次固定距离移动，距离取器件的 `step_distance`（默认 `0.1` 米，`0` 表示关闭限制、持续保持）。机身每个子步按当前朝向积分，累计线性路程达到 `step_distance` 后自动清除线速度保持；写入的速度值只决定这 0.1 米走多快（例如 0.5 m/s 需要 0.2 秒）。转向保持（`+5`）不受影响，继续到写 `0`/`stop` 为止。需要连续移动时可把 `step_distance = 0`。
+- **重复写入**：固定步进完成后再写一次非零 `+1/+3` 会触发下一步；因此动作脚本里只在第一行写非零速度，后续保持动作的行用 `?`（不向驱动传参、不写寄存器），末行写 `0` 清除。`motion.stop`/`steer.stop`（或 `halt`）一键清零。
+- 写 `0` 可随时清除对应轴；动作脚本的舵机列不会产生任何额外位移。结构 SQL 在 `sim://` 总线上用普通 I2C 表绑定驱动，例如 `demos/sim_spider/modules/Motion.py` 负责前进/侧向速度与高度，`demos/sim_spider/modules/Steer.py` 负责转向（只写 `base+5` 偏航角速度，接受有符号 `yaw_rate`/`turn`，deg/s，正值左转；无符号 `left`/`right` 或 `stop`/`halt` 清零偏航）。`Motion.py` 只写动作里出现的轴，因此两个驱动可在同一动作行里分别保持移动与转向：
 
 ```toml
 [[devices]]
@@ -206,6 +210,7 @@ address = "0x30"
 base = "0x30"
 max_speed = 2.0
 max_yaw_rate = 90.0
+step_distance = 0.1   # 每次前进/侧向命令固定移动 0.1 米后自动停下；0 为连续保持
 ```
 
 ```sql
@@ -215,12 +220,13 @@ INSERT INTO Motion (name, I2C, address) VALUES ('motion', '$i2c-sim', '0x30');
 
 ```mt
 @Action
-motion.forward;
-0.5;
+motion.forward beat.delay;
+0.5            500;   # 触发一次固定 0.1 m 步进（0.5 m/s 时 0.2 s 走完并自动停止）
+?              500;   # 后续行用 ?：不重复写驱动，不触发下一步
 @
 ```
 
-动作示例见 `tests/test_sim_motion.py`。未声明 `motion` 的世界行为不变；当前由 `demos/sim_spider/spider_world.toml` 声明该设备，其他场景以蜘蛛为主模型时会随模型继承，蜘蛛作为挂载结构的场景实例时则在子世界内生效。
+动作示例见 `tests/test_sim_motion.py`、`demos/sim_hero/scripts/walk.mt` 与 `demos/sim_spider/scripts/walk-drive.mt`。未声明 `motion` 的世界行为不变；当前由 `demos/sim_spider/spider_world.toml` 与 `demos/sim_hero/hero.toml` 声明该设备，其他场景以它们为主模型时会随模型继承，作为挂载结构的场景实例时则在子世界内生效。
 
 > 仿真**相机不属于 `[[devices]]`**：现有 `hal.py:1172-1176` 的 `camera_capture` 分支直接调 `render_camera()`，不经过 `SimRig.device()`。它由独立的 `[camera]` 段描述。
 
@@ -329,7 +335,7 @@ yaw_deg = 90
 
 物理碰撞演示（`mujoco_collision_world.toml` / `collision_push.mt`）与抓取演示（`claw_world.toml` / `claw_block.toml`）已随物理引擎一起移除；结构实例的动作只驱动各自动作的视觉关节，不会推开会动的实体。
 
-带 `motion` 驱动的行走示例见 [`demos/sim_hero`](../demos/sim_hero/README.md) 与 [`demos/sim_spider`](../demos/sim_spider/README.md)：动作脚本写 `motion.forward` / `steer.yaw_rate` 列，腿舵机只做步态视觉。
+带 `motion` 驱动的行走示例见 [`demos/sim_hero`](../demos/sim_hero/README.md) 与 [`demos/sim_spider`](../demos/sim_spider/README.md)：动作脚本首行写 `motion.forward` 触发一次固定距离步进（默认 0.1 m，由 `motion` 器件的 `step_distance` 配置），后续行用 `?` 不重复触发，末行归零；`steer.yaw_rate` 控制偏航，腿舵机只做步态视觉。
 
 可运行示例：[`multi_model_world.toml`](../demos/multi_model_world.toml) 直接引用 [`sim_spider/spider_world.toml`](../demos/sim_spider/spider_world.toml) 与 [`sim_planter/planter.toml`](../demos/sim_planter/planter.toml)。DNFS 联调时，把入口放在两份现存 spec 的共同上级目录（也可以同目录），并按实际目录调整 `model`；无需重新上传现存模型。
 
@@ -628,5 +634,5 @@ P0–P4 均已落地。当前剩余事项与已知边界：
 
 - **移除**：`pymybot/mujoco_backend.py`、`pymybot/mujoco_camera.py`、`.[mujoco]` 可选依赖、`[physics].biped` / `[physics.claw]` / `[physics.rigid_body]` / `[[instances]].rigid_body` / `chassis_*` / 质量与伺服增益字段、`robot_geometry` / `claws` / `instance_poses` 快照字段以及 MuJoCo 专属 GUI 分支、演示与测试。
 - **动作语义**：`SimWorld.step` 只做关节按 `max_rate` 向目标插值（驱动快照与 3D 视觉）、纯视觉内部关节（`waist_*`、`attack_*`）计算、以及 `motion` 速度保持积分；不计算重力、支撑、倾斜、摩擦、接触或碰撞。关节动作不改变机身 `x/y/z/yaw/roll/pitch`。
-- **行走驱动**：`motion` 器件的 `+1` 前进 / `+3` 右向 / `+5` 偏航 / `+7` 高度寄存器是机身移动的唯一来源；`Motion.py` / `Steer.py` 扩展 `stop`/`halt` 一键清零。`demos/sim_hero` 与 `demos/sim_spider` 的动作脚本增加 `motion.forward` / `steer.yaw_rate` 列，`demos/sim_spider/scripts/walk-drive.mt` 与 `spider_scene.sql` 的 Daemon 演示驱动行走。
+- **行走驱动**：`motion` 器件的 `+1` 前进 / `+3` 右向 / `+5` 偏航 / `+7` 高度寄存器是机身移动的唯一来源；`Motion.py` / `Steer.py` 扩展 `stop`/`halt` 一键清零。每次非零前进/侧向写入触发一次固定距离步进（`step_distance` 默认 0.1 m，`0` 为连续保持），走完自动停下；动作脚本后续行用 `?` 避免重复触发，末行归零。`demos/sim_hero` 与 `demos/sim_spider` 的动作脚本增加 `motion.forward` / `steer.yaw_rate` 列，`demos/sim_spider/scripts/walk-drive.mt` 与 `spider_scene.sql` 的 Daemon 演示驱动行走。
 - **测试**：`test_sim_physics.py` / `test_sim_physics_generic.py` 改为验证动作无物理效果；`test_world_spec.py` 验证旧物理字段严格拒绝；`test_sim_scscl.py` 验证英雄行走/转向/攻击纯视觉与 `motion`/`steer` 驱动；删除 `test_sim_mujoco.py` / `test_sim_biped.py`。
