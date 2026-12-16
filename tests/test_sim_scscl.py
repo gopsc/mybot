@@ -525,9 +525,9 @@ def test_hero_attack_script_thrusts_spear_and_recovers(scale):
             peak_stance = max(peak_stance, world.joints[10])
             peak_side = max(peak_side, world.joints[11])
     assert 1.0 < elapsed < 1.4
-    assert 1.0 < peak_pitch <= 2.5
-    assert -13.0 < peak_yaw < -10.0
-    assert 23.0 < peak_waist <= 25.5
+    assert 3.5 < peak_pitch <= 4.2
+    assert -13.5 < peak_yaw < -12.5
+    assert 39.0 < peak_waist <= 40.5
     # The torso twist and lateral carrier slide stay neutral, so no upper-body
     # part separates from its attached torso/sleeve/arm rig.
     assert peak_stance == pytest.approx(0.0, abs=1e-9)
@@ -568,7 +568,7 @@ def test_hero_attack_keeps_parts_attached_and_spear_clear_of_torso():
             world.step(dt)
             frames.append(list(world.joints))
     peak_joints = max(frames, key=lambda values: values[7])
-    assert peak_joints[7] > 20.0
+    assert peak_joints[7] > 35.0
     peak = {part["id"]: (pos, rot, part)
             for part, pos, rot in articulated_part_transforms(nodes, peak_joints)}
     shirt_pos, shirt_rot, _ = peak["shirt"]
@@ -724,7 +724,12 @@ def test_hero_walk_and_turn_events_are_keep_with_stand_finish():
         assert rules[key].script == script
         assert rules[key].mode == "keep"
         assert rules[key].final == "hero/stand.mt"
-    assert rules["j"].mode == "press"
+    assert "j" not in rules
+    mouse = [rule for rule in spec.events if rule.event == "mouse"]
+    assert len(mouse) == 1
+    assert mouse[0].button == "right"
+    assert mouse[0].script == "hero/attack.mt"
+    assert mouse[0].mode == "press"
     orbit = [rule for rule in spec.events if rule.event == "camera_orbit"]
     assert len(orbit) == 1
     assert orbit[0].follow is True and orbit[0].script == ""

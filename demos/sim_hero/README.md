@@ -10,7 +10,7 @@
 
 - **动作脚本（SCSCL）**：`left_hip/left_knee/left_foot/right_hip/right_knee/right_foot`
   六路位置只改变 3D 关节角度；`attack.mt` 的双腿下蹲信号会触发纯视觉的
-  长矛突刺时间线（`attack_yaw` / `attack_pitch` 小幅蓄力前刺、`waist_pitch` 前倾
+  长矛突刺时间线（`attack_yaw` / `attack_pitch` 大幅后摆蓄力再向前刺出、`waist_pitch` 大幅前倾
   形成突刺弓步；`attack_stance` / `attack_side` 保持 0，长袍、腰带和上身共用胸腔
   枢轴一起前倾，避免肩袖、手臂与躯干脱节或长矛穿模），不产生任何物理效果。
 - **视觉内部关节**：`waist_roll` 随左右髋目标差摆动，`waist_pitch` 在突刺时前倾，
@@ -61,7 +61,7 @@
 | `scripts/right-move.mt` | `@while(1==1)` 持续右移循环：20 行 × 60 ms 左右腿交替抬膝（右腿先抬，无同时抬双脚预备动作）+ 每行 `motion.right = 0.3`（按键 `d`，keep 松开停止；实际位移由模拟器 motion 器件提供） |
 | `scripts/left-turn.mt` | 保留的持续左转循环：20 行 × 60 ms 交替抬膝 + 每行 `steer.yaw_rate = 100°/s`（当前未绑定按键） |
 | `scripts/right-turn.mt` | 保留的持续右转循环：20 行 × 60 ms 交替抬膝 + 每行 `steer.yaw_rate = -100°/s`（当前未绑定按键） |
-| `scripts/attack.mt` | 持矛突刺纯视觉动作（按键 `j`），不改机身位姿 |
+| `scripts/attack.mt` | 持矛突刺纯视觉动作（3D 场景内点击鼠标右键），不改机身位姿 |
 | `scripts/stand.mt` | 回中立站姿并清除 motion / steer 保持（按键 `Space`） |
 | `../hero_world.toml` | 场景入口：游侠主实例（`yaw_deg = 180`，默认镜头位于身后）+ 蜘蛛挂载实例（`stand_height = 0.88`） |
 
@@ -91,6 +91,6 @@ python -m pymybot gui --source filesystem \
   --module-path tests/fixtures/basic
 ```
 
-事件绑定为：`w` 前进、`s` 后退、`a`/`d` 左右侧移、`j` 持矛攻击、`Space` 回中站立；拖动 3D 视角会通过 `camera_orbit` 的 `follow = true` 绑定让游侠对齐镜头观察方向（镜头保持在身后）。
+事件绑定为：`w` 前进、`s` 后退、`a`/`d` 左右侧移、3D 场景内点击鼠标右键持矛攻击、`Space` 回中站立；拖动 3D 视角会通过 `camera_orbit` 的 `follow = true` 绑定让游侠对齐镜头观察方向（镜头保持在身后）。
 旧版含 `[physics.biped]` / `backend = "mujoco"` 的模型或场景会被世界校验器
 明确拒绝；请使用本目录更新后的文件。

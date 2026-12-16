@@ -55,6 +55,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Hero backward walk.** New `demos/sim_hero/scripts/backward.mt` mirrors the
   continuous 14-row walk loop with `motion.forward = -0.6 m/s` (0.6 m/s
   backward); bound to `s` with `mode = "keep"` and `final = "hero/stand.mt"`.
+- **Mouse-button bindings.** `[[events]]` and legacy `[[binding]]` rules now accept
+  `event = "mouse"` with `button = "left"`, `"middle"` or `"right"`. Mouse
+  rules share `script`, `vars`, `mode` and `final` with key rules, but fire only
+  over the 3D scene and consume the matching press/release there so the orbit
+  controller stays out of the way; clicks in editors and dialogs keep their
+  context menus. The bindings panel lists mouse rules separately and the parser
+  rejects duplicate buttons, mixed `key`/`button` fields and camera fields on
+  mouse rules.
 - **Hero camera-follow binding.** `hero.toml` now declares a `camera_orbit`
   rule with `follow = true` (`throttle_ms = 40`, `deadzone_deg = 0.5`): dragging
   the 3D view aligns the hero with the camera view direction by updating the
@@ -103,12 +111,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and turns through the internal hip-yaw joints; the following alternating
   knee lifts re-place each unloaded foot with a torque-limited hip-yaw unwind
   and latch the new heading, so straight walking works immediately afterwards.
-- Hero spear attack: new `attack.mt` action (bound to `j` in `hero.toml`) is a
-  ~1.25 s two-handed thrust. The script squats both knees and leans the body in
-  through the physical `waist_pitch` joint, while the biped backend detects the
-  bilateral crouch and drives the visual internal `attack_yaw` / `attack_pitch`
-  carrier (`strike_aim` / `strike_pivot`, shared by both arms and the spear)
-  through a brief backward wind-up, a fast forward jab and recovery. The robe,
+- Hero spear attack: `attack.mt` (bound to the right mouse button in `hero.toml`)
+  is a ~1.25 s two-handed thrust with a larger visual swing: the presentation
+  timeline drives the arms/spear carrier (`strike_aim` / `strike_pivot`,
+  shared by both arms and the spear) through a deep backward wind-up
+  (`attack_pitch` -14°, `attack_yaw` +10°, `waist_pitch` -8°), a clear forward
+  jab (`attack_pitch` 4°, `attack_yaw` -13°) and a strong forward torso lunge
+  (`waist_pitch` peak 40°) before recovery. The script squats both knees and the
+  presentation layer detects the bilateral crouch to play the timeline. The robe,
   belt and waist wrap now hang from the chest pivot with the upper body, so
   the `waist_pitch` forward lunge leans the whole torso coherently;
   `attack_stance` and `attack_side` stay neutral (no separate torso twist or

@@ -22,7 +22,7 @@ Source: 表现层插值与驱动语义以 `pymybot/sim.py`（`SimWorld._advance`
 本分支没有物理引擎（旧 `mujoco_backend` / `mujoco_camera`、`[physics.biped]`、`[physics.claw]`、`[physics.rigid_body]` 已移除，旧字段会在加载 world 时被严格拒绝）：
 
 - `SimWorld.step(dt)` 只按子步把关节 `joints[i]` 以 `joint_max_rate(i)` 向 `targets[i]` 插值；目标由舵机/驱动写入；
-- 视觉内部关节（`waist_roll`、`waist_pitch`、`attack_*`）由表现层根据关节目标计算（例如 `waist_roll = 0.20 * (左髋 - 右髋)`，双腿同时下蹲触发约 0.88 s 的长矛突刺时间线）；
+- 视觉内部关节（`waist_roll`、`waist_pitch`、`attack_*`）由表现层根据关节目标计算（例如 `waist_roll = 0.20 * (左髋 - 右髋)`，双腿同时下蹲触发约 0.88 s 的长矛突刺时间线，峰值前倾约 40°）；
 - 机身 `x/y/z/yaw/roll/pitch` 不因关节动作改变；`roll/pitch` 保持初始值，没有重力、支撑高度、倾侧、脚底摩擦/扭转、接触或碰撞；
 - 机身移动只来自模拟器专用 `motion` 器件：在 `sim://` 总线上的 I2C 访问写速度；每次非零前进/侧向写入触发一次固定距离步进（`step_distance` 默认 0.1 m，`0` 为连续保持），走完自动清除线速度保持；速度值只决定走完这段距离要多久。写 `0` 清除对应轴，或 `motion.stop`/`steer.stop` 清零速度/偏航。
 
@@ -145,7 +145,7 @@ score   = 目标位移/转角达成 - 0.5*lat - 0.03*|yaw 残差| - 惩罚(残�
 
 - `demos/sim_spider/scripts/walk-fl.mt`：16 行 × 50 ms = 0.8 s，腿序 `rb -> rf -> lb -> lf`，髋 `[58, 90]`（`dtheta = 32°`），抬腿大腿 26°，只写 `s1..s8` 与 `spk.delay`。**只写动作、不产生位移**。
 - `demos/sim_spider/scripts/walk-drive.mt`：在同样的步态行上增加 `motion.forward` 列，首行 `0.40 m/s` 触发一次固定 0.1 m 步进，中间行 `?` 不重复触发，末行 `0`。`spider_scene.sql` 的 Daemon 每轮执行一次固定小步。
-- `demos/sim_hero/scripts/walk.mt`：`@Action` 内 `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态），每行写 `motion.forward = 0.6` 刷新固定步进预算，按住按键期间机身连续移动不停止；`hero.toml` 的 `w` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开后 BindingController 立即取消循环脚本并调用 `stand.mt` 清零 `motion.forward/right` 与 `steer.yaw_rate`，角色马上停步回站姿。`left-move.mt`/`right-move.mt` 同样是 `@while(1==1)` 持续循环（20 行 × 60 ms 左右腿交替抬膝；左移先抬左腿、右移先抬右腿），每行刷新 `motion.right = ∓0.3 m/s`，`a`/`d` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开立即取消并清零侧向保持；真实位移只由模拟器 `motion` 器件提供。原 `left-turn.mt`/`right-turn.mt`（每行 `steer.yaw_rate = ±100°/s`）仍保留为脚本但不再绑定 `a`/`d`；`backward.mt` 使用同样的 14 行循环并把每行 `motion.forward` 设为 `-0.6`（绑定到 `s`，`mode="keep"`、`final="hero/stand.mt"`），实现持续后退；`attack.mt` 只驱动视觉内部关节与腿部姿态，不改机身位姿。`hero.toml` 另声明了一条 `camera_orbit` + `follow = true` 镜头跟随绑定（`throttle_ms = 40`、`deadzone_deg = 0.5`）：拖动 3D 视角时由模拟世界直接把机身在镜头前方对齐观察方向（`world yaw = 180° - CAM_YAW`），镜头保持在身后；`hero_world.toml` 游侠初始 `yaw_deg = 180`，默认镜头一开始就在主角身后。不占动作脚本槽，因此行走/攻击/转向期间也会继续旋转。
+- `demos/sim_hero/scripts/walk.mt`：`@Action` 内 `@while(1==1)` 持续行走循环（14 行 × 120 ms 左右腿交替步态），每行写 `motion.forward = 0.6` 刷新固定步进预算，按住按键期间机身连续移动不停止；`hero.toml` 的 `w` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开后 BindingController 立即取消循环脚本并调用 `stand.mt` 清零 `motion.forward/right` 与 `steer.yaw_rate`，角色马上停步回站姿。`left-move.mt`/`right-move.mt` 同样是 `@while(1==1)` 持续循环（20 行 × 60 ms 左右腿交替抬膝；左移先抬左腿、右移先抬右腿），每行刷新 `motion.right = ∓0.3 m/s`，`a`/`d` 事件为 `mode="keep"`、`final="hero/stand.mt"`，松开立即取消并清零侧向保持；真实位移只由模拟器 `motion` 器件提供。原 `left-turn.mt`/`right-turn.mt`（每行 `steer.yaw_rate = ±100°/s`）仍保留为脚本但不再绑定 `a`/`d`；`backward.mt` 使用同样的 14 行循环并把每行 `motion.forward` 设为 `-0.6`（绑定到 `s`，`mode="keep"`、`final="hero/stand.mt"`），实现持续后退；`attack.mt`（绑定鼠标右键）只驱动视觉内部关节与腿部姿态，不改机身位姿；突刺时 `waist_pitch` 前倾峰值约 40°、`attack_pitch` -14°→4°、`attack_yaw` +10°→-13°。`hero.toml` 另声明了一条 `camera_orbit` + `follow = true` 镜头跟随绑定（`throttle_ms = 40`、`deadzone_deg = 0.5`）：拖动 3D 视角时由模拟世界直接把机身在镜头前方对齐观察方向（`world yaw = 180° - CAM_YAW`），镜头保持在身后；`hero_world.toml` 游侠初始 `yaw_deg = 180`，默认镜头一开始就在主角身后。不占动作脚本槽，因此行走/攻击/转向期间也会继续旋转。
 
 ## 5. 定稿检查清单
 

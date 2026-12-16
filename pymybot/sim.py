@@ -228,15 +228,16 @@ _VISUAL_ATTACK_KEYS = (
     # attack_side (deg of 0.001 m slide), visual waist_pitch lean (deg)
     # The torso twist and lateral carrier slide stay neutral so the shirt,
     # sleeves, arms and spear keep their attached rest placement. The thrust
-    # uses a brief backward wind-up, a small arm/spear jab and a forward waist
+    # uses a deep backward wind-up, a clear arm/spear jab and a forward waist
     # lunge; the robe/belt follow the same chest pivot, and the spear stays
     # clear of every body shape throughout the timeline.
     (0.00, 0.0, 0.0, 0.0, 0.0, 0.0),
-    (0.16, -10.0, 4.0, 0.0, 0.0, -4.0),
-    (0.22, -12.0, 5.0, 0.0, 0.0, -4.5),
-    (0.42, 1.0, -12.0, 0.0, 0.0, 17.0),
-    (0.54, 2.0, -12.0, 0.0, 0.0, 25.0),
-    (0.74, 0.0, -12.0, 0.0, 0.0, 0.0),
+    (0.16, -14.0, 10.0, 0.0, 0.0, -8.0),
+    (0.22, -14.0, 10.0, 0.0, 0.0, -8.0),
+    (0.34, 2.0, -12.0, 0.0, 0.0, 20.0),
+    (0.42, 2.0, -13.0, 0.0, 0.0, 28.0),
+    (0.54, 4.0, -13.0, 0.0, 0.0, 40.0),
+    (0.74, 0.0, -13.0, 0.0, 0.0, 0.0),
     (0.88, 0.0, 0.0, 0.0, 0.0, 0.0),
 )
 

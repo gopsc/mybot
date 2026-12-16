@@ -119,7 +119,7 @@ settings apply only to the current app session.
 
 Add `[[events]]` to a complete simulation model TOML, not the scene that
 places it. **事件目标实例** above the 3D scene selects which instance receives
-keys and camera-orbit events. The primary starts selected. Other instances
+keys, mouse buttons and camera-orbit events. The primary starts selected. Other instances
 need a `structure` to run actions; passive models never fall back to the primary.
 
 ```toml
@@ -138,6 +138,11 @@ final = "spider/stand.mt"
 vars = { SPEED = "30" }
 
 [[events]]
+event = "mouse"
+button = "right"
+script = "hero/attack.mt"
+
+[[events]]
 event = "camera_orbit"
 script = "PTU_2/head-mv.mt"
 throttle_ms = 100
@@ -149,6 +154,13 @@ pitch_var = "V"
 - `script` and `final` are relative to the local model directory, or to the
   robot's downloaded `scripts` root for dnfs models. Absolute paths, `..`, URLs,
   and executable fields are rejected. Missing scripts are shown as skipped.
+- `event = "mouse"` binds `button = "left"`, `"middle"` or `"right"` with the
+  same `script`, `vars`, `mode` and `final` fields as a key rule; each button
+  may be bound only once. `key` is rejected on mouse rules and `button` is
+  rejected on key or camera rules. Mouse rules fire only while the pointer is
+  over the 3D scene, and the matching press/release is consumed there so the
+  orbit controller does not also react; clicks in editors, panels and dialogs
+  keep their normal context menus.
 - At most one `camera_orbit` binding is allowed. It fires when the angle changes
   by at least `deadzone_deg` from the initial angle or last dispatched angle,
   no more often than `throttle_ms`. Throttled or busy polls do not queue runs;
@@ -165,13 +177,13 @@ pitch_var = "V"
   `follow = true`, `throttle_ms = 40`, `deadzone_deg = 0.5`.
 - A key press is ignored while an input/editor control has focus, and any key
   already used by a menu action, a widget shortcut or the composer is skipped.
-- `mode = "press"` (the default) runs the script once per press: auto-repeat
-  presses are consumed without starting another run, and a press that arrives
-  while the script is still running is not queued.
-- `mode = "keep"` repeats the script for as long as the key is held, but the
+- `mode = "press"` (the default) runs the script once per press: key
+  auto-repeat presses are consumed without starting another run, and a press
+  that arrives while the script is still running is not queued.
+- `mode = "keep"` repeats the script for as long as the key/button is held, but the
   next run only starts once the previous one finished, so a slow action never
   accumulates a backlog. The script may also be a continuous loop such as the
-  hero's `@while(1==1)` walk. **Releasing the key immediately cancels the
+  hero's `@while(1==1)` walk. **Releasing the key/button immediately cancels the
   in-flight repetition**; the optional `final` finish script then runs as soon
   as the cancelled run returns (or immediately when idle), clearing any motion
   hold so continuous walking stops at once. `final` requires `mode = "keep"`.
@@ -185,7 +197,7 @@ pitch_var = "V"
   script is reported in the log. A `follow = true` camera rule is applied
   directly to the active simulator world instead, so it also works while an
   action script, editor run or agent turn owns the robot.
-- Switching targets drops held keys and pending final actions, cancels in-flight
+- Switching targets drops held keys/buttons and pending final actions, cancels in-flight
   keep-mode main runs, and resets the orbit baseline. A dispatched `final` or
   press-mode run stays on its original instance.
 - Open **工具 → 事件绑定…** to see the selected instance's rules and skipped

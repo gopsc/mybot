@@ -292,8 +292,8 @@ mode = "keep"
 final = "hero/stand.mt"
 
 [[events]]
-event = "key"
-key = "j"
+event = "mouse"
+button = "right"
 script = "hero/attack.mt"
 mode = "press"
 

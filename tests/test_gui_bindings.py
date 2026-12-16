@@ -2,9 +2,9 @@ import pytest
 
 pytest.importorskip("PySide6.QtWidgets")
 
-from PySide6.QtCore import QEvent, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QKeyEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit  # noqa: E402
+from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMainWindow, QPlainTextEdit, QWidget  # noqa: E402
 
 from pymybot.bindings import BindingRule  # noqa: E402
 from pymybot.gui.bindings import BindingController, BindingPanel, ROLE_KIND  # noqa: E402
@@ -282,6 +282,11 @@ def key_event(kind, key=Qt.Key.Key_1, modifier=Qt.KeyboardModifier.ControlModifi
     return QKeyEvent(kind, key, modifier, "", repeat)
 
 
+def mouse_event(kind, button=Qt.MouseButton.RightButton, pos=(10.0, 10.0)):
+    point = QPointF(*pos)
+    return QMouseEvent(kind, point, point, button, button, Qt.KeyboardModifier.NoModifier)
+
+
 def test_keep_repeats_only_after_the_run_ends(app, tmp_path, monkeypatch):
     window = QMainWindow()
     runner = Runner()
@@ -494,6 +499,65 @@ def test_camera_binding_merges_rule_vars_with_direction(app, tmp_path):
     assert fired == [{"SPEED": "30", "H": "8.000", "V": "-20.000"}]
 
 
+def test_mouse_binding_fires_only_over_the_scene(app, tmp_path):
+    window = QMainWindow()
+    scene = QWidget(window)
+    window.setCentralWidget(scene)
+    other = QWidget(window)
+    fired = []
+    path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "mouse"\n'
+                            'button = "right"\nscript = "a.mt"\n')
+    controller = BindingController(window, scene,
+                                   lambda rule, vars: fired.append((rule.button, vars)) or True)
+    controller.configure(path, tmp_path)
+    assert list(controller._buttons) == ["right"]
+    # Chrome outside the 3D scene keeps its clicks and context menus.
+    assert controller.eventFilter(other, mouse_event(QEvent.Type.MouseButtonPress)) is False
+    assert fired == []
+    # Another button does not match the right-button rule.
+    left = mouse_event(QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton)
+    assert controller.eventFilter(scene, left) is False
+    assert controller.eventFilter(scene, mouse_event(QEvent.Type.MouseButtonPress)) is True
+    assert fired == [("right", {})]
+    # The matching release is consumed too so no orphan reaches the orbit drag.
+    assert controller.eventFilter(scene, mouse_event(QEvent.Type.MouseButtonRelease)) is True
+    assert fired == [("right", {})]
+    controller.shutdown()
+
+
+def test_mouse_keep_binding_cancels_on_release_and_runs_final(app, tmp_path):
+    window = QMainWindow()
+    scene = QWidget(window)
+    window.setCentralWidget(scene)
+    other = QWidget(window)
+    for name in ("a.mt", "b.mt"):
+        (tmp_path / name).write_text("@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    path = tmp_path / "bindings.toml"
+    path.write_text('spec_version = 1\n[[binding]]\nevent = "mouse"\nbutton = "right"\n'
+                    'script = "a.mt"\nmode = "keep"\nfinal = "b.mt"\n', encoding="utf-8")
+    runner = Runner()
+    cancelled = []
+    controller = BindingController(window, scene, runner, cancel=cancelled.append)
+    controller.configure(path, tmp_path)
+    assert controller.eventFilter(scene, mouse_event(QEvent.Type.MouseButtonPress)) is True
+    first = runner.last_token()
+    assert runner.scripts() == ["a.mt"]
+    # Qt may deliver the release to the grabbed widget even outside the scene.
+    assert controller.eventFilter(other, mouse_event(QEvent.Type.MouseButtonRelease)) is True
+    assert cancelled == [first]
+    controller.completed(first)
+    assert runner.scripts() == ["a.mt", "b.mt"]
+    controller.shutdown()
+
+
+def test_panel_shows_mouse_rule(app):
+    panel = BindingPanel()
+    panel.set_rules((BindingRule(event="mouse", button="right", script="hero/attack.mt"),))
+    assert _rows(panel) == ["鼠标右键 → hero/attack.mt"]
+    assert _kinds(panel) == ["mouse"]
+    assert panel.note.text() == "鼠标 1 条"
+
+
 def test_configure_without_scripts_dir_disables_everything(app, tmp_path):
     window = QMainWindow()
     path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n')
@@ -501,7 +565,7 @@ def test_configure_without_scripts_dir_disables_everything(app, tmp_path):
     controller.configure(path, tmp_path)
     assert controller.rules
     controller.configure(path, None)
-    assert controller.rules == () and controller._keys == {}
+    assert controller.rules == () and controller._keys == {} and controller._buttons == {}
     assert controller.scripts_dir is None
 
 

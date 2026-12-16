@@ -35,6 +35,14 @@ pitch_var = "V"
     'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "/abs/std.mt"',
     'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "std.py"',
     'spec_version = 1\n[[binding]]\nevent = "nope"\nscript = "std.mt"',
+    'spec_version = 1\n[[binding]]\nevent = "mouse"\nscript = "a.mt"',
+    'spec_version = 1\n[[binding]]\nevent = "mouse"\nbutton = "side"\nscript = "a.mt"',
+    'spec_version = 1\n[[binding]]\nevent = "mouse"\nbutton = "right"\nscript = "a.mt"\nkey = "F1"',
+    'spec_version = 1\n[[binding]]\nevent = "mouse"\nbutton = "right"\nscript = "a.mt"\nfollow = true',
+    'spec_version = 1\n[[binding]]\nevent = "mouse"\nbutton = "right"\nscript = "a.mt"\nfinal = "b.mt"',
+    'spec_version = 1\n[[binding]]\nevent = "mouse"\nbutton = "right"\nscript = "a.mt"\n[[binding]]\nevent = "mouse"\nbutton = "right"\nscript = "b.mt"',
+    'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "F1"\nbutton = "right"\nscript = "a.mt"',
+    'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "a.mt"\nbutton = "right"',
     'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "std.mt"\nkey = "F1"',
     'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "std.mt"\nthrottle_ms = 1',
     'spec_version = 1\n[[binding]]\nevent = "camera_orbit"\nscript = "std.mt"\nyaw_var = "H"\npitch_var = "H"',
@@ -58,6 +66,31 @@ pitch_var = "V"
 def test_rejects_bad_documents(document):
     with pytest.raises(BindingError):
         parse_bindings(document)
+
+
+def test_parse_mouse_rules_and_button_modes():
+    rules = parse_bindings("""
+spec_version = 1
+
+[[binding]]
+event = "mouse"
+button = "right"
+script = "attack.mt"
+
+[[binding]]
+event = "mouse"
+button = "middle"
+script = "walk.mt"
+mode = "keep"
+final = "stand.mt"
+vars = {SPEED = "30"}
+""")
+    attack, walk = rules
+    assert (attack.event, attack.button, attack.key) == ("mouse", "right", "")
+    assert (attack.script, attack.mode) == ("attack.mt", "press")
+    assert attack.as_dict()["button"] == "right"
+    assert (walk.button, walk.mode, walk.final) == ("middle", "keep", "stand.mt")
+    assert walk.vars == {"SPEED": "30"}
 
 
 def test_parse_camera_follow_rule_without_script():

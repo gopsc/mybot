@@ -333,7 +333,7 @@ class App(QMainWindow):
         instance_row.addWidget(QLabel("事件目标实例"))
         self.binding_instances = QComboBox()
         self.binding_instances.setEnabled(False)
-        self.binding_instances.setToolTip("按键和视角事件只发送给选中的实例")
+        self.binding_instances.setToolTip("按键、鼠标和视角事件只发送给选中的实例")
         self.binding_instances.currentIndexChanged.connect(self._select_binding_instance)
         instance_row.addWidget(self.binding_instances, 1)
         scene_layout.addLayout(instance_row)
@@ -789,7 +789,7 @@ class App(QMainWindow):
         return request_id
 
     def _fire_binding(self, rule, vars):
-        """Dispatch a keyboard/camera binding on the active simulator robot.
+        """Dispatch a keyboard/mouse/camera binding on the active simulator robot.
 
         Returns the request id — the token a ``keep`` rule needs to know when
         its run ended — or False when the trigger was dropped because the

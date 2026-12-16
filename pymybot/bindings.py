@@ -1,16 +1,17 @@
-"""Declarative event bindings: keyboard or camera orbit to local MT scripts.
+"""Declarative event bindings: keyboard, mouse buttons or camera orbit to MT scripts.
 
 The config is remote content (dnfs), so it is data only: no code, no paths
 outside the robot's scripts directory, no URL/exec fields. The GUI turns a
 parsed rule into a QShortcut or a throttled camera poll, and passes the rule's
 variables plus the live camera direction to ``gui.run`` as one-shot vars.
 
-A key rule runs in one of two modes. ``press`` (the default) is one run per
-press: the action runs to completion on its own. ``keep`` repeats the action
-for as long as the key is held, but only after the previous run finished; when
-the key is released the in-flight repetition is cancelled immediately and the
-optional ``final`` action runs once the cancelled run returns. The rule is
-still data — the state machine lives in the GUI dispatcher.
+A key or mouse-button rule runs in one of two modes. ``press`` (the default)
+is one run per press: the action runs to completion on its own. ``keep``
+repeats the action for as long as the key/button is held, but only after the
+previous run finished; when the key/button is released the in-flight
+repetition is cancelled immediately and the optional ``final`` action runs
+once the cancelled run returns. The rule is still data — the state machine
+lives in the GUI dispatcher.
 
 A ``camera_orbit`` rule either runs a script with the live camera yaw/pitch
 injected, or sets ``follow = true`` to align the simulated body with the
@@ -34,8 +35,10 @@ MAX_SCRIPT = 240
 MAX_KEY = 64
 MAX_NAME = 64
 
-#: Key modes: one run per press, or repeat while held with an optional final run.
+#: Key/mouse modes: one run per press, or repeat while held with an optional final run.
 KEY_MODES = ("press", "keep")
+#: Supported mouse buttons for ``event = "mouse"`` rules.
+MOUSE_BUTTONS = ("left", "middle", "right")
 
 _KEY_PART = re.compile(r"(?:Ctrl|Control|Shift|Alt|Meta|[A-Za-z0-9]|F(?:[1-9]|1[0-9]|2[0-9]|3[0-5])|"
                        r"Return|Enter|Space|Tab|Esc|Escape|Backspace|Delete|Del|Insert|Home|End|"
@@ -59,13 +62,14 @@ class BindingRule:
     mode: str = "press"
     final: str = ""
     follow: bool = False
+    button: str = ""
 
     def as_dict(self):
         return {"event": self.event, "script": self.script, "key": self.key,
-                "vars": dict(self.vars), "throttle_ms": self.throttle_ms,
-                "deadzone_deg": self.deadzone_deg, "yaw_var": self.yaw_var,
-                "pitch_var": self.pitch_var, "mode": self.mode, "final": self.final,
-                "follow": self.follow}
+                "button": self.button, "vars": dict(self.vars),
+                "throttle_ms": self.throttle_ms, "deadzone_deg": self.deadzone_deg,
+                "yaw_var": self.yaw_var, "pitch_var": self.pitch_var,
+                "mode": self.mode, "final": self.final, "follow": self.follow}
 
 
 def _table(value, where):
@@ -121,6 +125,12 @@ def _resolve_script(root, relative, where):
 def resolve_binding_script(root, value):
     """Resolve a declared action in the operator's script root, not the CWD."""
     return _resolve_script(root, _script(value, "binding.script"), "binding.script")
+
+
+def _button(value, where):
+    if not isinstance(value, str) or value not in MOUSE_BUTTONS:
+        raise BindingError(f"{where} must be one of: {', '.join(MOUSE_BUTTONS)}")
+    return value
 
 
 def _key(value, where):
@@ -181,25 +191,38 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
 
     rules = []
     seen_keys = set()
+    seen_buttons = set()
     seen_camera = 0
     for index, item in enumerate(raw, 1):
         where = f"{label}[{index}]"
         item = _table(item, where)
-        _reject_unknown(item, ("event", "key", "script", "vars", "throttle_ms",
+        _reject_unknown(item, ("event", "key", "button", "script", "vars", "throttle_ms",
                                "deadzone_deg", "yaw_var", "pitch_var", "mode",
                                "final", "follow"), where)
         event = item.get("event")
-        if event not in ("key", "camera_orbit"):
-            raise BindingError(f"{where}.event must be 'key' or 'camera_orbit'")
-        if event == "key":
+        if event not in ("key", "mouse", "camera_orbit"):
+            raise BindingError(f"{where}.event must be 'key', 'mouse' or 'camera_orbit'")
+        if event in ("key", "mouse"):
             if ("throttle_ms" in item or "deadzone_deg" in item or "yaw_var" in item
                     or "pitch_var" in item or "follow" in item):
-                raise BindingError(f"{where}: camera fields are not allowed on key bindings")
+                raise BindingError(f"{where}: camera fields are not allowed on {event} bindings")
+            key = button = ""
+            if event == "key":
+                if "button" in item:
+                    raise BindingError(f"{where}: button is not allowed on key bindings")
+                key = _key(item.get("key"), f"{where}.key")
+                if key in seen_keys:
+                    raise BindingError(f"{where}.key duplicates another key binding: {key}")
+                seen_keys.add(key)
+            else:
+                if "key" in item:
+                    raise BindingError(f"{where}: key is not allowed on mouse bindings")
+                button = _button(item.get("button"), f"{where}.button")
+                if button in seen_buttons:
+                    raise BindingError(f"{where}.button duplicates another mouse binding: {button}")
+                seen_buttons.add(button)
             script = _script(item.get("script"), f"{where}.script", scripts_dir)
             static = _vars(item.get("vars", {}), f"{where}.vars")
-            key = _key(item.get("key"), f"{where}.key")
-            if key in seen_keys:
-                raise BindingError(f"{where}.key duplicates another key binding: {key}")
             mode = item.get("mode", "press")
             if mode not in KEY_MODES:
                 raise BindingError(f"{where}.mode must be one of: {', '.join(KEY_MODES)}")
@@ -208,12 +231,13 @@ def parse_binding_rules(raw, *, scripts_dir=None, label="bindings.binding"):
                 if mode != "keep":
                     raise BindingError(f"{where}.final requires mode = 'keep'")
                 final = _script(item["final"], f"{where}.final", scripts_dir)
-            seen_keys.add(key)
-            rules.append(BindingRule(event=event, script=script, key=key, vars=static,
-                                     mode=mode, final=final))
+            rules.append(BindingRule(event=event, script=script, key=key, button=button,
+                                     vars=static, mode=mode, final=final))
             continue
         if "key" in item:
             raise BindingError(f"{where}: key is not allowed on camera_orbit bindings")
+        if "button" in item:
+            raise BindingError(f"{where}: button is not allowed on camera_orbit bindings")
         if "mode" in item or "final" in item:
             raise BindingError(f"{where}: mode and final are not allowed on camera_orbit bindings")
         follow = item.get("follow", False)

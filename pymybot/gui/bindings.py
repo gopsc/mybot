@@ -1,24 +1,26 @@
-"""GUI-side event bindings: shortcuts and live camera orbit to MT scripts.
+"""GUI-side event bindings: shortcuts, mouse buttons and live camera orbit.
 
 The controller is a thin dispatcher: it reads the validated rules from
-``pymybot.bindings``, matches key presses through an application event filter
-and polls the 3D scene's orbit angle. Every trigger goes through the caller's
-``fire(rule, vars)`` callback, which owns the RPC and the busy/permission
-checks. Keys pressed in text/edit controls are never stolen.
+``pymybot.bindings``, matches key presses and mouse-button presses through an
+application event filter and polls the 3D scene's orbit angle. Every trigger
+goes through the caller's ``fire(rule, vars)`` callback, which owns the RPC
+and the busy/permission checks. Keys pressed in text/edit controls are never
+stolen, and mouse-button rules only fire over the 3D scene so context menus
+and editor clicks keep working.
 
-Two key modes are dispatched here, because both need the run's lifetime:
+Two key/mouse modes are dispatched here, because both need the run's lifetime:
 
 ``press``
-    A run per press. Auto-repeat presses are swallowed instead of starting
+    A run per press. Auto-repeat key presses are swallowed instead of starting
     runs that the busy gate would drop one by one.
 ``keep``
-    The action repeats for as long as the key is held, but the next run only
-    starts once the previous one finished — the hold never queues runs. When
-    the key is released, an in-flight repetition is cancelled immediately (so
-    a continuous walking loop stops at once) and the optional ``final`` action
-    runs as soon as the cancelled run returns. A run is therefore a token the
-    controller tracks, and the caller hands it back through
-    :meth:`BindingController.completed`.
+    The action repeats for as long as the key/button is held, but the next run
+    only starts once the previous one finished — the hold never queues runs.
+    When the key/button is released, an in-flight repetition is cancelled
+    immediately (so a continuous walking loop stops at once) and the optional
+    ``final`` action runs as soon as the cancelled run returns. A run is
+    therefore a token the controller tracks, and the caller hands it back
+    through :meth:`BindingController.completed`.
 
 ``BindingPanel`` is the read-only report of what the controller installed. The
 rule list is otherwise invisible: the log only prints how many rules loaded.
@@ -29,19 +31,26 @@ from dataclasses import dataclass, replace
 from time import monotonic
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QKeyEvent, QShortcut
+from PySide6.QtGui import (QAction, QBrush, QColor, QKeySequence, QKeyEvent, QMouseEvent,
+                           QShortcut)
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QPlainTextEdit, QPushButton,
-                               QTextEdit, QVBoxLayout)
+                               QTextEdit, QVBoxLayout, QWidget)
 
 from ..bindings import load_bindings
 
-#: Item data role carrying "key" / "camera" / "skipped" for each rendered rule.
+#: Item data role carrying "key" / "mouse" / "camera" / "skipped" for each rendered rule.
 ROLE_KIND = Qt.ItemDataRole.UserRole + 1
 
 _SKIPPED_COLOR = QColor("#b42318")
 _CAMERA_LABEL = "视角转动"
+_MOUSE_BUTTONS = {
+    Qt.MouseButton.LeftButton: "left",
+    Qt.MouseButton.MiddleButton: "middle",
+    Qt.MouseButton.RightButton: "right",
+}
+_MOUSE_LABELS = {"left": "鼠标左键", "middle": "鼠标中键", "right": "鼠标右键"}
 
 
 @dataclass
@@ -100,6 +109,13 @@ def _shortcut_text(event):
         QKeySequence.SequenceFormat.PortableText)
 
 
+def _mouse_button(event):
+    """The configured button name for a mouse event, or an empty string."""
+    if not isinstance(event, QMouseEvent):
+        return ""
+    return _MOUSE_BUTTONS.get(event.button(), "")
+
+
 class BindingController(QObject):
     #: Emitted after the installed rules change, so a view can redraw.
     changed = Signal()
@@ -116,6 +132,8 @@ class BindingController(QObject):
         self.scripts_dir = None
         self.path = None
         self._keys = {}
+        self._buttons = {}
+        self._mouse_down = set()
         self._holds = {}
         self._inflight = {}
         self._camera = None
@@ -147,8 +165,13 @@ class BindingController(QObject):
         if event.type() == QEvent.Type.ApplicationDeactivate:
             self._release_all()
             return False
-        if event.type() not in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
-            return False
+        if event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            return self._filter_key(event)
+        if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+            return self._filter_mouse(obj, event)
+        return False
+
+    def _filter_key(self, event):
         sequence = _shortcut_text(event)
         if not sequence:
             return False
@@ -162,6 +185,39 @@ class BindingController(QObject):
             return True  # the run's own completion drives a keep rule, not the OS
         self._press(sequence, rule)
         return True  # consume the shortcut so it does not reach the widget
+
+    def _filter_mouse(self, obj, event):
+        button = _mouse_button(event)
+        if not button:
+            return False
+        rule = self._buttons.get(button)
+        if rule is None:
+            return False
+        sequence = f"mouse:{button}"
+        if event.type() == QEvent.Type.MouseButtonRelease:
+            pressed = button in self._mouse_down
+            self._mouse_down.discard(button)
+            if not pressed and not self._over_scene(obj, event):
+                return False
+            self._release(sequence)
+            return True  # matched press was consumed; hide the orphan release too
+        if not self._over_scene(obj, event) or QApplication.activeModalWidget() is not None:
+            return False
+        self._mouse_down.add(button)
+        self._press(sequence, rule)
+        return True  # keep the scene's orbit controller from dragging the camera
+
+    def _over_scene(self, obj, event):
+        """Whether a mouse event targets the 3D scene, not chrome or editors."""
+        scene = self.scene
+        if not isinstance(scene, QWidget):
+            return True  # non-widget test doubles have no geometry to check
+        if isinstance(obj, QWidget):
+            target = obj
+        else:
+            position = event.globalPosition() if isinstance(event, QMouseEvent) else None
+            target = QApplication.widgetAt(position.toPoint()) if position is not None else None
+        return target is not None and (target is scene or scene.isAncestorOf(target))
 
     def _press(self, sequence, rule):
         """Start a press-mode rule, or arm the hold of a keep-mode rule."""
@@ -258,6 +314,7 @@ class BindingController(QObject):
 
     def _release_all(self):
         """Drop every hold on focus loss, cancelling continuous runs."""
+        self._mouse_down.clear()
         for hold in self._holds.values():
             if hold.held or hold.want_final:
                 hold.held = False
@@ -281,6 +338,8 @@ class BindingController(QObject):
             app.removeEventFilter(self)
         self._filter_installed = False
         self._keys = {}
+        self._buttons = {}
+        self._mouse_down.clear()
         self._holds = {}
         self._inflight = {}
         self.rules = ()
@@ -311,7 +370,7 @@ class BindingController(QObject):
         self.scripts_dir = str(scripts_dir) if scripts_dir else None
         reserved = self._reserved_sequences()
         self._skipped = list(skipped)
-        installed, keys, holds, camera = [], {}, {}, None
+        installed, keys, buttons, holds, camera = [], {}, {}, {}, None
         for rule in rules:
             if rule.event == "key":
                 sequence = QKeySequence(rule.key).toString(QKeySequence.SequenceFormat.PortableText)
@@ -319,6 +378,14 @@ class BindingController(QObject):
                     self._skipped.append(f"key {rule.key}: already used or invalid")
                     continue
                 keys[sequence] = rule
+                if rule.mode == "keep":
+                    holds[sequence] = _Hold(rule=rule)
+            elif rule.event == "mouse":
+                if rule.button not in _MOUSE_LABELS or rule.button in buttons:
+                    self._skipped.append(f"mouse {rule.button}: already used or invalid")
+                    continue
+                sequence = f"mouse:{rule.button}"
+                buttons[rule.button] = rule
                 if rule.mode == "keep":
                     holds[sequence] = _Hold(rule=rule)
             elif camera is None:
@@ -329,13 +396,15 @@ class BindingController(QObject):
             installed.append(rule)
         self.rules = tuple(installed)
         self._keys = keys
+        self._buttons = buttons
         self._holds = holds
         self._camera = camera
         for reason in self._skipped:
             self._note(f"已跳过绑定：{reason}")
-        if keys or camera is not None:
-            self._note(f"事件绑定已加载：按键 {len(keys)} 条、相机 {1 if camera else 0} 条")
-        if keys:
+        if keys or buttons or camera is not None:
+            mouse = f"鼠标 {len(buttons)} 条、" if buttons else ""
+            self._note(f"事件绑定已加载：按键 {len(keys)} 条、{mouse}相机 {1 if camera else 0} 条")
+        if keys or buttons:
             app = QApplication.instance()
             if app is not None:
                 app.installEventFilter(self)
@@ -429,9 +498,9 @@ class BindingPanel(QGroupBox):
     """Read-only report of the rules the controller installed.
 
     The controller still owns validation and dispatch; this widget only shows
-    what actually took effect, so an operator can see which key runs which
-    script, which variables the rule injects, and why a rule was dropped —
-    none of which the "按键 N 条" log line reveals.
+    what actually took effect, so an operator can see which key or mouse
+    button runs which script, which variables the rule injects, and why a
+    rule was dropped — none of which the "按键 N 条" log line reveals.
     """
 
     def __init__(self, parent=None):
@@ -470,12 +539,19 @@ class BindingPanel(QGroupBox):
         """Render the installed rules, then every rule the loader dropped."""
         self.list.clear()
         self.bindings_path = str(path) if path else None
-        keys = cameras = holds = 0
+        keys = buttons = cameras = holds = 0
         for rule in rules:
             if rule.event == "camera_orbit":
                 cameras += 1
                 item = QListWidgetItem(f"{_CAMERA_LABEL} → {_target_text(rule)}")
                 item.setData(ROLE_KIND, "camera")
+            elif rule.event == "mouse":
+                buttons += 1
+                if rule.mode == "keep":
+                    holds += 1
+                label = _MOUSE_LABELS.get(rule.button, rule.button)
+                item = QListWidgetItem(f"{label} → {_target_text(rule)}")
+                item.setData(ROLE_KIND, "mouse")
             else:
                 keys += 1
                 if rule.mode == "keep":
@@ -490,22 +566,24 @@ class BindingPanel(QGroupBox):
             item.setForeground(QBrush(_SKIPPED_COLOR))
             item.setToolTip(str(reason))
             self.list.addItem(item)
-        self.note.setText(self._summary(keys, cameras, len(skipped), holds))
+        self.note.setText(self._summary(keys, buttons, cameras, len(skipped), holds))
         self.copy_button.setEnabled(self.bindings_path is not None)
         self.copy_button.setToolTip(self.bindings_path or "当前实例没有事件绑定配置")
 
-    def _summary(self, keys, cameras, dropped, holds=0):
-        if not keys and not cameras and not dropped:
+    def _summary(self, keys, buttons, cameras, dropped, holds=0):
+        if not keys and not buttons and not cameras and not dropped:
             if self.bindings_path is None:
                 return "没有事件绑定：可在模型 TOML 中声明 [[events]]"
             return "没有事件绑定"
         parts = []
         if keys:
             parts.append(f"按键 {keys} 条")
-            if holds:
-                parts.append(f"其中按住 {holds} 条")
+        if buttons:
+            parts.append(f"鼠标 {buttons} 条")
         if cameras:
             parts.append(f"视角 {cameras} 条")
+        if holds:
+            parts.append(f"其中按住 {holds} 条")
         if dropped:
             parts.append(f"已跳过 {dropped} 条")
         return "、".join(parts)
