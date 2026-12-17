@@ -926,6 +926,91 @@ def test_panel_copies_bindings_path(app):
     assert QApplication.clipboard().text() == "/tmp/robot/bindings.toml"
 
 
+def press_buffer_config(tmp_path, *, timed=True):
+    (tmp_path / "attack.mt").write_text(
+        "@Action\na.p beat.delay;\n1 100;\n2 100;\n@\n" if timed
+        else "@Action\na.p;\n1;\n@\n", encoding="utf-8")
+    (tmp_path / "burst.mt").write_text(
+        "@Action\na.p beat.delay;\n1 150;\n2 -;\n@\n", encoding="utf-8")
+    path = tmp_path / "bindings.toml"
+    path.write_text(
+        'spec_version = 1\n[[binding]]\nevent = "mouse"\nbutton = "right"\nscript = "attack.mt"\n'
+        '[[binding]]\nevent = "key"\nkey = "F9"\nscript = "burst.mt"\n', encoding="utf-8")
+    return path
+
+
+def test_press_action_buffers_the_next_input_only_in_its_second_half(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(press_buffer_config(tmp_path), tmp_path)
+    now = [1.0]
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: now[0])
+    right = controller._buttons["right"]
+    burst = controller._keys["F9"]
+
+    controller._press("mouse:right", right)
+    assert runner.scripts() == ["attack.mt"]
+    first = runner.last_token()
+    now[0] += 0.05  # 50 ms into a 200 ms action: before the halfway point
+    controller._press("mouse:right", right)
+    assert runner.scripts() == ["attack.mt"]
+    now[0] += 0.07  # 120 ms: in the second half, so the input is buffered
+    controller._press("mouse:right", right)
+    now[0] += 0.01
+    controller._press("F9", burst)  # newest buffered press replaces the older one
+    assert runner.scripts() == ["attack.mt"]
+    controller.completed(first)
+    assert runner.scripts() == ["attack.mt", "burst.mt"]
+    second = runner.last_token()
+    controller.completed(second)
+    assert runner.scripts() == ["attack.mt", "burst.mt"]
+    controller.shutdown()
+
+
+def test_failed_or_cancelled_press_drops_the_buffered_input(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(press_buffer_config(tmp_path), tmp_path)
+    now = [1.0]
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: now[0])
+    right = controller._buttons["right"]
+
+    controller._press("mouse:right", right)
+    first = runner.last_token()
+    now[0] += 0.15
+    controller._press("mouse:right", right)
+    controller.completed(first, failed=True)
+    assert runner.scripts() == ["attack.mt"]
+    controller._press("mouse:right", right)
+    assert runner.scripts() == ["attack.mt", "attack.mt"]
+    second = runner.last_token()
+    now[0] += 0.15
+    controller._press("mouse:right", right)
+    controller.completed(second, cancelled=True)
+    assert runner.scripts() == ["attack.mt", "attack.mt"]
+    controller.shutdown()
+
+
+def test_press_without_a_known_duration_buffers_immediately(app, tmp_path, monkeypatch):
+    window = QMainWindow()
+    runner = Runner()
+    controller = BindingController(window, FakeScene(), runner)
+    controller.configure(press_buffer_config(tmp_path, timed=False), tmp_path)
+    now = [1.0]
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: now[0])
+    right = controller._buttons["right"]
+
+    controller._press("mouse:right", right)
+    first = runner.last_token()
+    now[0] += 0.001
+    controller._press("mouse:right", right)
+    controller.completed(first)
+    assert runner.scripts() == ["attack.mt", "attack.mt"]
+    controller.shutdown()
+
+
 def test_controller_announces_rule_changes(app, tmp_path):
     window = QMainWindow()
     path = config(tmp_path, 'spec_version = 1\n[[binding]]\nevent = "key"\nkey = "Ctrl+1"\nscript = "a.mt"\n')

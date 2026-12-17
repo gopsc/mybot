@@ -2127,6 +2127,44 @@ def test_binding_selection_routes_only_current_instance(ui, monkeypatch):
     assert len(client.requests) == 3
 
 
+def test_instance_binding_buffers_second_half_press_after_current_action(ui, tmp_path, monkeypatch):
+    from pymybot.bindings import BindingRule
+
+    _gui, app = ui
+    client = FakeClient()
+    monkeypatch.setattr(app, "serve", client)
+    monkeypatch.setattr(app, "_gui_load", True)
+    monkeypatch.setattr(app, "_robot_active", True)
+    monkeypatch.setattr(app, "busy", False)
+    app._preview_id = 7
+    (tmp_path / "attack.mt").write_text(
+        "@Action\na.p beat.delay;\n1 100;\n2 100;\n@\n", encoding="utf-8")
+    rule = BindingRule(event="mouse", button="right", script="attack.mt")
+    app._set_binding_instances({
+        "scriptsDir": str(tmp_path),
+        "instances": [{"id": "hero", "model": "hero.toml", "runnable": True,
+                       "rules": [rule.as_dict()]}],
+    })
+    completions = []
+    monkeypatch.setattr(app, "_background", lambda fn, done=None, **kw: completions.append(done))
+    now = [1.0]
+    monkeypatch.setattr("pymybot.gui.bindings.monotonic", lambda: now[0])
+    active_rule = app.bindings.rules[0]
+    app.bindings._press("mouse:right", active_rule)
+    assert [method for method, _params in client.requests] == ["gui.run"]
+    now[0] += 0.05  # first half: ignored
+    app.bindings._press("mouse:right", active_rule)
+    assert len(client.requests) == 1
+    now[0] += 0.06  # second half: buffered
+    app.bindings._press("mouse:right", active_rule)
+    assert len(client.requests) == 1
+    completions.pop(0)(None, None)
+    assert [method for method, _params in client.requests] == ["gui.run", "gui.run"]
+    assert client.requests[1][1]["input"] == "attack.mt"
+    completions.pop(0)(None, None)
+    assert len(client.requests) == 2
+
+
 def test_camera_follow_binding_dispatches_while_action_or_agent_busy(ui, monkeypatch):
     from pymybot.bindings import BindingRule
 

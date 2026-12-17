@@ -365,6 +365,15 @@ View3D {
     property real bodyYaw: 0
     property real bodyX: 0
     property real bodyZ: 0
+    // The snapshot stream arrives around 30 Hz; short linear behaviours let
+    // the render loop interpolate body translation and turning between
+    // samples instead of stepping once per network frame.
+    Behavior on bodyX { NumberAnimation { duration: 34; easing.type: Easing.Linear } }
+    Behavior on bodyZ { NumberAnimation { duration: 34; easing.type: Easing.Linear } }
+    Behavior on bodyYaw { NumberAnimation { duration: 40; easing.type: Easing.Linear } }
+    Behavior on bodyLift { NumberAnimation { duration: 34; easing.type: Easing.Linear } }
+    Behavior on bodyRoll { NumberAnimation { duration: 34; easing.type: Easing.Linear } }
+    Behavior on bodyPitch { NumberAnimation { duration: 34; easing.type: Easing.Linear } }
     // Eased camera pivot. The robot body keeps the exact pose above; only the
     // camera eases toward it, so the body never lags the physics while the
     // view glides between pose frames. Fed by RobotScene3D.set_pose().

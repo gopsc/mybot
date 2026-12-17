@@ -267,6 +267,10 @@ def _visual_attack_pose(t):
 
 # Seconds into the strike timeline when the forward lunge lands its hit.
 _STRIKE_HIT_TIME = 0.42
+# A joint retargeted within this window is treated as script keyframe
+# animation (smooth follow with a 4x transient rate budget); a single target
+# write keeps the classic max_rate linear slew.
+_KEYFRAME_WINDOW_S = 0.5
 
 
 def _strike_phase(elapsed):
@@ -531,6 +535,15 @@ class SimWorld:
     _visual_attack_crouch: bool = field(default=False, init=False, repr=False, compare=False)
     _visual_attack_elapsed: float | None = field(default=None, init=False, repr=False, compare=False)
     _strike_hit_done: bool = field(default=False, init=False, repr=False, compare=False)
+    # Keyframe joint-follow state. Plain single-target moves keep the exact
+    # ``max_rate`` slew; scripts that retarget a joint faster than
+    # _KEYFRAME_WINDOW_S switch that joint to a critically damped follow with a
+    # transient speed budget so sparse animation tables stay fluid.
+    _joint_clock: float = field(default=0.0, init=False, repr=False, compare=False)
+    _joint_seen: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _joint_changed_at: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _joint_velocities: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _joint_smooth: list = field(default_factory=list, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         self._init_weather()
@@ -550,6 +563,13 @@ class SimWorld:
             self.joints = [_driven(j.neutral, j) for j in ordered]
         if self.targets is None:
             self.targets = list(self.joints)
+        size = max(len(self.joints), len(self.targets))
+        self._joint_seen = [(self.targets[index] if index < len(self.targets)
+                             else self.joints[index] if index < len(self.joints) else 0.0)
+                            for index in range(size)]
+        self._joint_changed_at = [None] * size
+        self._joint_velocities = [0.0] * size
+        self._joint_smooth = [False] * size
         self._floor_atlas = None
         floor = self.view.parts.get("floor", {}) if self.view else {}
         if floor.get("texture"):
@@ -573,12 +593,16 @@ class SimWorld:
         return {"rain_mm_h": self.weather.rain_mm_h, "strike": self._strikes,
                 "flash": round(max(0.0, 1.0 - age / 0.8), 4)}
 
-    def _joint_target_rad(self, joint):
-        """Commanded angle as radians relative to the joint's declared zero."""
-        value = (self.targets[joint.index] if joint.index < len(self.targets)
+    def _joint_angle_rad(self, joint, values):
+        """Angle in ``values`` as radians relative to the joint's declared zero."""
+        value = (values[joint.index] if joint.index < len(values)
                  else joint.neutral)
         raw = 180.0 - value if joint.mirror else value
         return math.radians(raw - (joint.offset + joint.neutral))
+
+    def _joint_target_rad(self, joint):
+        """Commanded angle as radians relative to the joint's declared zero."""
+        return self._joint_angle_rad(joint, self.targets)
 
     def _update_visual_aux(self, span):
         """Drive visual-only auxiliary joints; never changes body physics.
@@ -595,9 +619,13 @@ class SimWorld:
         left_knee = right_knee = None
         if len(legs) >= 2:
             try:
-                left_hip = self._joint_target_rad(self.shape.joint_by_id(legs[0].joints[0]))
+                # Sway follows the interpolated joints, not the discrete
+                # targets, so the upper body stays in step with the legs.
+                left_hip = self._joint_angle_rad(self.shape.joint_by_id(legs[0].joints[0]),
+                                                 self.joints)
                 left_knee = self._joint_target_rad(self.shape.joint_by_id(legs[0].joints[1]))
-                right_hip = self._joint_target_rad(self.shape.joint_by_id(legs[1].joints[0]))
+                right_hip = self._joint_angle_rad(self.shape.joint_by_id(legs[1].joints[0]),
+                                                  self.joints)
                 right_knee = self._joint_target_rad(self.shape.joint_by_id(legs[1].joints[1]))
             except KeyError:
                 left_knee = right_knee = None
@@ -639,10 +667,44 @@ class SimWorld:
         return self._joint_rate_overrides.get(int(index), self.max_rate)
 
     def _advance_joints(self, span):
+        target_count = max(len(self.joints), len(self.targets))
+        while len(self._joint_seen) < target_count:
+            index = len(self._joint_seen)
+            self._joint_seen.append(self.targets[index] if index < len(self.targets) else 0.0)
+            self._joint_changed_at.append(None)
+            self._joint_velocities.append(0.0)
+            self._joint_smooth.append(False)
+        self._joint_clock += span
         for index, current in enumerate(self.joints):
             target = self.targets[index] if index < len(self.targets) else current
-            limit = self.joint_max_rate(index) * span
-            self.joints[index] = current + max(-limit, min(limit, target - current))
+            if target != self._joint_seen[index]:
+                previous = self._joint_changed_at[index]
+                if previous is not None and self._joint_clock - previous <= _KEYFRAME_WINDOW_S:
+                    self._joint_smooth[index] = True
+                self._joint_changed_at[index] = self._joint_clock
+                self._joint_seen[index] = target
+            rate = self.joint_max_rate(index)
+            if rate <= 0:
+                self._joint_velocities[index] = 0.0
+                continue
+            if self._joint_smooth[index]:
+                omega = min(80.0, max(20.0, rate * 0.5))
+                cap = rate * 4.0
+                velocity = self._joint_velocities[index]
+                acceleration = omega * omega * (target - current) - 2.0 * omega * velocity
+                velocity = max(-cap, min(cap, velocity + acceleration * span))
+                value = current + velocity * span
+                if abs(target - value) <= 0.05 and abs(velocity) <= 2.0:
+                    value = target
+                    velocity = 0.0
+                    self._joint_smooth[index] = False
+                self.joints[index] = value
+                self._joint_velocities[index] = velocity
+            else:
+                limit = rate * span
+                delta = max(-limit, min(limit, target - current))
+                self.joints[index] = current + delta
+                self._joint_velocities[index] = delta / span if span > 0 else 0.0
 
     def step(self, dt=None):
         """Advance one presentation-only world.

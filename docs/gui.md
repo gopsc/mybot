@@ -207,8 +207,14 @@ pitch_var = "V"
 - A key press is ignored while an input/editor control has focus, and any key
   already used by a menu action, a widget shortcut or the composer is skipped.
 - `mode = "press"` (the default) runs the script once per press: key
-  auto-repeat presses are consumed without starting another run, and a press
-  that arrives while the script is still running is not queued.
+  auto-repeat presses are consumed without starting another run. While a press
+  action is running, a press that arrives during its first half is ignored; a
+  press that arrives once the action has reached its second half is buffered
+  (newest wins) and starts automatically when the current action completes
+  normally. The action duration comes from the sum of literal timer delay cells
+  in the script, or from the last completed run when the script loops/branches;
+  without either, buffering is allowed immediately. Failed or cancelled actions
+  clear the buffer.
 - `mode = "keep"` repeats the script for as long as the key/button is held, but the
   next run only starts once the previous one finished, so a slow action never
   accumulates a backlog. The script may also be a continuous loop such as the

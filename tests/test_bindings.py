@@ -249,6 +249,23 @@ def test_script_root_is_enforced(tmp_path):
                        scripts_dir=tmp_path)
 
 
+def test_script_duration_estimation_sums_inherited_timer_delays():
+    from pathlib import Path
+
+    from pymybot.bindings import estimate_script_duration_ms
+
+    assert estimate_script_duration_ms(
+        "@Action\na.p beat.delay;\n1 100;\n2 -;\n3 50;\n@\n") == 250
+    assert estimate_script_duration_ms("@Action\na.p;\n1;\n@\n") == 0
+    assert estimate_script_duration_ms(
+        "@Action\n@while(1==1)\na.p beat.delay;\n1 100;\n@\n@\n@\n") == 0
+    assert estimate_script_duration_ms(
+        "@Action\na.p beat.delay;\n1 $(DELAY);\n@\n") == 0
+    root = Path(__file__).resolve().parents[1]
+    attack = root / "demos" / "sim_hero" / "scripts" / "attack.mt"
+    assert estimate_script_duration_ms(attack.read_text(encoding="utf-8")) == 1250
+
+
 def test_load_bindings_from_cache(tmp_path):
     path = tmp_path / "bindings.toml"
     path.write_text('spec_version = 1\n[[binding]]\nevent = "key"\nkey = "F2"\nscript = "a.mt"\n',

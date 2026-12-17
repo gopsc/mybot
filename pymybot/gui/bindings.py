@@ -28,6 +28,7 @@ rule list is otherwise invisible: the log only prints how many rules loaded.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
@@ -38,7 +39,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QGroup
                                QListWidgetItem, QPlainTextEdit, QPushButton,
                                QTextEdit, QVBoxLayout, QWidget)
 
-from ..bindings import load_bindings
+from ..bindings import estimate_script_duration_ms, load_bindings, resolve_binding_script
 
 #: Item data role carrying "key" / "mouse" / "camera" / "skipped" for each rendered rule.
 ROLE_KIND = Qt.ItemDataRole.UserRole + 1
@@ -67,6 +68,15 @@ class _Hold:
     moving: bool = False
     pending_script: str = ""
     pending_final: bool = False
+
+
+@dataclass
+class _PressRun:
+    """The live state of one finite ``press`` action for input buffering."""
+
+    rule: object
+    started: float
+    duration_ms: float = 0.0
 
 
 def _typing(widget):
@@ -140,7 +150,7 @@ class BindingController(QObject):
     changed = Signal()
 
     def __init__(self, window, scene, fire, *, cancel=None, follow=None, move=None,
-                 poll_interval_ms=40, log=None):
+                 poll_interval_ms=16, log=None):
         super().__init__(window)
         self.window = window
         self.scene = scene
@@ -163,13 +173,17 @@ class BindingController(QObject):
         self._active_combo_id = None
         self._active_combo_hold = None
         self._inflight = {}
+        self._press_runs = {}
+        self._buffered_press = None
+        self._observed_durations = {}
+        self._script_durations = {}
         self._camera = None
         self._camera_baseline = None
         self._last_fired = None
         self._skipped = []
         self._notes = []
         self._timer = QTimer(self)
-        self._timer.setInterval(max(20, poll_interval_ms))
+        self._timer.setInterval(max(10, poll_interval_ms))
         self._timer.timeout.connect(self._poll)
         self._filter_installed = False
 
@@ -430,7 +444,17 @@ class BindingController(QObject):
     def _press(self, sequence, rule):
         """Start a press-mode rule, or arm the hold of a keep-mode rule."""
         if rule.mode != "keep":
-            self._dispatch(rule, {})
+            if self._press_runs:
+                # A finite action is running. Once it is in its second half,
+                # remember the newest next press and fire it on completion;
+                # earlier presses are dropped instead of racing gui.run.
+                run = next(reversed(self._press_runs.values()))
+                elapsed_ms = max(0.0, monotonic() - run.started) * 1000.0
+                expected = run.duration_ms or self._observed_durations.get(run.rule.script, 0.0)
+                if expected <= 0.0 or elapsed_ms >= expected * 0.5:
+                    self._buffered_press = rule
+                return
+            self._start_press(rule)
             return
         hold = self._holds[sequence]
         hold.held = True
@@ -498,6 +522,42 @@ class BindingController(QObject):
                    if text.split("+")[-1] == pressed and (hold.held or hold.want_final)]
         return matches[0] if len(matches) == 1 else None
 
+    def _rule_duration_ms(self, rule):
+        """Planned duration of a rule's script from its numeric timer delays."""
+        script = rule.script
+        if not script:
+            return 0.0
+        if script in self._script_durations:
+            return self._script_durations[script]
+        duration = 0.0
+        roots = []
+        if self.scripts_dir:
+            roots.append(Path(self.scripts_dir))
+        if self.path:
+            roots.append(Path(self.path).parent)
+        for root in roots:
+            try:
+                path = resolve_binding_script(root, script)
+                with open(path, "rb") as stream:
+                    raw = stream.read(2 * 1024 * 1024 + 1)
+                if len(raw) > 2 * 1024 * 1024:
+                    continue
+                duration = estimate_script_duration_ms(raw.decode("utf-8", errors="replace"))
+            except Exception:
+                continue
+            if duration > 0.0:
+                break
+        self._script_durations[script] = duration
+        return duration
+
+    def _start_press(self, rule):
+        """Dispatch one finite press action and arm the next-input buffer."""
+        token = self._dispatch(rule, {})
+        if token and token is not True:
+            self._press_runs[token] = _PressRun(
+                rule=rule, started=monotonic(), duration_ms=self._rule_duration_ms(rule))
+        return token
+
     def _start(self, hold, script, *, final=False):
         """Run ``script`` for a hold and track its token; False when dropped."""
         if not script:
@@ -514,15 +574,26 @@ class BindingController(QObject):
         self._inflight[token] = hold
         return True
 
-    def completed(self, token, *, failed=False):
+    def completed(self, token, *, failed=False, cancelled=False):
         """The run identified by ``token`` finished; advance its hold machine.
 
         Called by the caller that owns the RPC once the script ended, with the
         token ``fire`` returned. Unknown tokens are ignored, so a run that
         outlives a reload cannot restart a rule that is no longer installed.
         A failed (non-cancelled) run stops the hold and its system movement
-        instead of retrying forever.
+        instead of retrying forever. A press action flushes the buffered next
+        input when it completes normally.
         """
+        run = self._press_runs.pop(token, None)
+        if run is not None:
+            if not failed and not cancelled:
+                elapsed_ms = max(0.0, monotonic() - run.started) * 1000.0
+                if elapsed_ms > 0.0:
+                    self._observed_durations[run.rule.script] = elapsed_ms
+            pending, self._buffered_press = self._buffered_press, None
+            if pending is not None and not failed and not cancelled:
+                self._start_press(pending)
+            return
         hold = self._inflight.pop(token, None)
         if hold is None:
             return
@@ -556,6 +627,7 @@ class BindingController(QObject):
         self._pressed_keys.clear()
         self._active_combo_id = None
         self._active_combo_hold = None
+        self._buffered_press = None
         for hold in self._all_holds():
             if hold.held or hold.want_final or hold.moving or hold.pending_script:
                 hold.held = False
@@ -599,6 +671,10 @@ class BindingController(QObject):
         self._active_combo_id = None
         self._active_combo_hold = None
         self._inflight = {}
+        self._press_runs = {}
+        self._buffered_press = None
+        self._observed_durations = {}
+        self._script_durations = {}
         self.rules = ()
         self.path = None
         self._skipped = []

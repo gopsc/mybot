@@ -39,6 +39,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .errors import ScriptError
 from .security import SecurityError, read_file
 
 SPEC_VERSION = 1
@@ -146,6 +147,39 @@ def _resolve_script(root, relative, where):
 def resolve_binding_script(root, value):
     """Resolve a declared action in the operator's script root, not the CWD."""
     return _resolve_script(root, _script(value, "binding.script"), "binding.script")
+
+
+def estimate_script_duration_ms(text):
+    """Best-effort planned duration of a plain sequential MT action.
+
+    Sums numeric ``<timer>.delay`` cells (with ``-`` inheritance) of an
+    ``@Action`` that has no control-flow children. Loops, branches and
+    expression delays return 0.0 so the GUI can fall back to timing a
+    completed run instead of guessing a buffer window.
+    """
+    from .matrix import parse_matrices
+    try:
+        matrices = parse_matrices(text)
+    except Exception:
+        return 0.0
+    action = next((matrix for matrix in matrices if matrix.name == "Action"), None)
+    if action is None or not action.rows or action.children:
+        return 0.0
+    columns = [index for index, name in enumerate(action.header)
+               if isinstance(name, str) and name.endswith(".delay")]
+    if not columns:
+        return 0.0
+    total = 0.0
+    for row in range(1, len(action.rows)):
+        for column in columns:
+            try:
+                value = float(action.inherited(row, column))
+            except (ScriptError, TypeError, ValueError):
+                return 0.0
+            if not math.isfinite(value) or value < 0:
+                return 0.0
+            total += value
+    return total
 
 
 def _button(value, where):

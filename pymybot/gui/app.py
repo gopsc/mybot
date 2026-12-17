@@ -698,7 +698,8 @@ class App(QMainWindow):
             return
         self._event_instance = item["id"]
         self.bindings.configure_rules(tuple(BindingRule(**rule) for rule in item.get("rules", ())),
-                                      path=item.get("model"), skipped=item.get("skipped", ()))
+                                      path=item.get("model"), scripts_dir=self._legacy_bindings[1],
+                                      skipped=item.get("skipped", ()))
 
     def open_bindings(self):
         if self._stopping or self.bindings_panel is not None:
@@ -872,7 +873,8 @@ class App(QMainWindow):
             # Advance a held rule before reporting: a keep rule's next run is
             # driven by this completion, not by the key repeating.
             cancelled = isinstance(error, RpcError) and error.code == CANCELLED
-            self.bindings.completed(request_id, failed=error is not None and not cancelled)
+            self.bindings.completed(request_id, failed=error is not None and not cancelled,
+                                    cancelled=cancelled)
             # ``rule.script`` is the normalized relative path text, not a Path.
             name = Path(rule.script).name
             if cancelled:
