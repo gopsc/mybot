@@ -17,7 +17,8 @@ from .security import SecurityError, read_file
 from .world_spec import (ACTOR_DISPLAY_ROLES, MONSTER_TARGET_ROLES, AuraSpec, BindingSpec,
                          BodyShape, CameraSpec, DeviceSpec, JointSpec, LegSpec, MonsterSpec,
                          PhysicsSpec, PropSpec, StatsSpec, ViewSpec, WeatherSpec, WorldSpec,
-                         WorldSpecError, apply_structure, validate_topology)
+                         WorldSpecError, apply_structure, default_display_name,
+                         validate_topology)
 
 MAX_JOINTS = 16
 DEFAULT_JOINTS = 4
@@ -2090,7 +2091,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     if spec.role in ACTOR_DISPLAY_ROLES:
         height = _view_height(view=spec.view) or float(spec.shape.physics.stand_height)
         actor_states.append(_ActorState(
-            spec.primary or "primary", spec.display_name or spec.name,
+            spec.primary or "primary", spec.display_name or default_display_name(spec.name),
             spec.role, spec.stats, world=world, height=max(0.1, height), primary=True))
     for item in spec.instances:
         if item.role not in ACTOR_DISPLAY_ROLES:

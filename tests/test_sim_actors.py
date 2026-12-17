@@ -76,6 +76,16 @@ def test_display_name_defaults_to_model_name_and_stats_default_to_legacy_values(
     assert spec.stats == StatsSpec(max_hp=100.0, attack=0.0)
 
 
+@pytest.mark.parametrize("model_name, expected", [
+    ("wayfarer-hero", "游侠"),
+    ("fuxi", "伏羲"),
+    ("sim-spider", "机关蛛"),
+])
+def test_legacy_shipped_model_names_fall_back_to_chinese_display_names(model_name, expected):
+    spec = parse_world_spec(MINIMAL.replace('name = "unit"', f'name = "{model_name}"'))
+    assert spec.display_name == expected
+
+
 @pytest.mark.parametrize("document", [
     'display_name = 12\n',
     'display_name = "   "\n',

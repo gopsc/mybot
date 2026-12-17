@@ -45,6 +45,18 @@ ACTOR_ROLES = ("prop", "human", "npc", "monster")
 MONSTER_TARGET_ROLES = ("human", "npc")
 # Roles that carry a visible nameplate/health bar in the 3D scene.
 ACTOR_DISPLAY_ROLES = ("human", "npc", "monster")
+# Chinese display-name fallback for shipped character models whose TOML (for
+# example an older dnfs cache) does not declare ``display_name`` yet.
+BUILTIN_DISPLAY_NAMES = {
+    "wayfarer-hero": "游侠",
+    "fuxi": "伏羲",
+    "sim-spider": "机关蛛",
+}
+
+
+def default_display_name(name):
+    """Display name used when a model omits ``display_name``."""
+    return BUILTIN_DISPLAY_NAMES.get(name, name)
 
 # Joint roles the kinematics understand.
 JOINT_ROLES = ("hip", "thigh", "claw", "gimbal_yaw", "gimbal_pitch", "aux")
@@ -1327,7 +1339,7 @@ def _parse_instances(raw, resolver, *, primary=None, structure_resolver=None, te
         base_aura = source_spec.aura if source_spec is not None else None
         aura = (_parse_aura(aura_raw, f"{label}.aura", base=base_aura)
                 if aura_raw is not None else base_aura)
-        base_display = ((source_spec.display_name or source_spec.name)
+        base_display = ((source_spec.display_name or default_display_name(source_spec.name))
                         if source_spec is not None else "")
         display_name = (display_name_raw if display_name_raw is not None
                         else (base_display or ident))
@@ -1621,7 +1633,7 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         if "collision_radius" in document else None)
     aura = _parse_aura(document["aura"], "world spec.aura") if "aura" in document else None
     display_name = (_parse_display_name(document["display_name"], "world spec.display_name")
-                    if "display_name" in document else name)
+                    if "display_name" in document else default_display_name(name))
     stats = (_parse_stats(document["stats"], "world spec.stats")
              if "stats" in document else StatsSpec())
     shape = BodyShape(joints=joints, legs=legs, physics=physics)
