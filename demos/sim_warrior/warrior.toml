@@ -1,0 +1,216 @@
+# Warrior companion inspired by the supplied reference image.
+# Model-local units are metres, Y is up, +Z faces forward; primitive scale 1 = 0.1 m.
+# Overall proportions follow sim_hero/hero.toml: floor to head ~1.78 m,
+# pelvis/waist pivot at 0.98 m, shoulders ~1.25 m, head center ~1.55 m.
+spec_version = 1
+name = "warrior-companion"
+display_name = "战士"
+description = "A weathered spear warrior in layered charcoal robes, wrapped bracers and tiger pelt"
+role = "npc"
+seed = 2945
+
+# Six body joints follow Hero's SCSCL order; internal visual joints extend the
+# same compact skeleton with Queen-compatible NPC attack cues.
+[[joints]]
+id = "left_hip"
+index = 0
+neutral = 90.0
+role = "hip"
+[[joints]]
+id = "left_knee"
+index = 1
+neutral = 90.0
+role = "thigh"
+[[joints]]
+id = "left_foot"
+index = 2
+neutral = 90.0
+role = "claw"
+[[joints]]
+id = "right_hip"
+index = 3
+neutral = 90.0
+role = "hip"
+[[joints]]
+id = "right_knee"
+index = 4
+neutral = 90.0
+role = "thigh"
+[[joints]]
+id = "right_foot"
+index = 5
+neutral = 90.0
+role = "claw"
+[[joints]]
+id = "waist_roll"
+index = 6
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "waist_pitch"
+index = 7
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "queen_gesture"
+index = 8
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "left_shoulder"
+index = 9
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "right_shoulder"
+index = 10
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "left_elbow"
+index = 11
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "right_elbow"
+index = 12
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "left_hip_roll"
+index = 13
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "right_hip_roll"
+index = 14
+neutral = 0.0
+role = "aux"
+internal = true
+
+[state]
+y = 0.0
+yaw = 3.141592653589793
+
+[physics]
+model = "static_support"
+gravity = 9.81
+friction = 4.0
+substep_hz = 120.0
+max_rate = 120.0
+stance_tolerance = 0.0005
+hip_arm = 0.001
+limb = 0.82
+body_drop = 0.88
+splay = 90.0
+stand_height = 0.88
+ground_height = 0.0
+hip_radius = 0.032
+thigh_radius = 0.028
+
+[[devices]]
+id = "motion"
+type = "motion"
+bus = "i2c"
+path = "sim://warrior"
+address = "0x30"
+base = "0x30"
+max_speed = 1.8
+max_yaw_rate = 120.0
+step_distance = 0.1
+heading_offset = 90.0
+yaw_invert = true
+
+[view]
+camera_distance = 3.55
+camera_height = 0.63
+camera_pitch = -5.0
+light_intensity = 1.0
+
+[view.articulated_parts]
+# Legs reproduce Hero's fixed landmarks and segment lengths; garment shells
+# are separate fitted layers and do not alter skeleton proportions.
+waist_pivot = { joint = "waist_roll", axis = "z", position = [0.0, 0.98, 0.0] }
+chest_pivot = { parent = "waist_pivot", joint = "waist_pitch", axis = "x" }
+torso = { parent = "chest_pivot", primitive = "sphere", position = [0.0, 0.145, 0.0], scale = [4.0, 5.35, 2.2], color = "#514c43" }
+robe_back = { parent = "chest_pivot", primitive = "cube", position = [0.0, -0.46, -0.07], scale = [3.35, 6.5, 0.34], color = "#292b2b" }
+robe_left = { parent = "chest_pivot", primitive = "cube", position = [0.09, -0.48, 0.06], rotation = [0, 0, 5], scale = [1.55, 5.7, 0.35], color = "#48443c" }
+robe_right = { parent = "chest_pivot", primitive = "cube", position = [-0.09, -0.50, 0.07], rotation = [0, 0, -4], scale = [1.50, 5.45, 0.35], color = "#303234" }
+waist_wrap = { parent = "chest_pivot", primitive = "cylinder", position = [0, -0.10, 0], scale = [3.65, 1.20, 2.08], color = "#44382f" }
+belt_lower = { parent = "chest_pivot", primitive = "cube", position = [0, -0.13, 0.102], scale = [3.10, 0.22, 0.20], color = "#292725" }
+belt_upper = { parent = "chest_pivot", primitive = "cube", position = [0, -0.075, 0.104], rotation = [0, 0, -3], scale = [3.08, 0.16, 0.21], color = "#655342" }
+belt_knot = { parent = "belt_lower", primitive = "sphere", position = [0.07, -0.10, 0.03], scale = [0.27, 0.35, 0.20], color = "#80684d" }
+belt_tail = { parent = "belt_lower", primitive = "cube", position = [-0.04, -0.31, 0.02], rotation = [0, 0, -2], scale = [0.18, 3.4, 0.12], color = "#5a4839" }
+tiger_pelt = { parent = "chest_pivot", primitive = "sphere", position = [0, -0.24, 0.13], scale = [3.15, 1.18, 0.75], color = "#a47b4c" }
+tiger_mark_1 = { parent = "tiger_pelt", primitive = "cube", position = [-0.20, 0.0, 0.10], rotation = [0, 0, -18], scale = [0.22, 0.12, 0.08], color = "#292522" }
+tiger_mark_2 = { parent = "tiger_pelt", primitive = "cube", position = [-0.08, 0.0, 0.10], rotation = [0, 0, 15], scale = [0.15, 0.12, 0.08], color = "#292522" }
+tiger_mark_3 = { parent = "tiger_pelt", primitive = "cube", position = [0.09, 0.0, 0.10], rotation = [0, 0, -20], scale = [0.20, 0.12, 0.08], color = "#292522" }
+neck = { parent = "chest_pivot", primitive = "cylinder", position = [0, 0.43, 0.005], scale = [0.92, 1.45, 0.9], color = "#a77f65" }
+head = { parent = "chest_pivot", primitive = "sphere", position = [0, 0.585, 0.025], scale = [1.64, 2.23, 1.76], color = "#ad8067" }
+warrior_pose = { parent = "chest_pivot", joint = "queen_gesture", axis = "y" }
+hair_back = { parent = "head", primitive = "sphere", position = [0, -0.07, -0.07], rotation = [9, 0, 0], scale = [1.5, 3.1, 1.05], color = "#17191a" }
+hair_cap = { parent = "head", primitive = "sphere", position = [0, 0.12, -0.015], rotation = [-12, 0, 0], scale = [1.78, 1.1, 1.92], color = "#17191a" }
+hair_bun = { parent = "head", primitive = "sphere", position = [0, 0.25, -0.07], scale = [0.85, 0.78, 0.85], color = "#1a1b1c" }
+hair_lock_l = { parent = "head", primitive = "sphere", position = [0.08, -0.05, 0.03], rotation = [-8, 0, 6], scale = [0.25, 1.7, 0.52], color = "#202021" }
+hair_lock_r = { parent = "head", primitive = "sphere", position = [-0.08, -0.05, 0.03], rotation = [-8, 0, -6], scale = [0.25, 1.7, 0.52], color = "#202021" }
+brow_l = { parent = "head", primitive = "cube", position = [0.032, 0.02, 0.078], rotation = [0, 18, 10], scale = [0.34, 0.07, 0.08], color = "#332a25" }
+brow_r = { parent = "head", primitive = "cube", position = [-0.032, 0.02, 0.078], rotation = [0, -18, -10], scale = [0.34, 0.07, 0.08], color = "#332a25" }
+eye_l = { parent = "head", primitive = "sphere", position = [0.03, 0.005, 0.083], scale = [0.24, 0.08, 0.08], color = "#211e1c" }
+eye_r = { parent = "head", primitive = "sphere", position = [-0.03, 0.005, 0.083], scale = [0.24, 0.08, 0.08], color = "#211e1c" }
+nose = { parent = "head", primitive = "sphere", position = [0, -0.02, 0.088], scale = [0.17, 0.34, 0.20], color = "#a77f65" }
+scar = { parent = "head", primitive = "cube", position = [0.07, -0.03, 0.09], rotation = [0, 0, -18], scale = [0.035, 0.3, 0.04], color = "#815c4d" }
+left_shoulder_pivot = { parent = "warrior_pose", joint = "left_shoulder", axis = "z", position = [0.18, 0.27, 0.0], rotation = [10, -20, 10] }
+left_sleeve = { parent = "left_shoulder_pivot", primitive = "sphere", position = [0, -0.12, 0], scale = [1.85, 3.0, 1.8], color = "#918575" }
+left_elbow_pivot = { parent = "left_shoulder_pivot", joint = "left_elbow", axis = "z", position = [0, -0.27, 0] }
+left_forearm = { parent = "left_elbow_pivot", primitive = "sphere", position = [0, -0.13, 0], scale = [1.62, 2.85, 1.7], color = "#988a76" }
+left_hand = { parent = "left_elbow_pivot", primitive = "sphere", position = [0, -0.23, 0.02], scale = [0.72, 1.12, 0.72], color = "#a77f65" }
+left_bracer = { parent = "left_elbow_pivot", primitive = "cylinder", position = [0, -0.23, 0.015], rotation = [8, 0, 0], scale = [1.72, 0.72, 1.80], color = "#40352e" }
+right_shoulder_pivot = { parent = "warrior_pose", joint = "right_shoulder", axis = "z", position = [-0.18, 0.27, 0.0], rotation = [10, 20, -10] }
+right_sleeve = { parent = "right_shoulder_pivot", primitive = "sphere", position = [0, -0.12, 0], scale = [1.85, 3.0, 1.8], color = "#36383a" }
+right_elbow_pivot = { parent = "right_shoulder_pivot", joint = "right_elbow", axis = "z", position = [0, -0.27, 0] }
+right_forearm = { parent = "right_elbow_pivot", primitive = "sphere", position = [0, -0.13, 0], scale = [1.5, 2.7, 1.55], color = "#926e58" }
+right_hand = { parent = "right_elbow_pivot", primitive = "sphere", position = [0, -0.23, 0.02], scale = [0.72, 1.12, 0.72], color = "#a77f65" }
+right_bracer_1 = { parent = "right_elbow_pivot", primitive = "cylinder", position = [0, -0.15, 0.02], rotation = [0, 0, 10], scale = [1.65, 0.52, 1.68], color = "#49382e" }
+right_bracer_2 = { parent = "right_elbow_pivot", primitive = "cylinder", position = [0, -0.22, 0.025], rotation = [0, 0, -12], scale = [1.55, 0.43, 1.6], color = "#68533f" }
+left_side_pivot = { joint = "left_hip_roll", axis = "z", position = [0.105, 0.90, 0] }
+left_hip_pivot = { parent = "left_side_pivot", joint = "left_hip", axis = "x" }
+left_trouser = { parent = "left_hip_pivot", primitive = "sphere", position = [0, -0.35, 0], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
+left_knee_pivot = { parent = "left_hip_pivot", joint = "left_knee", axis = "x", position = [0, -0.55, 0] }
+left_ankle_pivot = { parent = "left_knee_pivot", joint = "left_foot", axis = "x", position = [0, -0.23, 0] }
+left_boot = { parent = "left_ankle_pivot", primitive = "sphere", position = [0, -0.02, 0.05], scale = [1.1, 0.60, 2.4], color = "#514b45" }
+left_boot_wrap_1 = { parent = "left_ankle_pivot", primitive = "cylinder", position = [0, 0.02, 0], rotation = [0, 0, 12], scale = [0.94, 0.30, 0.96], color = "#685440" }
+left_boot_wrap_2 = { parent = "left_ankle_pivot", primitive = "cylinder", position = [-0.05, -0.08, 0], rotation = [0, 0, -10], scale = [0.90, 0.28, 0.92], color = "#504235" }
+right_side_pivot = { joint = "right_hip_roll", axis = "z", position = [-0.105, 0.90, 0] }
+right_hip_pivot = { parent = "right_side_pivot", joint = "right_hip", axis = "x" }
+right_trouser = { parent = "right_hip_pivot", primitive = "sphere", position = [0, -0.35, -0.016], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
+right_knee_pivot = { parent = "right_hip_pivot", joint = "right_knee", axis = "x", position = [0, -0.55, 0] }
+right_ankle_pivot = { parent = "right_knee_pivot", joint = "right_foot", axis = "x", position = [0, -0.23, 0] }
+right_boot = { parent = "right_ankle_pivot", primitive = "sphere", position = [0, -0.02, 0.03], scale = [1.1, 0.60, 2.4], color = "#514b45" }
+right_boot_wrap_1 = { parent = "right_ankle_pivot", primitive = "cylinder", position = [0, 0.02, 0], rotation = [0, 0, -12], scale = [0.94, 0.30, 0.96], color = "#685440" }
+right_boot_wrap_2 = { parent = "right_ankle_pivot", primitive = "cylinder", position = [-0.05, -0.08, 0], rotation = [0, 0, 10], scale = [0.90, 0.28, 0.92], color = "#504235" }
+# The spear is a companion accessory, not a limb scale: keep its length
+# independent of the arm pivots to preserve Hero-like human proportions.
+spear_holder = { parent = "warrior_pose", position = [0.30, 0.16, 0.02], rotation = [0, 0, 8] }
+spear_shaft = { parent = "spear_holder", primitive = "cylinder", position = [0, 0.0, 0], scale = [0.11, 17.5, 0.11], color = "#493a2f" }
+spear_grip = { parent = "spear_holder", primitive = "cylinder", position = [0, -0.04, 0.01], scale = [0.18, 2.0, 0.17], color = "#604b38" }
+spear_neck = { parent = "spear_holder", primitive = "cylinder", position = [0, 0.87, 0], scale = [0.22, 0.78, 0.22], color = "#625d54" }
+spear_head = { parent = "spear_holder", primitive = "sphere", position = [0, 1.12, 0], scale = [0.34, 1.6, 0.18], color = "#8c8c86" }
+spear_guard = { parent = "spear_holder", primitive = "cylinder", position = [0, 0.92, 0], rotation = [90, 0, 0], scale = [0.42, 0.12, 0.42], color = "#51483d" }
+
+[stats]
+max_hp = 120.0
+attack = 12.0
+
+[attack]
+range = 1.0
+arc = 100.0
+targets = 1
+damage = 12.0

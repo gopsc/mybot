@@ -1,0 +1,29 @@
+# Standalone preview scene for the Warrior NPC in a Hero-led encounter.
+spec_version = 1
+name = "warrior-companion-showcase"
+primary = "hero"
+
+[view]
+background_color = "#302d35"
+camera_distance = 4.25
+camera_height = 0.68
+camera_pitch = -8.0
+
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.88, 0.0]
+yaw_deg = 180
+
+[[instances]]
+id = "warrior"
+model = "sim_warrior/warrior.toml"
+structure = "sim_warrior/warrior_sim.sql"
+position = [-0.55, 0.0, 0.2]
+yaw_deg = 180
+scale = 0.25
+role = "npc"
+display_name = "战士"
+collision_radius = 0.18
+stats = { max_hp = 120.0, attack = 12.0 }
+attack = { range = 0.6, arc = 100.0, targets = 1, damage = 12.0 }
