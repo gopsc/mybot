@@ -6,8 +6,10 @@
 # beside the executable/script, else ~/.mybot)
 #   override path with:  --dnfs-config PATH  or env MYBOT_DNFS_CONFIG
 #
-# Read-only loading needs no credentials; the whole [server] table is optional.
-# Login is only needed for private nodes or pushing changes.
+# The pymybot application only reads its local cache under $MYBOT_HOME/cache/dnfs
+# and never contacts the network; refresh/pull/push with the pymybot-dnfs skill
+# scripts (skills/pymybot-dnfs/scripts/). [server] credentials are only used by
+# those scripts for private nodes or pushing changes.
 
 [server]
 base_url   = "https://qsont.me"

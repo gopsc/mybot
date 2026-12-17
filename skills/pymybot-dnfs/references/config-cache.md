@@ -1,29 +1,29 @@
 # dnfs 配置、映射与缓存
 
-Source: `dnfs.toml` 解析与缓存/物化逻辑以 `pymybot/source.py`（`load_dnfs_config`、`DnfsSource`、`Layout`）和 `pymybot/qsont_notes.py` 为准；标注示例见 [`docs/dnfs.toml.example`](../../../docs/dnfs.toml.example)，操作员文档见 [`docs/cli.md`](../../../docs/cli.md#dnfs-content-source)。本文件供 agent 查阅，不替代权威实现。
+Source: `dnfs.toml` 解析与缓存校验以 `pymybot/source.py`（`load_dnfs_config`、`DnfsSource`、`Layout`）为准；所有网络拉取/推送实现位于技能脚本 `skills/pymybot-dnfs/scripts/`（`_dnfs_client.py`、`_dnfs_remote.py`、`_dnfs_prompt_cache.py`）。标注示例见 [`docs/dnfs.toml.example`](../../../docs/dnfs.toml.example)，操作员文档见 [`docs/cli.md`](../../../docs/cli.md#dnfs-content-source)。
 
 ## 1. `dnfs.toml` 结构
 
-配置**由操作者维护**，远端树节点不能修改它决定加载哪些驱动/脚本。
+配置**由操作者维护**，远端树节点不能修改它决定加载哪些驱动/脚本。程序本身只读取该清单来定位本地缓存；`[server].base_url` 用于推导缓存域名目录，`target_url`/`username` 主要供技能脚本联网使用。
 
 ### `[server]`（整段可省略）
 
 | 键 | 默认值 | 含义 |
 | --- | --- | --- |
-| `base_url` | `https://qsont.me` | dnfs 站点根地址 |
-| `target_url` | `http://127.0.0.1:8006` | 写请求的 `Target-Url` 中继；只读加载忽略它 |
-| `username` | 无 | 配置后，访问私有节点或回写需要登录 |
+| `base_url` | `https://qsont.me` | dnfs 站点根地址；也参与缓存路径 `<cache_root>/<domain>/...` 推导 |
+| `target_url` | `http://127.0.0.1:8006` | 技能脚本写请求的 `Target-Url` 中继；程序只读不使用 |
+| `username` | 无 | 技能脚本读私有节点或写入时登录使用 |
 | `cache_dir` | `$MYBOT_HOME/cache/dnfs` | 缓存根目录；每个机器人落在 `<cache_dir>/<domain>/<robot>/` |
 
-**不要把密码写进 `dnfs.toml`**：只从环境变量 `MYBOT_DNFS_PASSWORD` 读取（`config.toml` 也一样）。
+**不要把密码写进 `dnfs.toml`**：技能脚本只从环境变量 `MYBOT_DNFS_PASSWORD` 读取。
 
 ### `[robots.<name>]`
 
 | 键 | 必填 | 含义 |
 | --- | --- | --- |
 | `root` | 是 | 机器人子树根：整数 pid 或 pid 0 下的节点标题（如 `"mybot"`） |
-| `structure` | 是 | 相对 `root` 的 `/` 分隔节点路径，如 `"A2/spider1.sql"` |
-| `modules` | 否 | 驱动组列表；每个子节点标题按模块相对路径落盘（标题可含 `/`，如 `lib/hal/i2c.lua`） |
+| `structure` | 是 | 相对 `root` 的 `/` 分隔节点路径，如 `"A2/spider1.sql"`；缓存里按文件名落在 `robots/` |
+| `modules` | 否 | 驱动组列表；每个子节点标题按模块相对路径缓存（标题可含 `/`，如 `lib/hal/i2c.lua`） |
 | `scripts` | 否 | 脚本组列表；元素为字符串（等价 `group == subdir`）或 `{ group = "...", subdir = "..." }`；组内子节点标题必须是单段文件名 |
 | `prompts` | 否 | 提示词节点：单个路径或路径列表（按列表顺序组合）；路径相对该机器人 `root`，找不到再回退 pid 0 |
 | `world` | 否 | world spec 节点路径；相对模型/贴图按该节点所在 dnfs 目录解析 |
@@ -32,7 +32,7 @@ Source: `dnfs.toml` 解析与缓存/物化逻辑以 `pymybot/source.py`（`load_
 注意：
 
 - `modules` 中组节点的子标题是**模块相对路径**（允许 `/`）；`scripts` 中组节点的子标题是**单段脚本名**（不允许 `/`）。两者都拒绝 `..`、绝对路径、盘符、反斜杠和 Windows 非法字符。
-- `scripts` 的子目录会写到 `<scripts>/<subdir>/<title>`；多个条目可以共用库目录或叠加存在。
+- `scripts` 的子目录写到 `<scripts>/<subdir>/<title>`；多个条目可以共用库目录或叠加存在。
 - 同一个 `[robots.<name>]` 名是 CLI `--source dnfs --robot <name>`（或 `--dnfs-robot`）选择的名字，不是 SQL 文件名。
 
 ## 2. 配置查找顺序
@@ -44,7 +44,7 @@ Source: `dnfs.toml` 解析与缓存/物化逻辑以 `pymybot/source.py`（`load_
 3. `$MYBOT_HOME/dnfs.toml`（无 `MYBOT_HOME` 时由 `pymybot/paths.py` 决定运行根，如 `.mybot` 或 `~/.mybot`）；
 4. 都不存在时返回运行时路径，用于错误提示。
 
-`pymybot dnfs init` 写默认路径时用 `default_config_path()`：`MYBOT_DNFS_CONFIG` 或 `$MYBOT_HOME/dnfs.toml`，**不会**覆盖可执行文件旁已有的清单（除非显式 `--path`/`--force`）。文件支持 UTF-8 BOM。
+脚本/客户端支持 UTF-8 BOM。
 
 ## 3. 远端树形状
 
@@ -65,9 +65,9 @@ Source: `dnfs.toml` 解析与缓存/物化逻辑以 `pymybot/source.py`（`load_
     └── 010_identity.md
 ```
 
-## 4. 缓存与准备流程
+## 4. 缓存布局（程序只读）
 
-缓存位置：`$MYBOT_HOME/cache/dnfs/<sanitized-domain>/<sanitized-robot>/`（或 `[server].cache_dir` 下）。典型内容：
+缓存位置：`$MYBOT_HOME/cache/dnfs/<sanitized-domain>/<robot>/`（或 `[server].cache_dir` 下；域名取 `base_url` 主机部分并把非法字符替换为 `_`）。机器人缓存内容：
 
 ```text
 .fingerprint
@@ -79,54 +79,67 @@ instances/<instance-id>/<structure> + modules/ + INCLUDE 的 .mt
 bindings.toml
 ```
 
-`DnfsSource.prepare(robot)` 顺序：
+提示词缓存另存为：
 
-1. 名字不在 `config.robots` → `SourceError("robot ... is not in dnfs config; known: ...")`。
-2. `cached_only=True` 且 `refresh=False`：缓存存在 `.fingerprint` 且 `_layout` 完整校验通过 → 直接返回，**不联网**；否则继续正常拉取。
-3. 需要登录且有 `username`：从 `MYBOT_DNFS_PASSWORD` 取密码，调用 `client.login(...)`；缓存本次会话的登录状态。
-4. 解析 root id（标题在 pid 0 下查找），计算指纹：
-   - 遍历 `client.walk(root_id)` 所有节点的 `(id, updated_at)`，排序后拼成 `id:updated\n` 做 SHA-256；
-   - 若配置 `world`，再混入 `\nworld:<path>`；若配置 `bindings`，再混入 `\nbindings:<path>`，各自再做 SHA-256。
-5. `refresh=False` 且 `.fingerprint` 等于当前指纹且 `_layout` 完整 → 复用缓存，不拉取任何节点内容。
-6. 否则下载到唯一临时目录 `<cache>.<pid>.<随机hex>.tmp`（并发 prepare 安全）；超过 1 天的残留 `*.tmp` 会被清理；下载完写入 `.fingerprint` 再原子安装到缓存目录。
-7. 安装时若已有同指纹且布局完整的快照，采用已存在的赢家；替换因 Windows delete-pending/ENOTEMPTY 失败会退避重试。
-8. 网络/API 错误（`QsontNotesError`）但本地有 `.fingerprint`：发 `RuntimeWarning("dnfs unreachable (...); using cached copy at ...")` 并回退到缓存；无缓存则抛 `SourceError("dnfs download failed and no cache exists: ...")`。
+```text
+<cache_root>/<sanitized-domain>/prompts/<sha256>.json
+```
 
-**不完整缓存会被自动修复**：即使指纹一致，`_layout` 校验失败也会重新下载。校验点包括：
+文件名由 `prompt_cache_path(config, node_spec, root)` 生成：对规范化后的 `{"root": root, "nodes": [spec, ...]}` 做 SHA-256；格式为 `{"version": 1, "nodes": [...], "root": ..., "node_ids": [...], "layers": [{slot, number, file, node_id, pid, sp_type, content}, ...]}`。
 
-- 结构文件存在；
-- 配置了 `modules` 且结构 SQL 声明了有数据行的驱动表（`Daemon` 除外）时，`modules/` 必须存在且非空；
-- 配置了 `world` 时 `world.toml` 存在且可解析（实例结构路径以 `cache/instances/<id>/` 解析）；
-- 每个带 `structure` 的实例：结构文件、SQL `INCLUDE` 的 `.mt` 文件、`instances/<id>/modules` 中声明驱动齐全；
-- 配置了 `bindings` 时存在且能相对 `scripts/` 通过 `load_bindings` 校验。
+### 程序侧：`DnfsSource` 只读缓存
 
-## 5. 选择性驱动预取
+`pymybot/source.py` 的 `DnfsSource(config)` **没有 HTTP/下载/刷新代码**，只做：
+
+1. 在 `config.robots` 查找机器人名；不存在 → `SourceError("robot ... is not in dnfs config; known: ...")`。
+2. 计算缓存目录；没有 `.fingerprint` → `SourceError("dnfs cache for robot ... is missing ...; run the pymybot-dnfs skill script scripts/dnfs_prepare.py --robot ...")`。
+3. `_layout` 校验缓存完整性与安全性：
+   - 结构文件 `robots/<basename>` 存在；
+   - 配置了 `modules` 且结构 SQL 声明了有数据行的驱动表（`Daemon` 除外）时，`modules/` 必须存在且非空；
+   - 配置了 `world` 时 `world.toml` 存在且可解析（实例结构路径以 `cache/instances/<id>/` 解析）；
+   - 每个带 `structure` 的实例：结构文件、SQL `INCLUDE` 的 `.mt` 文件、`instances/<id>/modules` 中声明驱动齐全；
+   - 配置了 `bindings` 时存在且能相对 `scripts/` 通过 `load_bindings` 校验。
+   校验失败 → `SourceError("dnfs cache ... is incomplete ...")`，提示用技能脚本刷新。
+4. `has_complete_cache(robot)` 仅检查磁盘缓存是否完整（不联网）。
+
+### 技能侧：`scripts/dnfs_prepare.py` 拉取缓存
+
+网络拉取实现在技能 `scripts/_dnfs_remote.py`（`RemoteDnfsSource`），`scripts/dnfs_prepare.py` 是入口：
+
+1. 缓存已有 `.fingerprint` 且 `--cached-only` 且非 `--refresh` → 直接返回缓存，不联网。
+2. 需要登录且有 `username` → 从 `MYBOT_DNFS_PASSWORD` 取密码登录。
+3. 解析 root id（标题在 pid 0 下查找），计算指纹：遍历 `client.walk(root_id)` 所有节点的 `(id, updated_at)`，排序后拼成 `id:updated\n` 做 SHA-256；若配置 `world`/`bindings` 再分别混入 `\nworld:<path>`/`\nbindings:<path>` 并再做 SHA-256。
+4. `--refresh` 为假且 `.fingerprint` 等于当前指纹且 `_layout` 完整 → 复用缓存，不拉取内容。
+5. 否则下载到唯一临时目录 `<cache>.<pid>.<随机hex>.tmp`（并发安全；超过 1 天的残留会被清理）；下载完写入 `.fingerprint` 再原子安装到缓存目录。安装时若已有同指纹且布局完整的快照，采用已存在的赢家；替换因 Windows delete-pending/ENOTEMPTY 失败会退避重试。
+6. 网络/API 错误（`QsontNotesError`）但本地有 `.fingerprint`：发 `RuntimeWarning("dnfs unreachable (...); using cached copy at ...")` 并回退到缓存；无缓存则抛 `SourceError("dnfs download failed and no cache exists: ...")`。
+7. 若机器人配置了 `prompts`：非 `--cached-only` 时用同一个客户端拉取提示词层并写入提示词缓存文件（见上）；刷新失败时若旧提示词缓存存在则给 warning 并沿用，否则报 `SourceError("dnfs prompt cache download failed and no cache exists: ...")`。`--cached-only` 不联网，缓存缺失只加 warning。
+
+## 5. 选择性驱动预取（技能拉取时）
 
 不是整组下载，而是按结构需要取：
 
 1. `_module_index`：列出 `modules` 各组的子节点，标题 → 节点索引（只读元数据，不取内容）。
 2. `_needed_module_titles`：用 `load_structure(topology_only=True)` 解析结构 SQL，对每个有数据行（`rows > 1`）且不在 `Alias`/`Vars`/`Action` 的表：
-   - 匹配 `<表名>.py` 或 `<表名>.lua`（同根 Python 优先）；
-   - 有 `Daemon` 表 → 返回 `None`（整组回退，安全）；
-   - 某个表名在索引里找不到驱动 → 返回 `None`（整组回退，安全）；
-   - 解析失败 → 返回 `None`（整组回退，安全）。
+   - 匹配 `<表名>.py` 或 `<表名>.lua`；
+   - 有 `Daemon` 表 / 某表名在索引里找不到驱动 / 解析失败 → 返回 `None`（整组回退，安全）。
 3. 始终附带：标题以 `lib/` 开头、`bitcompat.lua`、`dummy.lua` 的所有节点，以及所有 `.py` 驱动。
 4. `_fetch_closure`：对每个 `.lua` 静态扫描 `require(...)`，转成模块标题（`a.b` → `a/b.lua`；已带 `.lua` 保留），排除运行时内置模块 `mpath/ffi/bit/bit32/jit/string/table/math/os/io/coroutine/utf8/package/debug/python`。缺失依赖立即报 `SourceError("driver '...' required by '...' is not available")`。
 5. 整组回退时，如果配置了 `modules` 但索引为空而结构声明了驱动 → `SourceError("configured modules groups provide no drivers for this structure")`。
 
-## 6. world 与场景实例物化
+## 6. world 与场景实例物化（技能拉取时）
 
 - world 节点下载为 `world.toml`；`parse_world_spec` 用 `model_resolver` / `texture_resolver` 按 world 节点父目录解析相对路径，节点路径加相对路径后从 root 解析。
 - 贴图：最多 64 张、合计最多 16 MiB，逐张 `validate_texture`；同名模型/贴图路径按小写比较不得冲突，且不能一个路径是另一个的前缀。
 - 每个 world 实例若声明 `structure`（节点路径相对机器人 root），下载到 `instances/<id>/<name>`；同时下载该结构 `INCLUDE` 引用的同目录脚本/文件夹，并用操作者的 `modules` 组把所需驱动（同样选择性+闭包，支持 `Daemon`/未知驱动整组回退）写入 `instances/<id>/modules/`。
 - 所有校验失败都在安装缓存之前发生，坏 world/bindings 不会进入缓存。
 
-## 7. 编写映射的操作流程
+## 7. 编写映射与刷新的操作流程
 
 ```sh
-pymybot dnfs init                         # 生成 ~/.mybot/dnfs.toml 模板
-pymybot dnfs groups --pid 0               # 只读查看顶层节点，找机器人根
-pymybot dnfs groups --pid <root-pid>      # 查看结构/驱动组/脚本组/提示词节点
-pymybot dnfs list [--dnfs-config FILE]    # 校验清单并列出 robots
-pymybot check --source dnfs --robot <name>   # 静态检查（会触发一次准备/缓存）
+python skills/pymybot-dnfs/scripts/dnfs_inspect.py robots        # 校验清单并列出 robots
+python skills/pymybot-dnfs/scripts/dnfs_inspect.py groups --pid 0
+python skills/pymybot-dnfs/scripts/dnfs_inspect.py groups --pid <root-pid>
+python skills/pymybot-dnfs/scripts/dnfs_prepare.py --robot <name>          # 首次拉取
+python skills/pymybot-dnfs/scripts/dnfs_prepare.py --robot <name> --refresh
+pymybot check --source dnfs --robot <name>                                  # 程序只读缓存
 ```

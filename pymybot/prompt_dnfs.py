@@ -1,32 +1,23 @@
-"""Load Agent prompt layers from the dnfs tree, in memory, with no hash checks.
+"""Load Agent prompt layers from a local, read-only dnfs prompt cache.
 
-The operator can keep the six prompt layers (0/10/97/98/99/100) as child nodes
-of one dnfs node (titles are numbered filenames such as ``010_core.md``). This
-library:
+The operator/Agent pulls dnfs prompt layers into ``$MYBOT_HOME/cache/dnfs``
+using the executable helpers in ``skills/pymybot-dnfs/scripts/`` (for example
+``scripts/dnfs_prompts.py --pull`` or ``scripts/dnfs_prepare.py``). This module
+never contacts a remote server, never writes the cache, and performs no hash
+verification: the cached layers are treated as the operator's own content.
 
-* fetches those child nodes once, sorts them by their numeric prefix and
-  composes them in layer order;
-* deliberately performs **no hash verification** (the remote tree is trusted as
-  the operator's own content -- there is no bundled manifest to compare to);
-* keeps the layers in memory. The cloud is read-only during a run; in-memory
-  edits (``update`` for layers 10/97/98/99, including automatic STATS) take
-  effect immediately for composition;
-* flushes changed layers back to dnfs on a clean exit via :meth:`flush`.
-
-Writes go through the signed ``Target-Url`` chain and pass server-side
-moderation, so write-back needs a logged-in owner (``[server].username`` plus
-``MYBOT_DNFS_PASSWORD``). A flush failure is reported per layer and never
-blocks teardown.
+The cache file is keyed by the requested node spec(s) and robot root and holds
+the numbered layer children fetched from the site. Layers stay in memory:
+in-memory edits (``update`` for layers 10/97/98/99) affect composition for the
+current process only and are not written back anywhere.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 
 from .prompts import MAX_PROMPT_TOTAL, ComposedPrompt
-from .qsont_notes import DEFAULT_BASE_URL, DEFAULT_TARGET_URL, QsontNotesClient
 from .security import SecurityError
 
 MAX_LAYER_BYTES = 64 * 1024
@@ -34,7 +25,7 @@ _EDITABLE = {"0": False, "10": True, "97": "agent", "98": "agent", "99": "agent"
 _CAN_UPDATE = {"operator": {"10", "97", "98", "99"},
                "agent": {"97", "98", "99"}, "stats": {"99"}}
 _ORDER = ("0", "10", "operator", "97", "98", "99", "guide", "project", "context", "intent", "100")
-_PREFIX = re.compile(r"^\s*(\d{1,6})")
+_NUMBER = re.compile(r"^\d+\Z")
 
 
 def _layer_id(slot, number):
@@ -52,155 +43,159 @@ def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _normalise_specs(node_spec) -> list[str]:
+    specs = [node_spec] if isinstance(node_spec, str) else list(node_spec or [])
+    specs = [str(spec).strip() for spec in specs if str(spec).strip()]
+    if not specs:
+        raise SecurityError("dnfs prompt node is empty")
+    return specs
+
+
+def _normalise_root(root):
+    if root is None:
+        return None
+    if isinstance(root, bool):
+        return root
+    if isinstance(root, int):
+        return root
+    text = str(root).strip()
+    if not text:
+        return None
+    return int(text) if text.isdigit() else text
+
+
+def prompt_cache_path(config, node_spec, root=None):
+    """Return the local cache file for ``node_spec`` under ``config``.
+
+    The key deliberately matches between the program (which reads the cache)
+    and the pymybot-dnfs skill scripts (which fetch and write it).
+    """
+    from .source import cache_base_dir
+
+    specs = _normalise_specs(node_spec)
+    key = json.dumps({"root": _normalise_root(root), "nodes": specs},
+                     sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return cache_base_dir(config) / "prompts" / f"{digest}.json"
+
+
 class DnfsPromptLibrary:
-    """In-memory prompt layers sourced from dnfs nodes; no hash verification.
+    """In-memory prompt layers read from a local dnfs prompt cache snapshot.
 
     Several nodes may be given, and they compose in the order they are listed.
     A layer id is the node's position plus the number in the note title, so two
     nodes can both hold a ``10-identity`` and both are used: the first supplies
     the layer, the second adds to it, and the model reads them one after the
-    other. Which node a layer came from therefore stays visible, and writing a
-    layer back goes to the node it was read from.
+    other.
     """
 
-    def __init__(self, node_spec, *, config=None, client=None, root=None):
+    def __init__(self, node_spec, *, config=None, root=None):
         self.config = config
         self.home = None  # no local prompt directory: sandbox protection is skipped
-        self.client, self.username = self._connect(client)
-        # The robot's dnfs root, when the caller knows it: a prompt path is
-        # relative to it, the same way a robot's structure and scripts are.
-        # ``root_id`` is that root as a node id; a title is resolved here
-        # because only the client can look one up.
-        self.root = self._root_id(root) if root else None
-        specs = [node_spec] if isinstance(node_spec, str) else list(node_spec or [])
-        specs = [str(spec).strip() for spec in specs if str(spec).strip()]
-        if not specs:
-            raise SecurityError("dnfs prompt node is empty")
-        self.node_ids = [self._resolve_node(spec) for spec in specs]
-        # The first node, for callers that still speak of the one node.
-        self.node_id = self.node_ids[0]
-        self._layers: dict[str, dict] = {}
-        self._order: list[str] = []
-        self._changed: dict[str, bytes] = {}
-        self._load()
+        self.root = root
+        specs = _normalise_specs(node_spec)
+        self.node_specs = specs
+        cache_config = self._cache_config(config)
+        path = prompt_cache_path(cache_config, specs, root=root)
+        if not path.is_file():
+            raise SecurityError(
+                f"dnfs prompt cache not found at {path}; pull it with the pymybot-dnfs skill "
+                "script scripts/dnfs_prompts.py --pull (or scripts/dnfs_prepare.py for a robot)")
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise SecurityError(f"cannot read dnfs prompt cache {path}: {exc}") from None
+        self._load_payload(payload)
 
-    # -- connection / node resolution -------------------------------------
-    def _connect(self, client):
-        if client is not None:
-            return client, None
-        base, target, username = DEFAULT_BASE_URL, DEFAULT_TARGET_URL, None
-        config_path = getattr(self.config, "dnfs_config", None)
+    @classmethod
+    def from_payload(cls, node_spec, payload, *, config=None, root=None):
+        """Build a library from an already fetched cache payload (skill tools)."""
+        self = cls.__new__(cls)
+        self.config = config
+        self.home = None
+        self.root = root
+        self.node_specs = _normalise_specs(node_spec)
+        self._load_payload(payload)
+        return self
+
+    @staticmethod
+    def _cache_config(config):
+        from .source import DnfsConfig, SourceError, discover_config_path, load_dnfs_config
+
+        if isinstance(config, DnfsConfig):
+            return config
+        config_path = getattr(config, "dnfs_config", None)
         if config_path:
-            from .source import SourceError, load_dnfs_config
             try:
-                cfg = load_dnfs_config(config_path)
+                return load_dnfs_config(config_path)
             except SourceError as exc:
                 raise SecurityError(str(exc)) from None
-            base, target, username = cfg.base_url, cfg.target_url, cfg.username
-        timeout = getattr(self.config, "timeout", 30.0) or 30.0
-        return QsontNotesClient(base, target_url=target, timeout=timeout), username
-
-    def _root_id(self, root):
-        """The robot root as a node id: given directly, or looked up by title."""
-        if isinstance(root, int):
-            return root
-        text = str(root).strip()
-        if not text:
-            return None
-        if text.isdigit():
-            return int(text)
-        for node in self.client.iter_children(0):
-            if node.get("title") == text:
-                return int(node["id"])
-        return None
-
-    def _resolve_node(self, spec) -> int:
-        """Resolve a node path, reading it from the robot's root first.
-
-        A robot's other paths are relative to its ``root``, and prompt paths are
-        no different: ``qing/spider_prompts`` means the ``qing`` under the robot
-        root, not one dangling off the top of the tree. A path that only exists
-        from the top still works, so an existing absolute-looking entry keeps
-        loading.
-        """
-        text = str(spec).strip()
-        if not text:
-            raise SecurityError("dnfs prompt node is empty")
-        if text.isdigit():
-            return int(text)
-        from .qsont_notes import QsontNotesError
-        segments = [part for part in re.split(r"\s*->\s*|/", text) if part]
-        if not segments:
-            raise SecurityError("dnfs prompt node is empty")
-
-        def walk(pid: int, index: int) -> int:
-            if index == len(segments):
-                return pid
-            for node in self.client.iter_children(pid):
-                if node.get("title") != segments[index]:
-                    continue
-                try:
-                    return walk(int(node["id"]), index + 1)
-                except LookupError:
-                    continue  # duplicate title: this branch lacks the rest
-            raise LookupError(segments[index])
-
-        starts = [self.root] if self.root else []
-        starts.append(0)
-        first = None
-        try:
-            for start in starts:
-                try:
-                    return walk(start, 0)
-                except LookupError as exc:
-                    first = first or exc
-            raise first if first is not None else LookupError(segments[0])
-        except QsontNotesError as exc:
-            raise SecurityError(f"dnfs prompt node {text!r}: {exc}") from None
-        except LookupError as exc:
-            raise SecurityError(f"dnfs prompt path {text!r}: segment {exc.args[0]!r} not found") from None
-
-    # -- loading ----------------------------------------------------------
-    def _load(self):
-        from .qsont_notes import QsontNotesError
-        for slot, node_id in enumerate(self.node_ids):
+        target = discover_config_path()
+        if target.is_file():
             try:
-                children = list(self.client.iter_children(node_id))
-            except QsontNotesError as exc:
-                raise SecurityError(f"cannot list dnfs prompt node {node_id}: {exc}") from None
-            for child in children:
-                title = child.get("title") or ""
-                match = _PREFIX.match(title)
-                if match is None:
-                    continue
-                number = str(int(match.group(1)))
-                identity = _layer_id(slot, number)
-                if identity in self._layers:
-                    raise SecurityError(
-                        f"duplicate prompt layer id {identity} in dnfs node {node_id}")
-                raw = self.client.get_note_content(int(child["id"]))
-                sp_type, payload = QsontNotesClient.decode_payload(raw)
-                if sp_type is None:
-                    text = payload
-                elif sp_type == "code" and isinstance(payload, dict):
-                    text = payload.get("code", "")
-                else:
-                    raise SecurityError(
-                        f"prompt node {title!r} must be plain text or a code envelope")
-                data = text.encode("utf-8")
-                if len(data) > MAX_LAYER_BYTES:
-                    raise SecurityError(f"prompt node {title!r} exceeds {MAX_LAYER_BYTES} bytes")
-                self._layers[identity] = {
-                    "id": identity, "file": title, "node_id": int(child["id"]),
-                    "pid": int(child["pid"]), "sp_type": sp_type, "data": data,
-                    "slot": slot, "number": number,
-                    "max_bytes": MAX_LAYER_BYTES, "editable": _EDITABLE.get(number, True),
-                }
-            if not any(entry["slot"] == slot for entry in self._layers.values()):
+                return load_dnfs_config(target)
+            except SourceError as exc:
+                raise SecurityError(str(exc)) from None
+        return DnfsConfig()
+
+    def _load_payload(self, payload):
+        if not isinstance(payload, dict) or payload.get("version") != 1:
+            raise SecurityError("invalid dnfs prompt cache payload")
+        raw_nodes = payload.get("node_ids")
+        raw_layers = payload.get("layers")
+        if (not isinstance(raw_nodes, list) or not raw_nodes
+                or not all(type(node_id) is int and node_id > 0 for node_id in raw_nodes)):
+            raise SecurityError("dnfs prompt cache has invalid node_ids")
+        if not isinstance(raw_layers, list):
+            raise SecurityError("dnfs prompt cache has invalid layers")
+        self.node_ids = list(raw_nodes)
+        self.node_id = self.node_ids[0]
+        self._layers: dict[str, dict] = {}
+        self._changed: dict[str, bytes] = {}
+        slots_seen: set[int] = set()
+        for item in raw_layers:
+            if not isinstance(item, dict):
+                raise SecurityError("dnfs prompt cache layer is not an object")
+            slot = item.get("slot")
+            if type(slot) is not int or not 0 <= slot < len(self.node_ids):
+                raise SecurityError("dnfs prompt cache layer has invalid slot")
+            number = item.get("number")
+            if isinstance(number, int) and not isinstance(number, bool):
+                number = str(number)
+            if not isinstance(number, str) or not _NUMBER.fullmatch(number):
+                raise SecurityError("dnfs prompt cache layer has invalid number")
+            number = str(int(number))
+            identity = _layer_id(slot, number)
+            if identity in self._layers:
                 raise SecurityError(
-                    f"dnfs prompt node {node_id} has no numbered layer children")
-        # Ordered by the layer number, so a later node's 10 follows an earlier
-        # node's 10 and both stay ahead of either node's 20.
+                    f"duplicate prompt layer id {identity} in dnfs prompt cache")
+            title = item.get("file")
+            if not isinstance(title, str) or not title.strip():
+                raise SecurityError("dnfs prompt cache layer has invalid file name")
+            node_id = item.get("node_id")
+            pid = item.get("pid")
+            if type(node_id) is not int or node_id <= 0 or type(pid) is not int or pid < 0:
+                raise SecurityError("dnfs prompt cache layer has invalid node id")
+            sp_type = item.get("sp_type")
+            if sp_type not in (None, "code"):
+                raise SecurityError(
+                    f"prompt node {title!r} must be plain text or a code envelope")
+            content = item.get("content")
+            if not isinstance(content, str):
+                raise SecurityError(f"prompt node {title!r} content is not text")
+            data = content.encode("utf-8")
+            if len(data) > MAX_LAYER_BYTES:
+                raise SecurityError(f"prompt node {title!r} exceeds {MAX_LAYER_BYTES} bytes")
+            slots_seen.add(slot)
+            self._layers[identity] = {
+                "id": identity, "file": title, "node_id": node_id,
+                "pid": pid, "sp_type": sp_type, "data": data,
+                "slot": slot, "number": number,
+                "max_bytes": MAX_LAYER_BYTES, "editable": _EDITABLE.get(number, True),
+            }
+        if slots_seen != set(range(len(self.node_ids))):
+            missing = sorted(set(range(len(self.node_ids))) - slots_seen)
+            raise SecurityError(f"dnfs prompt cache node {self.node_ids[missing[0]]} has no numbered layers")
         self._order = sorted(self._layers,
                              key=lambda key: (int(self._layers[key]["number"]),
                                               self._layers[key]["slot"]))
@@ -334,46 +329,3 @@ class DnfsPromptLibrary:
             self._changed[layer] = data
         return {"layer": layer, "old_hash": old_hash, "new_hash": _hash(data),
                 "backup": None, "actor": actor, "reason": reason}
-
-    # -- write-back on clean exit -----------------------------------------
-    def flush(self) -> list[dict]:
-        """Write changed layers back to dnfs. Never raises; returns per-layer results."""
-        if not self._changed:
-            return []
-        results = []
-        try:
-            if not self.client.token and self.username:
-                password = os.environ.get("MYBOT_DNFS_PASSWORD")
-                if not password:
-                    results.append({"layer": None, "ok": False,
-                                    "error": "MYBOT_DNFS_PASSWORD is not set for [server].username"})
-                    return results
-                self.client.login(self.username, password)
-        except Exception as exc:
-            results.append({"layer": None, "ok": False, "error": f"dnfs login failed ({type(exc).__name__})"})
-            return results
-        if not self.client.token:
-            results.append({"layer": None, "ok": False,
-                            "error": "dnfs prompt write-back requires login "
-                                     "([server].username + MYBOT_DNFS_PASSWORD)"})
-            return results
-        from .qsont_notes import QsontNotesError
-        for layer in list(self._changed):
-            entry = self._layers[layer]
-            text = self._changed[layer].decode("utf-8")
-            if entry["sp_type"] == "code":
-                body = json.dumps({"_sp": "code", "code": text}, ensure_ascii=False)
-            elif entry["sp_type"] is None:
-                body = text
-            else:
-                results.append({"layer": layer, "ok": False,
-                                "error": f"unsupported node type {entry['sp_type']!r}"})
-                continue
-            try:
-                self.client.update_note(entry["node_id"], entry["pid"], entry["file"], body)
-            except QsontNotesError as exc:
-                results.append({"layer": layer, "ok": False, "error": str(exc)})
-                continue
-            self._changed.pop(layer, None)
-            results.append({"layer": layer, "ok": True})
-        return results

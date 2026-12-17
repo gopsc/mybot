@@ -244,6 +244,11 @@ def test_prepare_cache_status_and_offline_modes(dnfs_server, tmp_path):
     structure = Path(prepared["structure"])
     assert structure.is_file() and "LoopbackProbe" in structure.read_text(encoding="utf-8")
     assert prepared["cache_dir"] == str(structure.parent.parent)
+    assert Path(prepared["prompts_cache"]).is_file()
+    from pymybot.prompt_dnfs import DnfsPromptLibrary
+    from pymybot.source import load_dnfs_config
+    library = DnfsPromptLibrary("prompts", config=load_dnfs_config(config), root="mybot")
+    assert library.read("10")["content"] == "CORE LAYER"
 
     status = json_ok(run_script("dnfs_inspect.py", "status", "--dnfs-config", config, "--robot", "demo"))
     assert status["robots"][0]["complete_cache"] is True
@@ -346,6 +351,13 @@ def test_prompts_script_reads_composes_and_never_writes(dnfs_server, tmp_path):
     direct = json_ok(run_script("dnfs_prompts.py", "--dnfs-config", config,
                                 "--node", "prompts", "--root", api.root, "--compose"))
     assert "CORE LAYER" in direct["text"]
+
+    pulled = json_ok(run_script("dnfs_prompts.py", "--dnfs-config", config, "--robot", "demo", "--pull"))
+    assert Path(pulled["cached"]).is_file()
+    from pymybot.prompt_dnfs import DnfsPromptLibrary
+    from pymybot.source import load_dnfs_config
+    library = DnfsPromptLibrary("prompts", config=load_dnfs_config(config), root="mybot")
+    assert library.read("10")["content"] == "CORE LAYER"
 
     assert api.requests
     assert all(path not in {"/add_note", "/update_note", "/delete_note"}

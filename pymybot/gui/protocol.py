@@ -95,8 +95,6 @@ def cli_args(
     source="",
     dnfs_config="",
     dnfs_robot="",
-    refresh=False,
-    cached_only=False,
     parallel_depth="shared",
     parallel_yield="row",
     parallel_wait="blocking",
@@ -122,10 +120,6 @@ def cli_args(
         args.append(f"--dnfs-config={dnfs_config}")
     if str(dnfs_robot).strip():
         args.append(f"--dnfs-robot={dnfs_robot}")
-    if refresh:
-        args.append("--refresh")
-    if cached_only:
-        args.append("--cached-only")
     for path in module_paths:
         if str(path).strip():
             args.append(f"--module-path={path}")

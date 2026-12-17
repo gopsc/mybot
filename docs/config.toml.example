@@ -39,7 +39,7 @@ sandbox     = "auto"                 # auto | off | bwrap
 # enable_file_tools = false          # file tools inside [paths].workspace (GUI toggle: 文件工具)
 # enable_shell      = false          # shell tool; needs the same workspace
 # workspace_dir     = ""             # explicit file-tools directory instead of [paths].workspace
-# dnfs_prompts      = ""             # prompt node for the CLI; the GUI follows dnfs.toml instead
+# dnfs_prompts      = ""             # cached prompt node for the CLI (pull with the pymybot-dnfs skill); GUI follows dnfs.toml
 # debug_tool_errors = false          # bounded driver reason in tool receipts (may expose driver text)
 # web       = false                  # needs pymybot[web]
 # search_endpoint = "https://searx.example"   # requires web = true

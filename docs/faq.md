@@ -55,11 +55,12 @@ and 99 (SOUL/USER/STATS). When the model proposes a change to one of those, it
 opens a dedicated `prompt:update_prompt` approval with the full diff; approved
 actions or file writes do not cover it.
 
-The GUI also supports dnfs prompt-node mode (设置 → “dnfs 提示词节点”,
-equivalent to `--dnfs-prompts`). That mode has **no hash pinning**: the remote
-tree is trusted as the operator's own content. 0/100 stay non-editable, edits
-take effect in memory immediately and flush back to the remote tree on clean
-exit; see the dnfs-mode exceptions in [security.md](security.md).
+The GUI also supports dnfs prompt mode (`--dnfs-prompts`, or a robot's
+`prompts` entry in `dnfs.toml`). That mode has **no hash pinning**: the local
+prompt cache pulled by the `pymybot-dnfs` skill scripts is trusted as the
+operator's own content. 0/100 stay non-editable, edits take effect in memory
+only and are never flushed back; see the dnfs-mode exceptions in
+[security.md](security.md).
 
 ## I moved the project to a new computer; what do I configure?
 

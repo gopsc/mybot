@@ -56,7 +56,7 @@ def cmd_robots(args):
 
 def cmd_status(args):
     config = load_config(args, required=True)
-    source = DnfsSource(config, cached_only=True)  # disk-only checks; never contacts the server
+    source = DnfsSource(config)  # disk-only cache validation; never contacts the server
     rows = []
     names = [args.robot] if args.robot else sorted(config.robots)
     for name in names:

@@ -25,12 +25,12 @@ already own. Each topic has exactly one authority:
 | Virtual device models | [`../docs/testing.md`](../docs/testing.md) | [`references/virt-model.md`](pymybot-scripting/references/virt-model.md) |
 | CLI commands and gates | [`../docs/cli.md`](../docs/cli.md), [`../docs/security.md`](../docs/security.md) | [`references/workflow-errors.md`](pymybot-scripting/references/workflow-errors.md) |
 | Simulator gait tuning | `pymybot/sim.py`, `pymybot/world_spec.py` | [`references/gait-tuning.md`](pymybot-sim-tuning/references/gait-tuning.md) |
-| dnfs config, mapping, cache and selective pull | `pymybot/source.py`, `pymybot/qsont_notes.py`, [`../docs/cli.md`](../docs/cli.md) | [`references/config-cache.md`](pymybot-dnfs/references/config-cache.md) |
-| dnfs CLI and serve/GUI/MCP wiring | `pymybot/cli.py`, `pymybot/serve.py`, [`../docs/gui.md`](../docs/gui.md), [`../docs/mcp.md`](../docs/mcp.md) | [`references/cli-ops.md`](pymybot-dnfs/references/cli-ops.md) |
-| dnfs client, pull/push and prompt API | `pymybot/qsont_notes.py`, `pymybot/prompt_dnfs.py` | [`references/client-api.md`](pymybot-dnfs/references/client-api.md) |
-| dnfs prompt layers and skill-based Agent access | `pymybot/agent.py`, [`../docs/security.md`](../docs/security.md#system-prompt-ownership) | [`references/agent-tools.md`](pymybot-dnfs/references/agent-tools.md) |
+| dnfs config, mapping, read-only cache and skill pull | `pymybot/source.py`, `skills/pymybot-dnfs/scripts/_dnfs_remote.py`, [`../docs/cli.md`](../docs/cli.md) | [`references/config-cache.md`](pymybot-dnfs/references/config-cache.md) |
+| dnfs CLI and serve/GUI/MCP cache wiring | `pymybot/cli.py`, `pymybot/serve.py`, [`../docs/gui.md`](../docs/gui.md), [`../docs/mcp.md`](../docs/mcp.md) | [`references/cli-ops.md`](pymybot-dnfs/references/cli-ops.md) |
+| dnfs skill client, pull/push and prompt cache API | `skills/pymybot-dnfs/scripts/_dnfs_client.py`, `pymybot/prompt_dnfs.py` | [`references/client-api.md`](pymybot-dnfs/references/client-api.md) |
+| dnfs prompt cache layers and skill-based Agent access | `pymybot/agent.py`, `pymybot/prompt_dnfs.py`, [`../docs/security.md`](../docs/security.md#system-prompt-ownership) | [`references/agent-tools.md`](pymybot-dnfs/references/agent-tools.md) |
 | dnfs errors and validation | [`../docs/faq.md`](../docs/faq.md) | [`references/troubleshooting.md`](pymybot-dnfs/references/troubleshooting.md) |
-| dnfs executable skill scripts | `skills/pymybot-dnfs/scripts/`, `pymybot/qsont_notes.py`, `pymybot/source.py`, `pymybot/prompt_dnfs.py` | [`references/scripts.md`](pymybot-dnfs/references/scripts.md) |
+| dnfs executable skill scripts | `skills/pymybot-dnfs/scripts/`, `pymybot/source.py`, `pymybot/prompt_dnfs.py` | [`references/scripts.md`](pymybot-dnfs/references/scripts.md) |
 
 The Amap skill has no prose authority in this repository: the upstream vendor
 documentation at `lbs.amap.com` owns the interface semantics, and the runtime

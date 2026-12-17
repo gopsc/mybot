@@ -155,18 +155,17 @@ def agent_available():
 
 
 def _resolve_dnfs(params, robot, module_paths):
-    """Materialise a dnfs robot for an RPC request.
+    """Resolve a cached dnfs robot for an RPC request (never contacts a server).
 
     Returns (structure, mods, scripts, prompts, world, root, bindings). The
-    root is the robot's own dnfs node, which its prompt paths are relative to;
+    root is the robot's own dnfs root, which its prompt paths are relative to;
     bindings is the validated event-binding file for this robot, if any.
     """
     from .source import DnfsSource, SourceError, load_dnfs_config
     robot_name = params.text("dnfsRobot") or robot
     try:
         config = load_dnfs_config(params.text("dnfsConfig") or None)
-        layout = DnfsSource(config, refresh=params.flag("refresh"),
-                            cached_only=params.flag("cachedOnly")).prepare(robot_name)
+        layout = DnfsSource(config).prepare(robot_name)
     except SourceError as exc:
         raise RpcError(INVALID_PARAMS, f"dnfs source: {exc}") from None
     spec = config.robots.get(robot_name)

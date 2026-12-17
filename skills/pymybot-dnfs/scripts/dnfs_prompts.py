@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Inspect dnfs Agent prompt layers in memory (read-only; never flushes changes).
+"""Inspect dnfs Agent prompt layers and populate their local read-only cache.
 
-Resolves layers with DnfsPromptLibrary using the same numbering/order rules as
-the agent. Writes/updates are not performed by this helper.
+Without --pull the script reads the remote nodes and prints JSON (never writes
+any cache). With --pull it fetches the same layers and writes the local cache
+file that the pymybot application's DnfsPromptLibrary reads without network.
 
 Examples:
     python dnfs_prompts.py --robot sim-spider --list
+    python dnfs_prompts.py --robot sim-spider --pull
+    python dnfs_prompts.py --node "mybot -> prompts" --root 1044 --pull
     python dnfs_prompts.py --robot sim-spider --read 10
     python dnfs_prompts.py --robot sim-spider --compose
-    python dnfs_prompts.py --node "mybot -> prompts" --root 1044 --list
 """
 from __future__ import annotations
 
@@ -28,7 +30,9 @@ from _dnfs_common import (  # noqa: E402
     load_config,
     robot_spec,
 )
-from pymybot.prompt_dnfs import DnfsPromptLibrary  # noqa: E402
+from _dnfs_prompt_cache import fetch_prompt_cache, store_prompt_cache  # noqa: E402
+from pymybot.prompt_dnfs import DnfsPromptLibrary, prompt_cache_path  # noqa: E402
+from pymybot.source import DnfsConfig  # noqa: E402
 
 
 def cmd_prompts(args):
@@ -43,8 +47,16 @@ def cmd_prompts(args):
         nodes = args.node
         root = args.root
     client = build_client(args, config)
-    library = DnfsPromptLibrary(nodes, client=client, root=root)
-    result = {"node_ids": library.node_ids}
+    payload = fetch_prompt_cache(client, nodes, root=root)
+    cache_config = config if config is not None else DnfsConfig()
+    if args.pull:
+        path = store_prompt_cache(cache_config, nodes, root, payload)
+        return {"cached": str(path), "node_ids": payload["node_ids"],
+                "layers": [{key: item[key] for key in ("slot", "number", "file", "node_id")}
+                           for item in payload["layers"]]}
+    library = DnfsPromptLibrary.from_payload(nodes, payload, config=cache_config, root=root)
+    result = {"node_ids": library.node_ids,
+              "cache_path": str(prompt_cache_path(cache_config, nodes, root=root))}
     if args.compose:
         snapshot = library.compose()
         result.update({
@@ -64,7 +76,7 @@ def cmd_prompts(args):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="dnfs_prompts.py",
-        description="List, read or compose dnfs-backed Agent prompt layers without writing back.")
+        description="List, read, compose or cache dnfs-backed Agent prompt layers.")
     add_server_args(parser)
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--robot", metavar="NAME", help="use this robot's prompts entry and root from dnfs.toml")
@@ -76,6 +88,8 @@ def build_parser():
     mode.add_argument("--list", action="store_true", help="list layers and metadata (default)")
     mode.add_argument("--read", metavar="LAYER", help="print one layer's content by layer id")
     mode.add_argument("--compose", action="store_true", help="print the composed prompt and metadata")
+    mode.add_argument("--pull", action="store_true",
+                      help="fetch layers and write the local prompt cache file read by the program")
     return parser
 
 

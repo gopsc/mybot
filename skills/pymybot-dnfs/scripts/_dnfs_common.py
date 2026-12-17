@@ -1,9 +1,9 @@
 """Shared helpers for the pymybot-dnfs skill scripts.
 
-The scripts in this directory are executable operator/agent helpers around the
-public pymybot APIs (``QsontNotesClient``, ``DnfsSource``, ``DnfsPromptLibrary``).
-They never accept a password on the command line: login reads
-``MYBOT_DNFS_PASSWORD`` from the environment.
+The scripts in this directory are executable operator/agent helpers that own all
+dnfs network operations (the pymybot application only reads local cache). They
+never accept a password on the command line: login reads ``MYBOT_DNFS_PASSWORD``
+from the environment.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 if (_REPO_ROOT / "pymybot").is_dir():
     sys.path.insert(0, str(_REPO_ROOT))
 
-from pymybot.qsont_notes import (  # noqa: E402
+from _dnfs_client import (  # noqa: E402
     DEFAULT_BASE_URL,
     DEFAULT_TARGET_URL,
     QsontNotesClient,

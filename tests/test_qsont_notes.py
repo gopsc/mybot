@@ -7,13 +7,19 @@ so the client and its two-way file mirror run without any external network.
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 
-from pymybot.qsont_notes import (
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "pymybot-dnfs" / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+from _dnfs_client import (  # noqa: E402
     QsontApiError,
     QsontAuthError,
     QsontNotesClient,
@@ -237,7 +243,7 @@ def test_login_whoami_captcha(notes_server):
 def test_raw_responses_obey_the_size_ceiling(notes_server, monkeypatch):
     """get_captcha() uses raw=True; that branch must not skip the bounded read."""
     base, _ = notes_server
-    monkeypatch.setattr("pymybot.qsont_notes.MAX_RESPONSE_BYTES", 4)
+    monkeypatch.setattr("_dnfs_client.MAX_RESPONSE_BYTES", 4)
     with pytest.raises(QsontNotesError, match="size ceiling"):
         client_for(base).get_captcha()
 

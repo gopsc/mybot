@@ -369,16 +369,9 @@ class PromptPanel(QWidget):
         self.editor.document().setModified(False)
         self._refresh()
         if self._dnfs_label:
-            results = self.library.flush()
-            bad = [item for item in results if not item.get("ok")]
-            if bad:
-                self.status.setText(f"层 {self.layer} 已在内存更新；回写 dnfs 失败：{bad[0].get('error')}")
-            elif results:
-                self.status.setText(f"已保存层 {self.layer} 并回写 dnfs")
-            else:
-                self.status.setText(f"已保存层 {self.layer}（无变化需回写）")
+            self.status.setText(f"已更新第 {self.layer} 层（仅本次内存生效，不回写 dnfs 缓存）")
         else:
-            self.status.setText(f"已保存层 {self.layer}；下一轮生效")
+            self.status.setText(f"已保存第 {self.layer} 层（仅一次性生效）")
         self._show_backup(result)
         return True
 
@@ -920,7 +913,7 @@ class CommandDialog(QDialog):
     )
 
     def __init__(self, parent, *, python, cwd, robot="", module_paths=(), camera_src_dir="",
-                 scripts_dir="", timeout=180, runner=None, confirm=None, cached_only=False):
+                 scripts_dir="", timeout=180, runner=None, confirm=None):
         super().__init__(parent)
         apply_theme(self)
         self.setWindowTitle("命令面板")
@@ -932,7 +925,6 @@ class CommandDialog(QDialog):
         self.camera_src_dir = camera_src_dir
         self.scripts_dir = scripts_dir
         self.robot = robot
-        self.cached_only = bool(cached_only)
         self.runner = runner or self._run_cli
         self.confirm = confirm or self._confirm
         self._running = False
@@ -1083,7 +1075,6 @@ class CommandDialog(QDialog):
             "module_paths": self.module_paths,
             "camera_src_dir": self.camera_src_dir,
             "scripts_dir": self.scripts_dir,
-            "cached_only": self.cached_only,
         }
         return cli_args(self.name, **kwargs, **self.parallel.options())
 

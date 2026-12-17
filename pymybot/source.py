@@ -1,50 +1,31 @@
-"""Pluggable content sources for a robot's structure, drivers and action scripts.
+"""Content sources for a robot's structure, drivers and action scripts.
 
-Historically the controller read these from the operator's filesystem. This
-module introduces a small abstraction so the *same* ``Robot``/CLI machinery can
-consume them from a remote tree-notes site (dnfs) instead, without changing how
-drivers are compiled or how Lua ``require`` resolves them.
-
-Phase 1 (this module) is a *materialise-to-cache* provider: :class:`DnfsSource`
-downloads the robot's subtree from the dnfs API into ``$MYBOT_HOME/cache/dnfs``
-and hands back ordinary filesystem paths. The controller still reads files, but
-the source of truth is dnfs and the cache is an implementation detail. This
-avoids touching ``compile_driver`` / ``LuaState`` and keeps every existing
-safety gate (compile, validate, ``--allow-hardware``) intact.
+Historically the controller read these from the operator's filesystem. A
+``dnfs.toml`` mapping can point a robot at a previously materialised cache under
+``$MYBOT_HOME/cache/dnfs`` instead. This module is *cache-only*: the application
+never talks to a remote dnfs site. Fetching/refreshing content is an operator
+and Agent action performed by the executable helpers in the
+``skills/pymybot-dnfs/scripts/`` skill; the controller only validates and reads
+the local cached snapshot.
 
 Security model
 --------------
-Pulling drivers is executing remote code, so the *mapping* from dnfs nodes to
-"this is a driver" lives in an **operator-owned** config file
-(``dnfs.toml`` in the runtime root: ``$MYBOT_HOME``, else ``.mybot`` beside
-the executable/script, else ``~/.mybot``), never in the remote tree. A hostile node title cannot
-escape the cache directory: titles used as module relative paths are validated
-segment by segment (no absolute paths, ``..``, drive letters, backslashes or
-control characters). Remote content is still untrusted data fed to the same
-compiler and validators as a local file.
+The mapping from robot names to cached structure/drivers/scripts lives in an
+**operator-owned** config file (``dnfs.toml`` in the runtime root:
+``$MYBOT_HOME``, else ``.mybot`` beside the executable/script, else
+``~/.mybot``), never in downloaded content. Cache validation still rejects
+missing structure, drivers, world/instance files, INCLUDE scripts or bindings.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import hashlib
 import os
 from pathlib import Path, PurePosixPath
-import re
-import secrets
-import shutil
 import sys
-import time
 import tomllib
-import warnings
 
 from . import paths
-from .qsont_notes import (
-    DEFAULT_BASE_URL,
-    DEFAULT_TARGET_URL,
-    QsontNotesClient,
-    QsontNotesError,
-)
-from .world_spec import WorldSpecError, load_world_spec, parse_world_spec, validate_texture
+from .world_spec import WorldSpecError, load_world_spec
 
 
 class SourceError(Exception):
@@ -59,17 +40,6 @@ def _home_config_path() -> Path:
     return paths.mybot_home() / "dnfs.toml"
 
 
-def default_config_path() -> Path:
-    """Where ``dnfs init`` writes a new manifest.
-
-    Deliberately always the operator home (or the explicit env override). It
-    must not point at an existing file discovered beside the executable, or
-    ``dnfs init`` could overwrite a bundled manifest in place.
-    """
-    explicit = os.environ.get("MYBOT_DNFS_CONFIG")
-    return Path(explicit).expanduser() if explicit and explicit.strip() else _home_config_path()
-
-
 def discover_config_path() -> Path:
     """Find an existing operator-owned ``dnfs.toml`` when none was specified.
 
@@ -79,11 +49,6 @@ def discover_config_path() -> Path:
     directory beside the executable/script; else ``~/.mybot``). The first
     existing file wins; when none exists the runtime path is returned so error
     messages still point somewhere sensible.
-
-    "Beside the executable/script" uses the same frozen-vs-wheel-vs-checkout
-    rules as the rest of the package (see ``pymybot.paths``): PyInstaller reads
-    from ``sys._MEIPASS``/the executable directory, Nuitka from the executable
-    directory, and a source checkout from its root.
     """
     explicit = os.environ.get("MYBOT_DNFS_CONFIG")
     if explicit and explicit.strip():
@@ -106,77 +71,19 @@ def discover_config_path() -> Path:
     return _home_config_path()
 
 
-_ILLEGAL = set('<>:"\\|?*')
+def cache_domain(base_url: str) -> str:
+    """Sanitised domain component used under the dnfs cache root."""
+    domain = str(base_url).split("://", 1)[-1].split("/", 1)[0]
+    return "".join(ch if ch.isalnum() or ch in ".-" else "_" for ch in domain)
 
 
-def _safe_component(name: str, what: str) -> str:
-    if not isinstance(name, str) or not name.strip():
-        raise SourceError(f"{what} is an empty title")
-    name = name.strip()
-    if name in (".", "..") or any(ch in _ILLEGAL or ord(ch) < 0x20 for ch in name):
-        raise SourceError(f"{what} {name!r} is not a safe path component")
-    if name != name.rstrip(". "):
-        raise SourceError(f"{what} {name!r} has a trailing dot or space")
-    return name
+def cache_base_dir(config: "DnfsConfig") -> Path:
+    return config.cache_root / cache_domain(config.base_url)
 
 
-def _safe_relpath(title: str, what: str) -> Path:
-    """Validate a dnfs title used as a *relative* module path (may contain '/')."""
-    if not isinstance(title, str) or not title.strip():
-        raise SourceError(f"{what} is an empty title")
-    if "\\" in title or ":" in title:
-        raise SourceError(f"{what} {title!r} contains a backslash or drive colon")
-    parts = title.split("/")
-    clean = []
-    for segment in parts:
-        clean.append(_safe_component(segment, f"{what} segment"))
-    return Path(*clean)
-
-
-_LUA_REQUIRE = re.compile(r"""require\s*\(?\s*['"]([^'"]+)['"]""")
-
-
-def _lua_requires(text):
-    return _LUA_REQUIRE.findall(text or "")
-
-
-def _require_to_title(target):
-    """Map a Lua require target to a modules-group child title."""
-    name = (target or "").strip()
-    if not name:
-        return None
-    if name.endswith(".lua"):
-        return name
-    return name.replace(".", "/") + ".lua"
-
-
-# Lua modules the runtime resolves itself. ``mpath`` is preloaded by the driver
-# bootstrap, and the rest ship with the host Lua build, so they are never files
-# in the modules group: a ``require`` for one of them is not a missing driver.
-_RUNTIME_LUA_MODULES = frozenset({
-    "mpath", "ffi", "bit", "bit32", "jit",
-    "string", "table", "math", "os", "io", "coroutine", "utf8", "package",
-    "debug", "python",
-})
-
-
-def _required_titles(text):
-    """Modules-group titles a Lua driver requires, minus runtime-provided ones.
-
-    This is a static scan. A ``require`` guarded by ``pcall`` in a form the
-    pattern recognises (for example ``pcall(function() return require("x") end)``)
-    is still treated as a hard dependency; ``pcall(require, "x")`` is not,
-    because the comma keeps the call out of the pattern.
-    """
-    titles = []
-    for target in _lua_requires(text):
-        name = (target or "").strip()
-        if not name or name in _RUNTIME_LUA_MODULES:
-            continue
-        title = _require_to_title(name)
-        if title:
-            titles.append(title)
-    return titles
+def robot_cache_dir(config: "DnfsConfig", robot: str) -> Path:
+    safe_robot = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in robot)
+    return cache_base_dir(config) / safe_robot
 
 
 @dataclass(frozen=True)
@@ -244,8 +151,8 @@ class RobotSpec:
 
 @dataclass(frozen=True)
 class DnfsConfig:
-    base_url: str = DEFAULT_BASE_URL
-    target_url: str = DEFAULT_TARGET_URL
+    base_url: str = "https://qsont.me"
+    target_url: str = "http://127.0.0.1:8006"
     username: str | None = None
     cache_root: Path = field(default_factory=default_cache_root)
     robots: dict[str, RobotSpec] = field(default_factory=dict)
@@ -278,8 +185,8 @@ def load_dnfs_config(path=None) -> DnfsConfig:
     for name, entry in robots_doc.items():
         robots[name] = _parse_robot(name, entry)
     return DnfsConfig(
-        base_url=server.get("base_url", DEFAULT_BASE_URL),
-        target_url=server.get("target_url", DEFAULT_TARGET_URL),
+        base_url=server.get("base_url", "https://qsont.me"),
+        target_url=server.get("target_url", "http://127.0.0.1:8006"),
         username=server.get("username"),
         cache_root=cache_root,
         robots=robots,
@@ -306,8 +213,8 @@ def _prompt_paths(name, raw):
             if not isinstance(item, str) or not item.strip():
                 raise SourceError(
                     f"robot {name!r} 'prompts' entries must be non-empty dnfs node paths")
-        paths = tuple(item.strip() for item in raw)
-        return paths[0] if len(paths) == 1 else paths
+        paths_tuple = tuple(item.strip() for item in raw)
+        return paths_tuple[0] if len(paths_tuple) == 1 else paths_tuple
     raise SourceError(f"robot {name!r} 'prompts' must be a dnfs node path or a list of them")
 
 
@@ -373,19 +280,13 @@ class FilesystemSource:
 
 
 class DnfsSource:
-    """Materialise a robot's subtree from dnfs into a managed cache directory."""
-    def __init__(self, config: DnfsConfig, *, refresh: bool = False,
-                 client: QsontNotesClient | None = None, cached_only: bool = False):
+    """Read a robot's previously materialised dnfs cache; never contacts a server.
+
+    Refreshing the cache is an explicit operator/Agent action performed by the
+    ``pymybot-dnfs`` skill scripts (for example ``scripts/dnfs_prepare.py``).
+    """
+    def __init__(self, config: DnfsConfig):
         self.config = config
-        self.refresh = refresh
-        # ``cached_only`` skips the network whenever a complete cache exists.
-        # Confirming a cache is a login, a root lookup and a fingerprint, which
-        # together cost seconds -- fine before running a robot, far too slow to
-        # wait for when the only goal is to show its world in a viewer.
-        self.cached_only = cached_only
-        self.client = client or QsontNotesClient(
-            config.base_url, target_url=config.target_url, timeout=30.0)
-        self._logged_in = False
 
     # -- public -----------------------------------------------------------
     def prepare(self, robot: str) -> Layout:
@@ -393,62 +294,22 @@ class DnfsSource:
         if spec is None:
             known = ", ".join(sorted(self.config.robots)) or "(none)"
             raise SourceError(f"robot {robot!r} is not in dnfs config; known: {known}")
+        cache = self._robot_cache_dir(spec.name)
+        if not (cache / ".fingerprint").is_file():
+            raise SourceError(
+                f"dnfs cache for robot {spec.name!r} is missing at {cache}; "
+                f"run the pymybot-dnfs skill script scripts/dnfs_prepare.py --robot {spec.name}")
         try:
-            return self._prepare(spec)
+            return self._layout(cache, spec)
+        except SourceError as exc:
+            raise SourceError(
+                f"dnfs cache for robot {spec.name!r} is incomplete at {cache}: {exc}; "
+                f"run the pymybot-dnfs skill script scripts/dnfs_prepare.py --robot {spec.name}") from None
         except WorldSpecError as exc:
-            # Validity depends on the operator's groups, not only on the tree.
             raise SourceError(f"world spec for robot {spec.name!r} is invalid: {exc}") from None
 
-    def _prepare(self, spec: RobotSpec) -> Layout:
-        cache = self._robot_cache_dir(spec.name)
-        marker = cache / ".fingerprint"
-        # The GUI hardware refresh and the serve agent can prepare the same robot
-        # from two processes at once; a shared staging name lets one rmtree the
-        # other's in-progress build (WinError 5 on the delete-pending name).
-        build = cache.with_name(f"{cache.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-        self._sweep_stale_builds(cache)
-        if self.cached_only and not self.refresh:
-            cached = self._cached_layout(spec)
-            if cached is not None:
-                return cached
-            # incomplete cache: fall through to the full path
-        try:
-            self._ensure_login()
-            root_id = self._resolve_root(spec)
-            fingerprint = self._fingerprint(root_id)
-            if spec.world:
-                fingerprint = hashlib.sha256(f"{fingerprint}\nworld:{spec.world}".encode()).hexdigest()
-            if spec.bindings:
-                fingerprint = hashlib.sha256(f"{fingerprint}\nbindings:{spec.bindings}".encode()).hexdigest()
-            if (not self.refresh and marker.is_file()
-                    and marker.read_text(encoding="utf-8") == fingerprint):
-                cached = self._cached_layout(spec)
-                if cached is not None:
-                    return cached
-                # incomplete cache: fall through and re-download
-            self._download(root_id, spec, build)
-            # The marker travels with the build so the cache is complete the
-            # instant it is renamed into place; a concurrent prepare can then
-            # recognise an identical snapshot instead of replacing it again.
-            (build / ".fingerprint").write_text(fingerprint, encoding="utf-8")
-            self._install(build, cache, fingerprint, spec=spec)
-        except QsontNotesError as exc:
-            shutil.rmtree(build, ignore_errors=True)
-            if marker.is_file():
-                warnings.warn(f"dnfs unreachable ({exc}); using cached copy at {cache}", RuntimeWarning)
-                return self._layout(cache, spec)
-            raise SourceError(f"dnfs download failed and no cache exists: {exc}") from exc
-        except BaseException:
-            shutil.rmtree(build, ignore_errors=True)
-            raise
-        return self._layout(cache, spec)
-
     def has_complete_cache(self, robot: str) -> bool:
-        """True when ``robot`` has a complete cache snapshot already on disk.
-
-        Hosts such as the GUI use this to decide whether startup can reuse the
-        cache as-is (no network) instead of syncing against the server.
-        """
+        """True when ``robot`` has a complete cached snapshot on disk."""
         spec = self.config.robots.get(robot)
         if spec is None:
             return False
@@ -460,105 +321,11 @@ class DnfsSource:
             return None
         try:
             return self._layout(cache, spec)
-        except SourceError:
+        except (SourceError, WorldSpecError):
             return None
 
-    # -- auth / resolution ------------------------------------------------
-    def _ensure_login(self) -> None:
-        if self._logged_in or not self.config.username:
-            return
-        password = os.environ.get("MYBOT_DNFS_PASSWORD")
-        if not password:
-            raise SourceError("dnfs config has a username but MYBOT_DNFS_PASSWORD is not set")
-        try:
-            self.client.login(self.config.username, password)
-        except QsontNotesError as exc:
-            raise SourceError(f"dnfs login failed: {exc}") from exc
-        self._logged_in = True
-
-    def _resolve_root(self, spec: RobotSpec) -> int:
-        if isinstance(spec.root, int):
-            return spec.root
-        node = self._find_child(0, spec.root)
-        if node is None:
-            raise SourceError(f"dnfs root title {spec.root!r} not found under pid 0")
-        return int(node["id"])
-
-    def _resolve_path(self, root_id: int, path: str) -> dict:
-        pid = root_id
-        node = None
-        for segment in path.split("/"):
-            node = self._find_child(pid, segment)
-            if node is None:
-                raise SourceError(f"dnfs path {path!r} not found (segment {segment!r})")
-            pid = int(node["id"])
-        if node is None:
-            raise SourceError(f"dnfs path {path!r} is empty")
-        return node
-
-    def _find_child(self, pid: int, title: str) -> dict | None:
-        for node in self.client.iter_children(pid):
-            if node.get("title") == title:
-                return node
-        return None
-
-    # -- cache helpers ----------------------------------------------------
-    @staticmethod
-    def _install(build: Path, cache: Path, fingerprint: str = "", *, spec: RobotSpec | None = None) -> None:
-        # Windows keeps a deleted name in delete-pending while other processes
-        # (AV, indexer, a concurrent prepare) hold handles; replacing onto it
-        # then raises WinError 5. A concurrent POSIX prepare can also rename
-        # between our rmtree and our replace, raising ENOTEMPTY. Both are
-        # retried, and an identical snapshot is adopted instead of overwritten.
-        marker = cache / ".fingerprint"
-        for attempt in range(10):
-            try:
-                if fingerprint and marker.is_file():
-                    if marker.read_text(encoding="utf-8") == fingerprint:
-                        try:
-                            if spec is not None:
-                                DnfsSource._layout(cache, spec)
-                        except SourceError:
-                            pass  # Replace an incomplete cache, even with the same fingerprint.
-                        else:
-                            shutil.rmtree(build, ignore_errors=True)
-                            return
-                if cache.exists():
-                    shutil.rmtree(cache)
-                os.replace(build, cache)
-                return
-            except OSError:
-                if attempt == 9:
-                    raise
-                time.sleep(0.1 * (attempt + 1))
-
-    @staticmethod
-    def _sweep_stale_builds(cache: Path) -> None:
-        # Unique staging names mean a killed run leaks its build dir; drop
-        # siblings older than a day (a live download never takes that long).
-        cutoff = time.time() - 86400
-        candidates = [cache.with_name(cache.name + ".tmp")]  # legacy fixed name
-        candidates += cache.parent.glob(cache.name + ".*.tmp")
-        for stale in candidates:
-            try:
-                if stale.is_dir() and stale.stat().st_mtime < cutoff:
-                    shutil.rmtree(stale, ignore_errors=True)
-            except OSError:
-                pass
-
     def _robot_cache_dir(self, robot: str) -> Path:
-        domain = self.config.base_url.split("://", 1)[-1].split("/", 1)[0]
-        safe_domain = "".join(ch if ch.isalnum() or ch in ".-" else "_" for ch in domain)
-        safe_robot = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in robot)
-        return self.config.cache_root / safe_domain / safe_robot
-
-    def _fingerprint(self, root_id: int) -> str:
-        digest = hashlib.sha256()
-        pairs = sorted((int(node["id"]), str(node.get("updated_at") or ""))
-                       for node, _depth in self.client.walk(root_id))
-        for node_id, updated in pairs:
-            digest.update(f"{node_id}:{updated}\n".encode("utf-8"))
-        return digest.hexdigest()
+        return robot_cache_dir(self.config, robot)
 
     @staticmethod
     def _cached_world(cache: Path, spec: RobotSpec) -> object:
@@ -676,278 +443,3 @@ class DnfsSource:
                       scripts_dir=cache / "scripts", world=world, bindings=bindings,
                       model_root=world.parent if world else None,
                       instance_modules=instance_modules)
-
-    # -- download ---------------------------------------------------------
-    def _download(self, root_id: int, spec: RobotSpec, build: Path) -> None:
-        robots_dir = build / "robots"
-        modules_dir = build / "modules"
-        scripts_dir = build / "scripts"
-        robots_dir.mkdir(parents=True)
-        modules_dir.mkdir(parents=True)
-        scripts_dir.mkdir(parents=True)
-        # structure SQL
-        name = PurePosixPath(spec.structure).name
-        node = self._resolve_path(root_id, spec.structure)
-        data = QsontNotesClient._content_to_bytes(self.client.get_note_content(int(node["id"])), name)
-        (robots_dir / name).write_bytes(data)
-        # world spec (optional): the space and physics the structure cannot say.
-        # It is validated before it reaches the cache, so a broken world never
-        # reaches a session.
-        if spec.world:
-            world_node = self._resolve_path(root_id, spec.world)
-            world_data = QsontNotesClient._content_to_bytes(
-                self.client.get_note_content(int(world_node["id"])), "world.toml")
-            parent = PurePosixPath(spec.world).parent
-            models = {}
-
-            def fetch_model(relative):
-                path = (parent / relative).as_posix()
-                node = self._resolve_path(root_id, path)
-                raw = QsontNotesClient._content_to_bytes(
-                    self.client.get_note_content(int(node["id"])), PurePosixPath(relative).name)
-                models[relative] = raw
-                return raw
-
-            textures = {}
-            total_texture_bytes = 0
-
-            def fetch_texture(relative):
-                nonlocal total_texture_bytes
-                if relative not in textures:
-                    if len(textures) >= 64:
-                        raise WorldSpecError("world references more than 64 textures")
-                    node = self._resolve_path(root_id, (parent / relative).as_posix())
-                    raw = QsontNotesClient._content_to_bytes(
-                        self.client.get_note_content(int(node["id"])), PurePosixPath(relative).name)
-                    validate_texture(raw, relative)
-                    total_texture_bytes += len(raw)
-                    if total_texture_bytes > 16 * 1024 * 1024:
-                        raise WorldSpecError("world textures exceed 16 MiB")
-                    textures[relative] = raw
-                return relative
-
-            # Instance structures are resolved by their own dnfs node paths, so
-            # this pass only tells us which instances exist before downloading.
-            try:
-                loaded = parse_world_spec(world_data, model_resolver=fetch_model,
-                                          structure_resolver=Path, texture_resolver=fetch_texture)
-            except WorldSpecError as exc:
-                raise SourceError(f"world spec for robot {spec.name!r} is invalid: {exc}") from None
-            assets = models | textures
-            folded = {relative.lower() for relative in assets}
-            if len(folded) != len(assets) or any(
-                prefix in folded for relative in folded for prefix in
-                (parent.as_posix() for parent in PurePosixPath(relative).parents)
-            ):
-                raise WorldSpecError("world has conflicting model and texture paths")
-            for relative, raw in assets.items():
-                target = build / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(raw)
-            (build / "world.toml").write_bytes(world_data)
-            self._download_instances(root_id, spec, loaded, build)
-        # drivers: fetch only what this structure needs (approach A), not the whole group
-        self._download_modules(root_id, spec, modules_dir, data.decode("utf-8", "replace"),
-                               base_dir=robots_dir)
-        # action scripts (small set; children are single file names under a subdir)
-        for script in spec.scripts:
-            group_node = self._resolve_path(root_id, script.group)
-            target = scripts_dir / script.subdir if script.subdir else scripts_dir
-            self._write_group(group_node, target, relative=False)
-        # bindings: validated against the downloaded scripts before they can
-        # enter the cache, so a remote node cannot point at an arbitrary file.
-        if spec.bindings:
-            from .bindings import BindingError, parse_bindings
-            node = self._resolve_path(root_id, spec.bindings)
-            raw = QsontNotesClient._content_to_bytes(
-                self.client.get_note_content(int(node["id"])), "bindings.toml")
-            try:
-                parse_bindings(raw, scripts_dir=scripts_dir)
-            except BindingError as exc:
-                raise SourceError(f"bindings for robot {spec.name!r} are invalid: {exc}") from exc
-            (build / "bindings.toml").write_bytes(raw)
-
-    def _download_instances(self, root_id: int, spec: RobotSpec, world, build: Path) -> None:
-        """Fetch each scene instance's structure and every driver it instantiates.
-
-        The instance's own structure decides which drivers it needs; the
-        operator's module groups still say which node holds them. An instance
-        whose drivers are not available there is rejected here, before a
-        session can half-start it.
-        """
-        for instance in world.instances:
-            if instance.structure is None:
-                continue
-            folder = build / "instances" / instance.id
-            folder.mkdir(parents=True)
-            try:
-                node = self._resolve_path(root_id, instance.structure.as_posix())
-                data = QsontNotesClient._content_to_bytes(
-                    self.client.get_note_content(int(node["id"])), instance.structure.name)
-                text = data.decode("utf-8")
-                (folder / instance.structure.name).write_bytes(data)
-                # The child robot reads INCLUDEs relative to this structure, not
-                # relative to the entry robot's scripts directory. Materialise
-                # them next to the structure before drivers are resolved or any
-                # child is validated.
-                self._download_instance_scripts(root_id, instance.structure, folder,
-                                                text, instance.id)
-                self._download_instance_modules(root_id, spec, folder / "modules", text, instance.id,
-                                                base_dir=folder)
-            except UnicodeDecodeError as exc:
-                raise SourceError(f"instance structure is not valid UTF-8: {exc}") from None
-            except (SourceError, OSError, UnicodeDecodeError) as exc:
-                raise SourceError(f"instance {instance.id!r} in robot {spec.name!r}: {exc}") from None
-
-    def _download_instance_scripts(self, root_id: int, structure: Path, folder: Path,
-                                   structure_text: str, ident: str) -> None:
-        """Fetch the MT files an instance structure includes, beside the SQL.
-
-        A child robot resolves INCLUDE relative to its own structure path. The
-        paths are written by the remote world, so they still go through the
-        same relative-path validation the SQL loader uses; only the structure's
-        own dnfs folder may supply them.
-        """
-        from .sql import parse_sql
-
-        try:
-            includes = [statement.values[0] for statement in parse_sql(structure_text)
-                        if statement.kind == "INCLUDE"]
-        except Exception as exc:
-            raise SourceError(f"structure INCLUDE declarations cannot be parsed: {exc}") from None
-        if not includes:
-            return
-        parent = structure.parent.as_posix()
-        parent_id = (root_id if parent in {"", "."}
-                     else int(self._resolve_path(root_id, parent)["id"]))
-        folders, files = set(), set()
-        for relative in includes:
-            parts = PurePosixPath(relative).parts
-            (folders if len(parts) > 1 else files).add(parts[0] if len(parts) > 1 else relative)
-        for name in sorted(folders):
-            group = self._find_child(parent_id, name)
-            if group is None:
-                raise SourceError(f"scripts folder {name!r} for instance {ident!r} not found")
-            self._write_group(group, folder / name, relative=False)
-        for name in sorted(files):
-            node = self._find_child(parent_id, name)
-            if node is None:
-                raise SourceError(f"included script {name!r} for instance {ident!r} not found")
-            target = folder / _safe_component(name, "script title")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(QsontNotesClient._content_to_bytes(
-                self.client.get_note_content(int(node["id"])), name))
-
-    def _module_index(self, root_id: int, spec: RobotSpec) -> dict[str, dict]:
-        """Map every modules-group child title to its node, without fetching content."""
-        index: dict[str, dict] = {}
-        for group in spec.modules:
-            group_node = self._resolve_path(root_id, group)
-            for child in self.client.iter_children(int(group_node["id"])):
-                title = child.get("title") or ""
-                if title:
-                    index[title] = child
-        return index
-
-    def _fetch_closure(self, modules_dir: Path, index: dict[str, dict],
-                       needed: set[str]) -> None:
-        """Download ``needed`` plus its Lua ``require`` closure; a missing driver fails.
-
-        The main robot and every scene instance share this, so an incomplete
-        module set is reported here instead of surfacing later as an opaque Lua
-        ``require`` failure with no hint about which driver pulled it in.
-        """
-        missing = sorted(title for title in needed if title not in index)
-        if missing:
-            raise SourceError(f"drivers not available in the configured modules: {', '.join(missing)}")
-        queue, fetched = list(needed), set()
-        while queue:
-            title = queue.pop()
-            if title in fetched:
-                continue
-            text = self._write_indexed_module(modules_dir, title, index[title])
-            fetched.add(title)
-            if title.endswith(".lua") and text is not None:
-                for dep in _required_titles(text):
-                    if dep in fetched:
-                        continue
-                    if dep not in index:
-                        raise SourceError(f"driver {dep!r} required by {title!r} is not available")
-                    queue.append(dep)
-
-    def _download_instance_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
-                                   structure_text: str, ident: str, base_dir=None) -> None:
-        index = self._module_index(root_id, spec)
-        needed = self._needed_module_titles(index, structure_text, base_dir=base_dir)
-        if needed is None:
-            # A Daemon table or an unknown driver: the drivers are only known at
-            # run time, so the instance gets the same whole-group copy the main
-            # robot gets in that case.
-            if not index and self._driver_table_names(structure_text, base_dir=base_dir):
-                raise SourceError("configured modules groups provide no drivers for this structure")
-            for title, child in index.items():
-                self._write_indexed_module(modules_dir, title, child)
-            return
-        self._fetch_closure(modules_dir, index, needed)
-
-    def _download_modules(self, root_id: int, spec: RobotSpec, modules_dir: Path,
-                          structure_text: str, base_dir=None) -> None:
-        """Fetch only drivers the structure instantiates, plus shared libs and their
-        Lua ``require`` closure, instead of the whole modules group."""
-        if not spec.modules:
-            return
-        index = self._module_index(root_id, spec)
-        needed = self._needed_module_titles(index, structure_text, base_dir=base_dir)
-        if needed is None:  # static analysis unsure -> fetch everything (safe)
-            if not index and self._driver_table_names(structure_text, base_dir=base_dir):
-                raise SourceError("configured modules groups provide no drivers for this structure")
-            for title, child in index.items():
-                self._write_indexed_module(modules_dir, title, child)
-            return
-        self._fetch_closure(modules_dir, index, needed)
-
-    def _needed_module_titles(self, index: dict[str, dict], structure_text: str, base_dir=None):
-        """Set of module titles the structure needs, or None to fall back to all."""
-        try:
-            from .sql import load_structure
-            tables = load_structure(structure_text, base_dir=base_dir, topology_only=True)
-        except Exception:
-            return None
-        needed: set[str] = set()
-        for name, table in tables.items():
-            if name in {"Alias", "Vars", "Action"}:
-                continue
-            if len(getattr(table, "rows", ())) <= 1:
-                continue  # declared but no instances -> no driver is loaded
-            if name == "Daemon":
-                return None  # chunk/driver come from Daemon rows -> fetch all (safe)
-            hit = next((name + ext for ext in (".py", ".lua") if name + ext in index), None)
-            if hit is None:
-                return None  # unknown driver -> fetch all (safe)
-            needed.add(hit)
-        # Shared Lua libs, top-level helpers, and every Python driver are cheap to
-        # include and avoid missing an import that only shows up at run time.
-        for title in index:
-            if title.startswith("lib/") or title in {"bitcompat.lua", "dummy.lua"} or title.endswith(".py"):
-                needed.add(title)
-        return needed
-
-    def _write_indexed_module(self, modules_dir: Path, title: str, child: dict):
-        rel = _safe_relpath(title, "module title")
-        path = modules_dir / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = QsontNotesClient._content_to_bytes(self.client.get_note_content(int(child["id"])), title)
-        path.write_bytes(data)
-        try:
-            return data.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-
-    def _write_group(self, group_node: dict, dest_root: Path, *, relative: bool) -> None:
-        for child in self.client.iter_children(int(group_node["id"])):
-            title = child.get("title") or ""
-            rel = _safe_relpath(title, "module title") if relative else _safe_component(title, "script title")
-            path = dest_root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            data = QsontNotesClient._content_to_bytes(self.client.get_note_content(int(child["id"])), title)
-            path.write_bytes(data)

@@ -28,7 +28,7 @@ from _dnfs_common import (  # noqa: E402
     load_config,
     resolve_node_id,
 )
-from pymybot.qsont_notes import _safe_name  # noqa: E402
+from _dnfs_client import _safe_name  # noqa: E402
 
 
 def _preview(client, pid, dest, overwrite, actions):

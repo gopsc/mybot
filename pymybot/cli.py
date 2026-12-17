@@ -144,8 +144,7 @@ def parser():
         "roles": "Create, inspect and clear self-contained Agent roles under the runtime directory",
         "new": "Create a runnable robot SQL/MT/driver skeleton in the current directory",
         "assets": "List and read bundled robots/modules/scripts asset files",
-        "dnfs": "List or scaffold dnfs.toml robot mappings and inspect the remote tree",
-        "config": "Show, edit or export the shared operator configuration file",
+                "config": "Show, edit or export the shared operator configuration file",
     }
     p.subparsers = {}
     for name, description in descriptions.items():
@@ -221,24 +220,6 @@ def parser():
             reader.add_argument("--kind", choices=kinds, required=True)
             reader.add_argument("--path", required=True, metavar="REL",
                                 help="path relative to the kind's asset root")
-            continue
-        if name == "dnfs":
-            command.add_argument("--no-agent", action="store_true",
-                                 help="accepted for CLI consistency; dnfs helpers never use a model")
-            actions = command.add_subparsers(dest="dnfs_action", required=True)
-            listing = actions.add_parser("list", help="list robots defined in dnfs.toml", allow_abbrev=False)
-            listing.add_argument("--dnfs-config", metavar="FILE",
-                                 help="default: the runtime dnfs.toml or MYBOT_DNFS_CONFIG")
-            scaffold = actions.add_parser("init", help="write an annotated dnfs.toml template",
-                                          allow_abbrev=False)
-            scaffold.add_argument("--path", metavar="FILE", help="target path (default: the runtime dnfs.toml)")
-            scaffold.add_argument("--force", action="store_true", help="overwrite an existing file")
-            groups = actions.add_parser("groups", help="list remote child nodes under a pid (read-only)",
-                                        allow_abbrev=False)
-            groups.add_argument("--pid", type=bounded_int(0, 2 ** 31 - 1), default=0,
-                                help="parent node id (default: 0, the root)")
-            groups.add_argument("--base-url", metavar="URL", help="dnfs base URL (default: https://qsont.me)")
-            groups.add_argument("--dnfs-config", metavar="FILE", help="read base_url from this dnfs.toml")
             continue
         if name == "discover":
             command.add_argument("--buses", default="all",
@@ -326,16 +307,13 @@ def parser():
             command.add_argument("--var-env", type=variable_env, action="append", default=[], metavar="NAME=ENVVAR",
                                  help="session alias binding read from an environment variable at run time; repeatable")
             command.add_argument("--source", choices=("filesystem", "dnfs"), default="filesystem",
-                                 help="load structure/drivers/scripts from the local filesystem or dnfs")
+                                 help="load structure/drivers/scripts from the local filesystem or cached dnfs snapshot")
             command.add_argument("--world", metavar="FILE",
                                  help="world spec (TOML) describing the simulated body; "
                                       "with --source dnfs the robot's own world is used")
             command.add_argument("--dnfs-config", metavar="FILE",
                                  help="dnfs.toml manifest (default: the runtime dnfs.toml or MYBOT_DNFS_CONFIG)")
             command.add_argument("--dnfs-robot", metavar="NAME", help="robot name in dnfs.toml (default: --robot)")
-            command.add_argument("--refresh", action="store_true", help="force re-download of the dnfs cache")
-            command.add_argument("--cached-only", action="store_true",
-                                 help="reuse a complete dnfs cache without contacting the server")
             continue
         if name == "sessions":
             command.add_argument("--no-agent", action="store_true",
@@ -378,11 +356,6 @@ def parser():
                              help="dnfs.toml manifest (default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG)")
         command.add_argument("--dnfs-robot", metavar="NAME",
                              help="robot name in dnfs.toml (default: the --robot value)")
-        command.add_argument("--refresh", action="store_true",
-                             help="force re-download of the dnfs cache instead of reusing a matching fingerprint")
-        command.add_argument("--cached-only", action="store_true",
-                             help="reuse a complete dnfs cache without contacting the server; "
-                                  "only an incomplete cache falls back to the network")
         if name in {"check", "run", "compile", "agent"}:
             command.add_argument("--input", metavar="MT", help="direct action script (agent entry requires --no-agent);"
                                  " defaults to the config file for run")
@@ -440,8 +413,8 @@ def parser():
                                  help="include a bounded, sanitized driver error reason on stderr and in the tool receipt; "
                                       "operator opt-in, may reveal driver text")
             command.add_argument("--dnfs-prompts", metavar="NODE",
-                                 help="load Agent prompt layers from this dnfs node (id or 'mybot/spider_prompts'); "
-                                      "numbered children compose in order with no hash checks, and edits flush back on clean exit")
+                                 help="load Agent prompt layers from the local dnfs prompt cache for this node "
+                                      "(id or 'mybot/spider_prompts'); refresh it with the pymybot-dnfs skill scripts")
             command.add_argument("--workspace-dir", metavar="DIR",
                                  help="enable file tools in this existing directory; file contents may be sent to the model")
             command.add_argument("--enable-shell", action="store_true",
@@ -552,7 +525,7 @@ def _seed_defaults(settings, command, preset, agent_options=True):
         if value:
             seed["mcp_config"] = settings.resolve(value)
     dnfs_config = preset.get("dnfs_config") or defaults.get("dnfs_config")
-    if dnfs_config and command in ROBOT_COMMANDS | {"dnfs"}:
+    if dnfs_config and command in ROBOT_COMMANDS:
         seed["dnfs_config"] = settings.resolve(dnfs_config)
     if command != "agent" or not agent_options:
         return seed
@@ -618,7 +591,7 @@ def parse_args(argv=None):
         raise SystemExit(0)
     commands = {"compile", "check", "hardware", "scripts", "query", "run", "sample", "apply-sql",
                  "agent", "gui", "serve", "mcp", "doctor", "sessions", "prompts", "roles", "new",
-                 "discover", "assets", "dnfs", "config"}
+                 "discover", "assets", "config"}
     # --no-gui is a top-level switch: the GUI is the default entry, so drop it
     # before choosing a command, and let a subcommand keep its own semantics.
     no_gui = "--no-gui" in arguments
@@ -1047,16 +1020,12 @@ def role_command(args):
 
 
 def _apply_dnfs_source(args):
-    """When --source dnfs is set, materialise the robot and rewrite path args."""
+    """When --source dnfs is set, resolve the cached robot and rewrite path args."""
     from .source import DnfsSource, SourceError, load_dnfs_config
     robot_name = getattr(args, "dnfs_robot", None) or args.robot
-    refresh = bool(getattr(args, "refresh", False))
-    cached_only = bool(getattr(args, "cached_only", False))
-    if refresh and cached_only:
-        raise UsageError("--refresh and --cached-only are mutually exclusive")
     try:
         config = load_dnfs_config(getattr(args, "dnfs_config", None))
-        layout = DnfsSource(config, refresh=refresh, cached_only=cached_only).prepare(robot_name)
+        layout = DnfsSource(config).prepare(robot_name)
     except SourceError as exc:
         raise UsageError(str(exc)) from None
     spec = config.robots.get(robot_name)
@@ -1076,72 +1045,6 @@ def _apply_dnfs_source(args):
             raise UsageError(str(exc)) from None
     if hasattr(args, "scripts_dir"):
         args.scripts_dir = str(layout.scripts_dir)
-
-
-DNFS_INIT_TEMPLATE = """\
-# dnfs.toml -- operator-owned map from a robot to its dnfs tree nodes.
-# Load a robot's structure/drivers/scripts from qsont.me with --source dnfs.
-# Default path: ~/.mybot/dnfs.toml (override: --dnfs-config or MYBOT_DNFS_CONFIG).
-# Read public nodes needs no credentials; set [server].username + export
-# MYBOT_DNFS_PASSWORD only to read private nodes or to push changes.
-
-[server]
-base_url   = "https://qsont.me"
-target_url = "http://127.0.0.1:8006"
-
-# root      : robot subtree root -- int pid or a title under pid 0 (e.g. "mybot").
-# structure : structure SQL node, located by "/"-separated child titles from root.
-# modules   : driver groups; each child TITLE is a module-relative path
-#             (e.g. "lib/hal/i2c.lua" -> <modules>/lib/hal/i2c.lua).
-# scripts   : action-script groups, written under <scripts>/<subdir>/<title>.
-#             "spider" == { group = "spider", subdir = "spider" }.
-[robots.example]
-root      = 869
-structure = "A2/spider1.sql"
-modules   = ["basic"]
-scripts   = ["spider"]
-"""
-
-
-def dnfs_command(args):
-    from .source import SourceError, default_config_path, discover_config_path, load_dnfs_config
-    action = args.dnfs_action
-    if action == "list":
-        path = Path(args.dnfs_config).expanduser() if getattr(args, "dnfs_config", None) else discover_config_path()
-        try:
-            config = load_dnfs_config(path)
-        except SourceError as exc:
-            raise UsageError(str(exc)) from None
-        robots = [{"name": robot.name, "root": robot.root, "structure": robot.structure,
-                   "world": robot.world, "prompts": robot.prompts,
-                   "modules": list(robot.modules),
-                   "scripts": [{"group": item.group, "subdir": item.subdir} for item in robot.scripts]}
-                  for robot in config.robots.values()]
-        return {"config": str(path), "base_url": config.base_url,
-                "cache_root": str(config.cache_root), "robots": robots}
-    if action == "init":
-        target = Path(args.path).expanduser() if getattr(args, "path", None) else default_config_path()
-        if target.exists() and not args.force:
-            raise UsageError(f"{target} already exists; use --force to overwrite")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(DNFS_INIT_TEMPLATE, encoding="utf-8")
-        return {"written": str(target)}
-    # groups: read-only remote tree inspection to help author the mapping.
-    from .qsont_notes import DEFAULT_BASE_URL, QsontNotesClient, QsontNotesError
-    base_url = args.base_url
-    if not base_url and getattr(args, "dnfs_config", None):
-        try:
-            base_url = load_dnfs_config(args.dnfs_config).base_url
-        except SourceError as exc:
-            raise UsageError(str(exc)) from None
-    client = QsontNotesClient(base_url or DEFAULT_BASE_URL, timeout=30.0)
-    try:
-        children = [{"id": node["id"], "title": node.get("title"),
-                     "child_count": node.get("child_count"), "sp_type": node.get("sp_type")}
-                    for node in client.iter_children(args.pid)]
-    except QsontNotesError as exc:
-        raise UsageError(f"dnfs groups: {exc}") from None
-    return {"base_url": client.base_url, "pid": args.pid, "children": children}
 
 
 def config_command(args):
@@ -1209,8 +1112,6 @@ def execute(args, stop):
         return create_robot(args.dir, args.name, force=args.force)
     if args.command == "assets":
         return assets_command(args)
-    if args.command == "dnfs":
-        return dnfs_command(args)
     if args.command == "config":
         return config_command(args)
     if args.command == "discover":

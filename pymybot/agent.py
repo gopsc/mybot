@@ -1239,17 +1239,6 @@ class AgentSession:
         finally:
             if self.session_log is not None:
                 self.session_log.close()
-            flush = getattr(self.prompts, "flush", None)
-            if flush is not None:
-                try:
-                    results = await asyncio.to_thread(flush)
-                except Exception as exc:
-                    print(f"mybot: prompt write-back failed ({type(exc).__name__})", file=sys.stderr)
-                else:
-                    for item in results:
-                        if not item.get("ok", False):
-                            print(f"mybot: prompt write-back layer {item.get('layer', '?')} "
-                                  f"failed: {item.get('error', '')}", file=sys.stderr)
 
 
 _INVALID_INPUT = object()

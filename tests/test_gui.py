@@ -1293,54 +1293,33 @@ def test_dnfs_structure_selector_lists_config_robots(ui, tmp_path):
     assert app._robot_path() == "camera"
 
 
-def test_dnfs_cache_ready_checks_complete_snapshot(monkeypatch, tmp_path):
-    from pymybot.gui import app as gui_app
-
-    cfg_path = tmp_path / "dnfs.toml"
-    cfg_path.write_text('[robots.camera]\nroot = 1\nstructure = "cam.sql"\n', encoding="utf-8")
-    cfg = SimpleNamespace(source="dnfs", dnfs_config=str(cfg_path), dnfs_robot="camera", robot="")
-    seen = []
-
-    class StubSource:
-        def __init__(self, config, **kwargs):
-            self.config = config
-
-        def has_complete_cache(self, robot):
-            seen.append(robot)
-            return True
-
-    monkeypatch.setattr("pymybot.source.DnfsSource", StubSource)
-    assert gui_app._dnfs_cache_ready(cfg, str(tmp_path)) is True
-    assert seen == ["camera"]
-    cfg.source = "filesystem"
-    assert gui_app._dnfs_cache_ready(cfg, str(tmp_path)) is False
+def test_gui_has_no_dnfs_sync_controls(ui):
+    _, app = ui
+    assert not hasattr(app, "dnfs_sync_button")
+    assert not hasattr(app, "_sync_dnfs")
+    assert not hasattr(app, "_dnfs_cache_ready")
 
 
-def test_startup_skips_dnfs_sync_when_cache_ready(qapp, monkeypatch, tmp_path):
+def test_startup_refreshes_hardware_without_dnfs_sync(qapp, monkeypatch, tmp_path):
     from pymybot.gui import app as gui_app
 
     calls = []
     monkeypatch.setattr(gui_app, "ServeClient", FakeClient)
-    monkeypatch.setattr(gui_app.App, "_refresh_hardware",
-                        lambda self, *args, **kwargs: calls.append(kwargs))
-    for ready in (True, False):
-        calls.clear()
-        monkeypatch.setattr(gui_app, "_dnfs_cache_ready",
-                            lambda cfg, workspace=None, value=ready: value)
-        config = GuiConfig(workspace=str(ROOT), source="dnfs", dnfs_robot="camera")
-        instance = gui_app.App(config, tmp_path / f"settings-{ready}.json")
-        try:
-            assert calls == [{"sync": not ready}]
-        finally:
-            instance._start_timer.stop()
-            instance.shutdown()
-            instance.close()
-            instance.wait_for_shutdown()
-            instance.deleteLater()
-            qapp.processEvents()
+    monkeypatch.setattr(gui_app.App, "_refresh_hardware", lambda self: calls.append(True))
+    config = GuiConfig(workspace=str(ROOT), source="dnfs", dnfs_robot="camera")
+    instance = gui_app.App(config, tmp_path / "settings.json")
+    try:
+        assert calls == [True]
+    finally:
+        instance._start_timer.stop()
+        instance.shutdown()
+        instance.close()
+        instance.wait_for_shutdown()
+        instance.deleteLater()
+        qapp.processEvents()
 
 
-def test_dnfs_sync_stays_black_until_activation_succeeds(ui, monkeypatch, qapp):
+def test_dnfs_load_uses_cache_and_clears_loading_overlay(ui, monkeypatch, qapp):
     _, app = ui
     app.cfg.source = "dnfs"
     app.cfg.dnfs_robot = "camera"
@@ -1350,24 +1329,20 @@ def test_dnfs_sync_stays_black_until_activation_succeeds(ui, monkeypatch, qapp):
     callbacks = []
     monkeypatch.setattr(app, "_background", lambda work, done=None, **kwargs: callbacks.append(done) if done else work())
 
-    app._refresh_hardware(sync=True)
-    assert app.dnfs_loading_page.isVisible()
-    assert app.dnfs_loading_page.grab().toImage().pixelColor(4, 4).name() == "#000000"
-    assert not app.center_tabs.isEnabled()
-    assert not app.send_button.isEnabled()
-    assert not app.editor.run_button.isEnabled() and not app.editor.check_button.isEnabled()
-    assert app.abort_button.isEnabled()
     app._load_structure()
-    app._submit_task("test")
-    assert not client.requests  # ready backend cannot race the startup sync
-
-    callbacks.pop(0)(SimpleNamespace(json={"ok": True}), None)
-    assert client.requests[-1][0] == "gui.load"
-    assert app._dnfs_blocked() and "激活" in app.dnfs_loading_message.text()
+    assert client.requests and client.requests[-1][0] == "gui.load"
+    params = client.requests[-1][1]
+    assert "cachedOnly" not in params
+    assert app._dnfs_blocked()
     callbacks.pop(0)({"state": "Active"}, None)
     assert not app._dnfs_blocked()
     assert app.center_tabs.isEnabled() and app.send_button.isEnabled()
     assert app.editor.run_button.isEnabled()
+
+    app._load_structure()
+    callbacks.pop(0)(None, RpcError("dnfs cache missing"))
+    assert not app._dnfs_blocked()
+    assert "dnfs cache missing" in app.hardware_note.text()
 
 
 def test_dnfs_loading_and_restart_suppress_world_weather(ui, monkeypatch, qapp):
@@ -1379,9 +1354,7 @@ def test_dnfs_loading_and_restart_suppress_world_weather(ui, monkeypatch, qapp):
     app.context_entries["source"].setText("dnfs")
     app._gui_load = True
     app._robot_active = True
-    client = attach_client(app)
-    callbacks = []
-    monkeypatch.setattr(app, "_background", lambda work, done=None, **kwargs: callbacks.append(done) if done else work())
+    attach_client(app)
     recorder = {}
     rain = Mock()
     played = []
@@ -1407,7 +1380,7 @@ def test_dnfs_loading_and_restart_suppress_world_weather(ui, monkeypatch, qapp):
     assert app.scene3d._weather_enabled
     assert recorder["rainRate"] == 25 and rain.call_count == 1
 
-    app._refresh_hardware(sync=True)
+    app._show_dnfs_loading("正在加载 dnfs 缓存…")
     assert app._dnfs_blocked()
     assert not app.scene3d._weather_enabled
     assert recorder["rainRate"] == recorder["lightning"] == 0
@@ -1416,11 +1389,7 @@ def test_dnfs_loading_and_restart_suppress_world_weather(ui, monkeypatch, qapp):
     assert recorder["rainRate"] == recorder["lightning"] == 0
     assert played == [] and rain.call_count == 1
 
-    callbacks.pop(0)(SimpleNamespace(json={"ok": True}), None)
-    assert client.requests[-1][0] == "gui.load"
-    assert app._dnfs_blocked() and not app.scene3d._weather_enabled
-
-    callbacks.pop(0)({"state": "Active"}, None)
+    app._show_dnfs_loading()
     assert not app._dnfs_blocked() and app.scene3d._weather_enabled
     app._apply_sim_state(frame(3, strike=1))
     assert recorder["rainRate"] == 25 and played == [] and rain.call_count == 2
@@ -1434,32 +1403,6 @@ def test_dnfs_loading_and_restart_suppress_world_weather(ui, monkeypatch, qapp):
     assert recorder["rainRate"] == recorder["lightning"] == 0
     assert len(played) == 1
     app.serve = None
-
-
-def test_dnfs_failure_keeps_controls_locked_and_allows_retry(ui, monkeypatch):
-    _, app = ui
-    app.cfg.source = "dnfs"
-    app.cfg.dnfs_robot = "camera"
-    app.context_entries["source"].setText("dnfs")
-    app._gui_load = True
-    client = attach_client(app)
-    callbacks = []
-    monkeypatch.setattr(app, "_background", lambda work, done=None, **kwargs: callbacks.append(done) if done else work())
-
-    app._sync_dnfs()
-    callbacks.pop(0)(None, OSError("offline"))
-    assert app._dnfs_blocked() and "offline" in app.dnfs_loading_message.text()
-    app._load_structure()
-    assert not client.requests
-
-    app._sync_dnfs(force=True)
-    callbacks.pop(0)(SimpleNamespace(json={"ok": True}), None)
-    callbacks.pop(0)(None, RpcError("invalid world"))
-    assert app._dnfs_blocked() and "invalid world" in app.dnfs_loading_message.text()
-    assert not app.editor.run_button.isEnabled()
-    app._load_structure()
-    callbacks.pop(0)({"state": "Active"}, None)
-    assert not app._dnfs_blocked()
 
 
 def test_retry_resends_the_last_task(ui):

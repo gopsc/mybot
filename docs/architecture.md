@@ -161,7 +161,7 @@ Key invariants:
 | `pymybot/daemon.py` | Lua chunk and named driver/Reflex workers, lifecycle and snapshots |
 | `pymybot/agent.py` | PydanticAI agent, model configuration, tool loop |
 | `pymybot/prompts.py` | Manifest-ordered runtime prompt layers, trusted safety hashes, bounded composition, CAS/backups and private storage |
-| `pymybot/prompt_dnfs.py` | In-memory dnfs prompt layers with no hash verification and clean-exit write-back |
+| `pymybot/prompt_dnfs.py` | Read-only local dnfs prompt cache layers with no hash verification and in-memory-only updates |
 | `pymybot/roles.py` | Role creation/loading, role-owned prompt/skills/MCP paths and bounded atomic model-history persistence |
 | `pymybot/agent_prompt.py` | Operator profile validation and legacy prompt composition compatibility |
 | `pymybot/agent_context.py` | Bounded, mtime-cached project inventory injected as untrusted data |
@@ -184,8 +184,8 @@ Key invariants:
 | `pymybot/errors.py` | Shared controller exception hierarchy (script, driver, budget, interruption) |
 | `pymybot/security.py` | Bounded reads and strict JSON output |
 | `pymybot/paths.py` | Source/frozen asset resolution |
-| `pymybot/source.py` | Pluggable structure/driver/script sources; dnfs materialise-to-cache provider |
-| `pymybot/qsont_notes.py` | qsont.me tree-notes HTTP client (`ca` auth + `dnfs2` notes) |
+| `pymybot/source.py` | Pluggable structure/driver/script sources; read-only dnfs cache loader (`DnfsSource`) |
+| `skills/pymybot-dnfs/scripts/` | Skill-owned dnfs HTTP client, remote pull/push and prompt-cache scripts |
 
 ## Entry points
 
@@ -231,15 +231,16 @@ directory in a source checkout). The former `modules/`, `robots/`, `scripts/`
 and `prompts/` assets have migrated to dnfs, the qsont.me tree-notes site: the
 runtime loads structure, drivers and scripts with `--source dnfs`,
 `--dnfs-config` (see [`dnfs.toml.example`](dnfs.toml.example)), `--dnfs-robot`
-and `--refresh`; `pymybot/source.py` materialises them into a local cache.
+from a local cache under `$MYBOT_HOME/cache/dnfs`; the application never
+contacts dnfs and only `skills/pymybot-dnfs/scripts/` refreshes the cache.
 All entry points also read one operator config file (`$MYBOT_HOME/config.toml`;
 `--config FILE` or `MYBOT_CONFIG` selects another) for shared defaults and
 per-robot presets — CLI flags always win over the file. A simulation world
 comes from `--world FILE`, or from the robot's own `world` mapping under
 `--source dnfs`; `pymybot/world_spec.py` validates it before use.
 Prompt layers have two further sources: `--dnfs-prompts NODE` loads them in
-memory from a dnfs node (`pymybot/prompt_dnfs.py`), and `PYMB_PROMPTS_BUNDLE`
-points the file-backed `PromptLibrary` at a local defaults bundle. For local
+memory from a local dnfs prompt cache (`pymybot/prompt_dnfs.py`), and
+`PYMB_PROMPTS_BUNDLE` points the file-backed `PromptLibrary` at a local defaults bundle. For local
 development and tests, `tests/fixtures/` and `demos/sim_spider/` supply
 structures, drivers and scripts. Frozen builds use `pymybot/paths.py` and
 `sys._MEIPASS`; never rely on the current working directory. See

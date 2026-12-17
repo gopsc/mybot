@@ -33,9 +33,6 @@ python -m pymybot doctor
 | `pymybot new NAME [--dir DIR] [--force]` | Generate a runnable `robots/`, `scripts/` and `modules/` skeleton | No |
 | `pymybot assets list [--kind all\|robots\|modules\|scripts]` | List bundled asset files, read-only | No |
 | `pymybot assets read --kind KIND --path REL` | Print one bundled asset as UTF-8 text, read-only | No |
-| `pymybot dnfs list [--dnfs-config FILE]` | List robots defined in a `dnfs.toml` mapping | No |
-| `pymybot dnfs init [--path FILE] [--force]` | Write an annotated `dnfs.toml` template | No |
-| `pymybot dnfs groups [--pid N] [--base-url URL]` | List remote child nodes (read-only) to author the mapping | No |
 | `pymybot config show/init/set/export/import` | Read, edit or export the shared runtime `config.toml` | No |
 | `pymybot doctor` | Environment/dependency/asset diagnostics, including prompt manifest and safety hashes | No |
 | `pymybot sessions [--prune ...]` | List or prune runtime `sessions` transcripts | No |
@@ -185,12 +182,10 @@ See [security.md](security.md#system-prompt-ownership) for the trust limits.
 | `--var NAME=VALUE` | Override a structure `Alias`/`Vars` row before activation, and bind a session alias for action scripts; repeatable. |
 | `--var-env NAME=ENVVAR` | Same, but read the value from an environment variable at run time; repeatable, values stay out of argv. |
 | `--allow-hardware` | Open physical devices, non-loopback HTTP or the Shell driver. |
-| `--source filesystem\|dnfs` | Where to load structure/drivers/scripts from (default `filesystem`). With `dnfs`, `--robot` is a robot name from `dnfs.toml`. |
+| `--source filesystem\|dnfs` | Where to load structure/drivers/scripts from (default `filesystem`). With `dnfs`, `--robot` is a robot name from `dnfs.toml` resolved to the local cache. |
 | `--world FILE` | World spec (TOML) describing the presentation-only simulated body: joints, legs, geometry, devices and scene. With `--source dnfs` the robot's own `world` mapping is used. Only the kinematic presentation backend exists; joint actions never produce physical effects, and simulated movement comes from simulator-only `motion` drivers. |
 | `--dnfs-config FILE` | `dnfs.toml` manifest (default: `<runtime root>/dnfs.toml`, or `MYBOT_DNFS_CONFIG`). |
 | `--dnfs-robot NAME` | Robot name to load from the manifest (overrides `--robot`). |
-| `--refresh` | Force re-download of the dnfs cache instead of reusing a matching fingerprint. |
-| `--cached-only` | Reuse a complete dnfs cache without contacting the server; only an incomplete cache falls back to the network. Mutually exclusive with `--refresh`. |
 | `--no-gui` | Keep the terminal interface. |
 | `--no-agent` | Bypass the model; with `--robot` and `--input`, run directly. |
 | `--config FILE` | Operator configuration file (default: `<runtime root>/config.toml`); also settable with `MYBOT_CONFIG`. |
@@ -354,61 +349,54 @@ drivers and action scripts from local files: `--robot` is a structure file path
 (a bare name falls back to the bundled `robots/` root), `--input` behaves the same
 under `scripts/`, and drivers come from the `--module-path` directories.
 
-Pass `--source dnfs` to load them from the qsont.me tree-notes site instead. In
-this mode `--robot` is **not a path** but a **robot name** resolving to a
-`[robots.<name>]` table in the operator-owned `dnfs.toml`; `--dnfs-robot` selects
-it explicitly and wins over `--robot`. Each table maps a robot to its subtree
-`root`, a `structure` node, driver group(s) in `modules` and action-script
-group(s) in `scripts`. A driver group's child titles are used as module-relative
-paths, so a title like `lib/hal/i2c.lua` materialises to
-`modules/lib/hal/i2c.lua`. See [`dnfs.toml.example`](dnfs.toml.example) for the
-full annotated schema and defaults.
+Pass `--source dnfs` to load a robot's structure SQL, drivers and action
+scripts from a previously materialised local cache under
+`$MYBOT_HOME/cache/dnfs/<domain>/<robot>/` instead of arbitrary local paths.
+The application is **cache-only** and never contacts dnfs: `DnfsSource`
+validates and reads the cache. In this mode `--robot` is **not a path** but a
+**robot name** resolving to a `[robots.<name>]` table in the operator-owned
+`dnfs.toml`; `--dnfs-robot` selects it explicitly and wins over `--robot`.
+Each table maps a robot to its subtree `root`, a `structure` node, driver
+group(s) in `modules` and action-script group(s) in `scripts`. A driver group's
+child titles are used as module-relative paths, so a title like
+`lib/hal/i2c.lua` is cached as `modules/lib/hal/i2c.lua`. See
+[`dnfs.toml.example`](dnfs.toml.example) for the full annotated schema.
 
 The mapping is written by the operator, never by the remote tree, so remote
-content cannot change which node is executed as a driver; downloaded drivers
-still pass the same compile/validate gates and `--allow-hardware` rules as local
-files. Loading is **selective**: only the structure SQL, the drivers that
-structure actually instantiates (plus the shared `lib/` Lua modules, their
-`require` closure and all Python drivers) and the action-script groups are
-downloaded -- not the whole `modules` group. The result lands under
-`$MYBOT_HOME/cache/dnfs/<domain>/<robot>/` and is reused while its
-`(id, updated_at)` fingerprint is unchanged; `--refresh` forces a re-download and
-an unavailable site falls back to the last cache with a warning. If the
-structure-analysis is unsure (e.g. a `Daemon` table), it safely falls back to
-fetching the whole group.
+content cannot change which node is executed as a driver; cached drivers still
+pass the same compile/validate gates and `--allow-hardware` rules as local
+files. Refreshing the cache is an operator/Agent action performed by the
+executable scripts in the [`pymybot-dnfs`](../skills/pymybot-dnfs/SKILL.md)
+skill (for example `scripts/dnfs_prepare.py --robot <name> [--refresh|--cached-only]`),
+which fetches selectively (the structure SQL, needed drivers plus shared `lib/`
+Lua modules, `require` closure and all Python drivers, scripts, world/instances
+and prompt layers). A missing or incomplete cache fails with an error pointing
+at that skill script; `--refresh` and `--cached-only` no longer exist on
+`pymybot` commands.
 
-Confirming a cache is not free: it costs a login (when `[server].username` is
-set), a root lookup and one `get_notes` per directory in the subtree. That is
-why `--cached-only` exists -- it returns a complete cache without any request and
-only falls back to the normal path when the cache is missing or incomplete. The
-GUI uses it for every one-shot command and activation; startup reuses a complete
-cache without syncing, and only the **同步 dnfs** menu performs the online check
-or a `--refresh` re-download (a first launch with no cache still syncs once; see
-[gui.md](gui.md)).
-
-The same selection works from `pymybot mcp` (add `--source dnfs`), from the
-`serve` JSON-RPC methods (`session.activate`, `run`, `agent.ask` accept
-`source`, `dnfsConfig`, `dnfsRobot`, `refresh`) and from the GUI (the
+The same cached selection works from `pymybot mcp` (add `--source dnfs`), from
+the `serve` JSON-RPC methods (`session.activate`, `run`, `agent.ask` accept
+`source`, `dnfsConfig`, `dnfsRobot`) and from the GUI (the
 **机器人上下文** panel exposes **内容源 / dnfs.toml / dnfs 机器人名**).
 
 ```sh
-pymybot dnfs init                              # scaffold ~/.mybot/dnfs.toml
-pymybot dnfs list                              # show configured robots
-pymybot dnfs groups --pid <root-pid>           # inspect your tree (read-only)
+python skills/pymybot-dnfs/scripts/dnfs_inspect.py robots
+python skills/pymybot-dnfs/scripts/dnfs_prepare.py --robot <robot-name>
 pymybot check --source dnfs --robot <robot-name>
 pymybot run   --source dnfs --robot <robot-name> --input <script-name>.mt
 ```
 
 The Agent has no built-in dnfs tools. To let the Agent operate dnfs, enable the operator-provided [`pymybot-dnfs`](../skills/pymybot-dnfs/SKILL.md) skill and a shell/workspace session; its `scripts/` helpers cover inspection, pull, push, cache preparation and prompt inspection. Writes still need a logged-in owner (`[server].username` + `MYBOT_DNFS_PASSWORD`) and the Target-Url relay, and running scripts is approval-gated by the shell/workspace tools.
 
-The Agent's own prompt layers can also live on dnfs. Pass
-`--dnfs-prompts <node-title-or-id>`; numbered child nodes load in
-numeric order **with no hash verification**. The node owns its numbering, so
-pymybot does not assume a fixed set of layer numbers or roles — the remote tree
-is treated as the operator's own content, and the bundled safety-layer tamper
-detection is intentionally disabled. During a run the cloud is read-only:
-in-memory updates take effect immediately and are written back only on a clean
-exit, which requires a logged-in owner and passes server-side moderation.
+The Agent's own prompt layers can also come from dnfs. Pass
+`--dnfs-prompts <node-title-or-id>`; layers are read from a local read-only
+prompt cache written by the `pymybot-dnfs` skill scripts (`scripts/dnfs_prompts.py --pull`
+or `scripts/dnfs_prepare.py`), and numbered child nodes compose in numeric
+order **with no hash verification**. The node owns its numbering, so pymybot
+does not assume a fixed set of layer numbers or roles — the cached tree is
+treated as the operator's own content, and the bundled safety-layer tamper
+detection is intentionally disabled. In-memory updates take effect for the
+current process only and are never written back to dnfs or the cache.
 
 The prompts node can also be set per robot in `dnfs.toml` with
 `prompts = "<node-title-or-id>"` under `[robots.<name>]`. Then
@@ -533,7 +521,7 @@ Agent mode is documented in the README. The important flags are:
 | `--enable-shell` | Enable the shell tool inside the workspace; protected prompts require usable bubblewrap, with no unisolated fallback. |
 | `--allow-actions` | Pre-approve action scripts/reads/captures for this session. |
 | `--debug-tool-errors` | Include a bounded, sanitized driver error reason on stderr and in the executed tool's receipt. Operator opt-in; may reveal driver text (secrets/user data). Default off. |
-| `--dnfs-prompts NODE` | Accepts an array of dnfs nodes (or a single id/title); numbered children compose in order **with no hash verification**, and the node owns its numbering. Runtime is read-only to the cloud; in-memory edits (incl. STATS) flush back on clean exit (needs `[server].username` + `MYBOT_DNFS_PASSWORD` and passes moderation). |
+| `--dnfs-prompts NODE` | Accepts an array of dnfs nodes (or a single id/title) read from the local dnfs prompt cache (pull it with the `pymybot-dnfs` skill scripts); numbered children compose in order **with no hash verification**, and the node owns its numbering. In-memory edits (incl. STATS) affect the current process only and are not written back. |
 | `--allow-file-writes` | Pre-approve file creation/editing. |
 | `--allow-shell` | Pre-approve shell commands (requires `--enable-shell`). |
 | `--max-requests`, `--max-tool-calls`, `--max-history-bytes`, `--timeout` | Budgets. `--max-history-bytes` bounds retained conversation history (64 KiB–64 MiB, default 4 MiB). |

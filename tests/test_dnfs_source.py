@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +27,11 @@ from pymybot.source import (
     SourceError,
     load_dnfs_config,
 )
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "pymybot-dnfs" / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+from _dnfs_remote import RemoteDnfsSource  # noqa: E402
 
 STRUCTURE_SQL = "CREATE TABLE LoopbackProbe (name String);\nINSERT INTO LoopbackProbe (name) VALUES ('probe');\n"
 DRIVER_PY = (
@@ -201,7 +207,7 @@ def make_source(dnfs_server, tmp_path, *, refresh=False, world=None, bindings=No
     config_path = tmp_path / "dnfs.toml"
     write_config(config_path, base, tmp_path / "cache", world=world, bindings=bindings)
     config = load_dnfs_config(config_path)
-    return DnfsSource(config, refresh=refresh), api
+    return RemoteDnfsSource(config, refresh=refresh), api
 
 
 def test_prepare_materialises_layout(dnfs_server, tmp_path):
@@ -239,7 +245,7 @@ def test_fingerprint_and_cached_only_include_bindings(dnfs_server, tmp_path):
     source.prepare("demo")
     config_path = tmp_path / "dnfs.toml"
     write_config(config_path, dnfs_server[0], tmp_path / "cache", bindings="controls.toml")
-    cached = DnfsSource(load_dnfs_config(config_path), cached_only=True)
+    cached = RemoteDnfsSource(load_dnfs_config(config_path), cached_only=True)
     notes = api.notes_calls
     layout = cached.prepare("demo")
     assert layout.bindings.is_file()
@@ -269,7 +275,7 @@ def test_cached_only_never_contacts_the_server(dnfs_server, tmp_path):
     source.prepare("demo")
     notes = api.notes_calls
     api.down = True  # any request would now fail
-    cached = DnfsSource(source.config, cached_only=True)
+    cached = RemoteDnfsSource(source.config, cached_only=True)
     layout = cached.prepare("demo")
     assert layout.structure.read_text(encoding="utf-8") == STRUCTURE_SQL
     assert api.notes_calls == notes
@@ -278,15 +284,16 @@ def test_cached_only_never_contacts_the_server(dnfs_server, tmp_path):
 def test_cached_only_still_downloads_an_empty_cache(dnfs_server, tmp_path):
     # An incomplete cache falls through to the normal path instead of failing.
     source, api = make_source(dnfs_server, tmp_path)
-    cached = DnfsSource(source.config, cached_only=True)
+    cached = RemoteDnfsSource(source.config, cached_only=True)
     layout = cached.prepare("demo")
     assert layout.structure.is_file() and api.content_calls > 0
 
 
 def test_has_complete_cache_reports_disk_snapshot_only(dnfs_server, tmp_path):
     source, api = make_source(dnfs_server, tmp_path)
-    assert source.has_complete_cache("demo") is False
-    assert source.has_complete_cache("missing") is False
+    program = DnfsSource(source.config)
+    assert program.has_complete_cache("demo") is False
+    assert program.has_complete_cache("missing") is False
     source.prepare("demo")
     notes = api.notes_calls
     api.down = True  # reporting a complete cache must not need the server
@@ -319,7 +326,7 @@ def test_install_retries_transient_permission_error(dnfs_server, tmp_path, monke
             raise PermissionError(5, "Access is denied")
         return real_replace(src, dst)
 
-    monkeypatch.setattr("pymybot.source.os.replace", flaky)
+    monkeypatch.setattr("_dnfs_remote.os.replace", flaky)
     layout = source.prepare("demo")
     assert layout.structure.is_file()
     assert len(calls) >= 2
@@ -371,6 +378,40 @@ def test_robot_loads_driver_from_materialised_cache(dnfs_server, tmp_path):
     assert "LoopbackProbe" in robot.tables
 
 
+def test_program_dnfs_source_reads_cache_only(dnfs_server, tmp_path):
+    """The application source never downloads; the skill scripts populate the cache."""
+    base, api = dnfs_server
+    config_path = tmp_path / "dnfs.toml"
+    write_config(config_path, base, tmp_path / "cache")
+    config = load_dnfs_config(config_path)
+    source = DnfsSource(config)
+    assert source.has_complete_cache("demo") is False
+    with pytest.raises(SourceError, match="dnfs_prepare.py"):
+        source.prepare("demo")
+    calls = (api.notes_calls, api.content_calls)
+    with pytest.raises(SourceError, match="dnfs_prepare.py"):
+        source.prepare("demo")
+    assert (api.notes_calls, api.content_calls) == calls
+    assert not hasattr(source, "_download") and not hasattr(source, "refresh")
+
+    RemoteDnfsSource(config).prepare("demo")
+    layout = source.prepare("demo")
+    assert layout.structure.is_file()
+    assert source.has_complete_cache("demo") is True
+    assert not hasattr(__import__("pymybot"), "qsont_notes")
+
+
+def test_program_prepare_rejects_incomplete_cache(dnfs_server, tmp_path):
+    base, api = dnfs_server
+    config_path = tmp_path / "dnfs.toml"
+    write_config(config_path, base, tmp_path / "cache")
+    config = load_dnfs_config(config_path)
+    layout = RemoteDnfsSource(config).prepare("demo")
+    layout.structure.unlink()
+    with pytest.raises(SourceError, match="incomplete"):
+        DnfsSource(config).prepare("demo")
+
+
 def test_filesystem_source_passthrough(tmp_path):
     structure = tmp_path / "robot.sql"
     structure.write_text(STRUCTURE_SQL, encoding="utf-8")
@@ -384,8 +425,9 @@ def test_cli_apply_dnfs_source_rewrites_args(dnfs_server, tmp_path):
     base, _ = dnfs_server
     config_path = tmp_path / "dnfs.toml"
     write_config(config_path, base, tmp_path / "cache")
+    RemoteDnfsSource(load_dnfs_config(config_path)).prepare("demo")
     args = argparse.Namespace(robot="demo", source="dnfs", dnfs_config=str(config_path),
-                              dnfs_robot=None, refresh=False, input=None,
+                              dnfs_robot=None, input=None,
                               module_path=None, scripts_dir=None)
     _apply_dnfs_source(args)
     assert args.robot.endswith("spider1.sql")
@@ -408,13 +450,13 @@ def test_cli_configured_dnfs_uses_group_script_from_cache(dnfs_server, tmp_path)
                            '[robots.demo]\ninput = "spider/jump.mt"\n', encoding="utf-8")
     requests = (api.notes_calls, api.content_calls)
     api.down = True
-    args = parse_args(["--config", str(config_path), "check", "--cached-only"])
+    args = parse_args(["--config", str(config_path), "check"])
     result = execute(args, threading.Event())
     assert result["valid"] is True and result["activated"] is False
     assert Path(args.input) == layout.scripts_dir / "spider" / "jump.mt"
 
     # An explicit absolute local script still works with a cached robot.
-    local = parse_args(["check", "--config", str(config_path), "--cached-only", "--input", str(local_script)])
+    local = parse_args(["check", "--config", str(config_path), "--input", str(local_script)])
     assert execute(local, threading.Event())["valid"] is True
     assert Path(local.input) == local_script
     assert (api.notes_calls, api.content_calls) == requests
@@ -425,8 +467,9 @@ def test_cli_apply_dnfs_prompts_explicit_wins(dnfs_server, tmp_path):
     base, _ = dnfs_server
     config_path = tmp_path / "dnfs.toml"
     write_config(config_path, base, tmp_path / "cache")
+    RemoteDnfsSource(load_dnfs_config(config_path)).prepare("demo")
     args = argparse.Namespace(robot="demo", source="dnfs", dnfs_config=str(config_path),
-                              dnfs_robot=None, refresh=False, input=None,
+                              dnfs_robot=None, input=None,
                               module_path=None, scripts_dir=None, dnfs_prompts="explicit/node")
     _apply_dnfs_source(args)
     assert args.dnfs_prompts == "explicit/node"  # explicit --dnfs-prompts is not overridden
@@ -450,7 +493,8 @@ def test_serve_resolve_dnfs_helper(dnfs_server, tmp_path):
     base, _ = dnfs_server
     config_path = tmp_path / "dnfs.toml"
     write_config(config_path, base, tmp_path / "cache")
-    params = _FakeParams({"dnfsConfig": str(config_path), "dnfsRobot": "demo", "refresh": True})
+    RemoteDnfsSource(load_dnfs_config(config_path)).prepare("demo")
+    params = _FakeParams({"dnfsConfig": str(config_path), "dnfsRobot": "demo"})
     structure, mods, scripts, prompts, world, root, _bindings = _resolve_dnfs(params, "demo", None)
     assert structure.endswith("spider1.sql")
     assert Path(mods[0]).name == "modules"
@@ -637,6 +681,8 @@ def test_dnfs_gui_loads_model_events_for_two_copies_of_one_sql(dnfs_server, tmp_
         nodes[name]["content"] += "function call(d) return {result='OK'} end\n"
     nodes["jump.mt"]["content"] = "@Action\narm.angle;\n120;\n@\n"
 
+    _source.prepare("demo")
+
     async def scenario():
         cancel = threading.Event()
         server = serve.Server(io.StringIO(), cancel, enable_agent=False)
@@ -749,16 +795,20 @@ def test_gui_cli_args_emits_dnfs_flags():
     assert not any(a.startswith("--dnfs") or a == "--source=dnfs" for a in plain)
 
 
-def test_gui_cli_args_can_ask_for_the_cache_only():
+def test_gui_cli_args_never_emit_removed_cache_flags():
     from pymybot.gui.protocol import cli_args
-    args = cli_args("check", robot="demo", source="dnfs", cached_only=True)
-    assert "--cached-only" in args and "--refresh" not in args
+    args = cli_args("check", robot="demo", source="dnfs")
+    assert "--refresh" not in args and "--cached-only" not in args
+    with pytest.raises(TypeError):
+        cli_args("check", robot="demo", cached_only=True)
 
 
-def test_refresh_and_cached_only_are_mutually_exclusive():
-    from pymybot.cli import UsageError, _apply_dnfs_source
-    with pytest.raises(UsageError, match="mutually exclusive"):
-        _apply_dnfs_source(argparse.Namespace(robot="demo", refresh=True, cached_only=True))
+def test_cli_refresh_and_cached_only_flags_removed():
+    from pymybot.cli import UsageError, parse_args
+    with pytest.raises(UsageError):
+        parse_args(["check", "--robot", "x.sql", "--refresh"])
+    with pytest.raises(UsageError):
+        parse_args(["check", "--robot", "x.sql", "--cached-only"])
 
 
 def test_gui_config_source_field_sanitized():
@@ -770,28 +820,14 @@ def test_gui_config_source_field_sanitized():
 
 # --- dnfs helper commands --------------------------------------------------
 
-def test_dnfs_command_init_and_list(tmp_path):
-    from pymybot.cli import UsageError, dnfs_command
-    target = tmp_path / "d.toml"
-    out = dnfs_command(argparse.Namespace(dnfs_action="init", path=str(target), force=False))
-    assert Path(out["written"]) == target and target.is_file()
+def test_dnfs_cli_subcommand_removed():
+    from pymybot.cli import UsageError, parse_args
     with pytest.raises(UsageError):
-        dnfs_command(argparse.Namespace(dnfs_action="init", path=str(target), force=False))
-    listing = dnfs_command(argparse.Namespace(dnfs_action="list", dnfs_config=str(target)))
-    assert [r["name"] for r in listing["robots"]] == ["example"]
-    assert listing["robots"][0]["structure"] == "A2/spider1.sql"
-
-
-def test_dnfs_command_groups_reads_remote(dnfs_server):
-    from pymybot.cli import dnfs_command
-    base, _ = dnfs_server
-    result = dnfs_command(argparse.Namespace(dnfs_action="groups", pid=100, base_url=base, dnfs_config=None))
-    titles = {c["title"] for c in result["children"]}
-    assert {"A2", "basic", "spider", "PTU_2"} <= titles
+        parse_args(["dnfs", "list"])
 
 
 def test_install_adopts_a_winning_identical_snapshot(tmp_path):
-    from pymybot.source import DnfsSource
+    from _dnfs_remote import RemoteDnfsSource as DnfsSource
 
     cache = tmp_path / "demo"
     (cache / "robots").mkdir(parents=True)
@@ -860,21 +896,6 @@ def test_discover_config_falls_back_to_home(monkeypatch, tmp_path):
 
     assert discover_config_path() == in_home
     assert "demo" in load_dnfs_config(None).robots
-
-
-def test_default_config_path_stays_at_home_for_init(monkeypatch, tmp_path):
-    """``dnfs init`` must not overwrite a manifest discovered beside the exe."""
-    from pymybot.source import default_config_path
-
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    (checkout / "dnfs.toml").write_text(MANIFEST, encoding="utf-8")
-    home = tmp_path / "home"
-    monkeypatch.delenv("MYBOT_DNFS_CONFIG", raising=False)
-    monkeypatch.setenv("MYBOT_HOME", str(home))
-    monkeypatch.setattr("pymybot.paths.source_root", lambda: checkout)
-
-    assert default_config_path() == home / "dnfs.toml"
 
 
 def _add_module(api, title, content):

@@ -73,8 +73,9 @@ have migrated out of this repository; when the bundle is missing or fails its
 hash checks, initialization fails closed before any model request is sent.
 Runtime copies live in `$MYBOT_HOME/prompts` (default `~/.mybot/prompts`);
 initialization copies missing defaults without overwriting operator edits.
-Alternatively, `--dnfs-prompts NODE` loads the layers in memory from a dnfs
-tree node (`DnfsPromptLibrary`), with the relaxed boundaries listed below.
+Alternatively, `--dnfs-prompts NODE` loads the layers in memory from a local,
+read-only dnfs prompt cache written by the `pymybot-dnfs` skill scripts
+(`DnfsPromptLibrary`), with the relaxed boundaries listed below.
 Composition is bounded to 128 KiB in both modes, including generated context
 and guidance.
 
@@ -92,10 +93,9 @@ and guidance.
 - Prompt updates use a hash-based compare-and-swap check, so an intervening edit
   requires a new proposal/approval. In local mode, backups retain prior bytes;
   audit events retain before/after hashes without copying prompt text into
-  ordinary tool receipts. In dnfs mode there is no local backup (`backup: null`);
-  changed layers are flushed back to the remote tree on clean exit, which
-  requires a logged-in owner (`[server].username` plus `MYBOT_DNFS_PASSWORD`).
-  A flush failure is reported per layer and never blocks teardown.
+  ordinary tool receipts. In dnfs prompt mode there is no local backup (`backup: null`);
+  changed layers stay in the current process memory only and are never flushed
+  back to dnfs or the cache.
 - Automatic STATS updates are a separate **host-only** path: bounded, sanitized
   statistics, without tool arguments, prompt contents, credentials or secrets.
   Disable them with `--no-prompt-stats`, the GUI setting, or `agent.ask`
@@ -121,14 +121,14 @@ workspace APIs without protected roots retain the legacy non-OS-isolated fallbac
 
 **dnfs prompt mode (`--dnfs-prompts`) is a documented exception, not a defect:**
 
-- **No hash verification.** The remote tree is trusted as the operator's own
+- **No hash verification.** The cached tree is trusted as the operator's own
   content; there is no bundled manifest, so layers 0/100 are not hash-pinned
-  and a modified remote safety layer is accepted. Review the remote prompt
-  node like any other operator-authored prompt source.
+  and a modified cached safety layer is accepted. Review the remote prompt
+  node and its cache like any other operator-authored prompt source.
 - **No local prompt root.** The library's `home` is `None`, so the executor's
   prompt-root protection is never registered: workspace tools do not reject
   prompt directories and the shell sandbox does not mount prompt roots
-  read-only (prompt text lives in memory and on the remote site, not in a
+  read-only (prompt text lives in memory and in the prompt cache file, not in a
   local prompt directory). Without protected roots the shell retains the
   legacy non-OS-isolated fallback described above.
 - **Editability is an in-memory flag.** 0/100 stay non-editable and 10 stays
@@ -142,7 +142,7 @@ LuaJIT FFI) and operator-configured external MCP servers remain host-account cod
 They are not OS-sandboxed and can bypass application file APIs. Review them and
 keep module/MCP configuration under operator control. In local mode, arbitrary
 remote replacement of safety policy remains unsupported; editable memory layers
-do not supersede it. dnfs prompt mode instead trusts the operator's remote tree
+do not supersede it. dnfs prompt mode instead trusts the operator-pulled prompt cache
 outright, as disclosed above.
 
 ## Credentials

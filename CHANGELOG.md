@@ -239,6 +239,16 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Cache-only dnfs runtime.** The application no longer contacts dnfs or
+  downloads/refreshes content. `pymybot/source.py` (`DnfsSource`) only validates
+  and reads the local `$MYBOT_HOME/cache/dnfs/<domain>/<robot>/` snapshot;
+  `prompt_dnfs.py` (`DnfsPromptLibrary`) reads a local prompt cache and no longer
+  writes edits back. The HTTP client, remote pull/fingerprint/install code and
+  prompt fetch moved into the `pymybot-dnfs` skill scripts (`scripts/`). CLI
+  `--refresh`/`--cached-only` flags, `pymybot dnfs` subcommands, the GUI
+  sync-dnfs menu/button, GUI/editor/command cached-only flags, serve
+  `refresh`/`cachedOnly` handling and `tools/publish_sim_spider_dnfs.py` were
+  removed; refresh/pull/push/prompt-cache operations run through the skill.
 - The GUI reuses a complete dnfs cache as-is at launch instead of syncing:
   activation, chat turns, the editor's 检查 and the command panel read the cache
   without walking the remote tree. Only the **同步 dnfs** menu in the hardware

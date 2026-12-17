@@ -77,9 +77,9 @@ stdout 只承载 MCP JSON-RPC；诊断、Lua 输出和警告全部走 stderr。�
 
 `--allow-hardware` 是能力开关，不是安全认证。Lua 驱动是可信代码；Shell 驱动不是沙箱。
 
-`mcp` 也支持 `--source dnfs`、`--dnfs-config`、`--dnfs-robot`、`--refresh` 与
-`--cached-only`：
-结构/驱动/脚本可从 dnfs 树笔记加载（配置见 [dnfs.toml.example](dnfs.toml.example)）。
+`mcp` 也支持 `--source dnfs`、`--dnfs-config`、`--dnfs-robot`；
+结构/驱动/脚本从本地 dnfs 缓存（`$MYBOT_HOME/cache/dnfs`）加载，程序不联网，
+刷新缓存使用 `pymybot-dnfs` 技能脚本（配置见 [dnfs.toml.example](dnfs.toml.example)）。
 
 ### 客户端配置
 
