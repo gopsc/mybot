@@ -1,0 +1,38 @@
+# Hero and Queen companion combat showcase. Both characters and the spider
+# use simulator-backed motion structures, with NPC movement kept local.
+spec_version = 1
+name = "hero-queen-companions"
+description = "A wayfarer and the gothic Queen travelling together"
+primary = "hero"
+
+[view]
+background_color = "#302d35"
+camera_distance = 4.25
+camera_height = 0.68
+camera_pitch = -8.0
+
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.88, 0.0]
+yaw_deg = 180
+
+[[instances]]
+id = "queen"
+model = "sim_queen/queen.toml"
+structure = "sim_queen/queen_sim.sql"
+position = [0.78, 0.0, 0.18]
+yaw_deg = 180
+scale = 0.92
+role = "npc"
+attack = { range = 0.55, arc = 100.0, targets = 1, damage = 14.0 }
+display_name = "Queen"
+
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_sim.sql"
+position = [0.82, 0.0, -0.82]
+yaw_deg = 180
+role = "monster"
+collision_radius = 0.16

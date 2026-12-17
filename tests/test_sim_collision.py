@@ -64,7 +64,7 @@ position = [0.4, 0.0, 0.18]
     assert set(owned) == {"hero", "fuxi", "planter", "prop:pillar"}
     assert owned["prop:pillar"].radius == pytest.approx(0.15)
     assert owned["prop:pillar"].movable is False
-    assert owned["hero"].radius == pytest.approx(0.32 * 0.25, abs=0.015)
+    assert owned["hero"].radius == pytest.approx(0.0569435027, abs=1e-6)
     assert owned["fuxi"].radius == pytest.approx(0.735 * 0.25, abs=0.02)
     assert owned["planter"].radius == pytest.approx(0.071, abs=0.005)
     assert owned["hero"].movable and owned["fuxi"].movable is False

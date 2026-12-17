@@ -197,6 +197,29 @@ def test_monster_without_targets_or_with_prop_role_stays_put():
     assert (multi.world.x, multi.world.z, multi.world.yaw) == pytest.approx(before, abs=1e-9)
 
 
+def test_queen_npc_drives_visible_attack_gesture_and_returns_to_rest():
+    rig = build_rig_from_spec(load_world_spec(DEMO / "queen_world.toml"))
+    world = rig.world
+    queen = next(agent for agent in world._npc_agents if agent.ident == "queen")
+    child = queen.world
+    assert queen.target == ""
+
+    observed = set()
+    for _ in range(180):
+        world.step(1.0 / 60.0)
+        observed.add(tuple(round(child.joints[index], 2) for index in (8, 9, 10, 11, 12)))
+    assert queen.target == "spider"
+    assert len(observed) > 10
+    assert any(any(abs(value) > 1.0 for value in pose) for pose in observed)
+
+    # When the target dies the motion hold and visual joints are released.
+    world.set_actor_hp("spider", 0.0)
+    for _ in range(90):
+        world.step(1.0 / 60.0)
+    assert child.joints[8:13] == pytest.approx([0.0] * 5)
+    assert child._motion_hold is None
+
+
 def test_primary_monster_can_pursue_a_structured_npc_target():
     scene = '''spec_version = 1
 name = "primary-monster"

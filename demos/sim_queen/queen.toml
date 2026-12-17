@@ -1,0 +1,228 @@
+# Queen · gothic NPC companion inspired by the supplied reference image.
+# Model-local units are metres, Y is up, +Z faces forward.
+spec_version = 1
+name = "gothic-queen"
+display_name = "Queen"
+seed = 2909
+description = "A gothic queen in a black lace gown, corset and tall boots"
+role = "npc"
+
+[[joints]]
+id = "left_hip"
+index = 0
+neutral = 90.0
+role = "hip"
+leg = "left"
+[[joints]]
+id = "left_knee"
+index = 1
+neutral = 90.0
+role = "thigh"
+leg = "left"
+[[joints]]
+id = "left_foot"
+index = 2
+neutral = 90.0
+role = "claw"
+leg = "left"
+[[joints]]
+id = "right_hip"
+index = 3
+neutral = 90.0
+role = "hip"
+leg = "right"
+[[joints]]
+id = "right_knee"
+index = 4
+neutral = 90.0
+role = "thigh"
+leg = "right"
+[[joints]]
+id = "right_foot"
+index = 5
+neutral = 90.0
+role = "claw"
+leg = "right"
+[[joints]]
+id = "waist_roll"
+index = 6
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "waist_pitch"
+index = 7
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "queen_gesture"
+index = 8
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "left_shoulder"
+index = 9
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "right_shoulder"
+index = 10
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "left_elbow"
+index = 11
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "right_elbow"
+index = 12
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "left_hip_roll"
+index = 13
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "right_hip_roll"
+index = 14
+neutral = 0.0
+role = "aux"
+internal = true
+
+[[legs]]
+id = "left"
+yaw = -90.0
+hip_x = 0.105
+hip_z = -0.82
+joints = ["left_hip", "left_knee", "left_foot"]
+[[legs]]
+id = "right"
+yaw = -90.0
+hip_x = -0.105
+hip_z = -0.82
+joints = ["right_hip", "right_knee", "right_foot"]
+
+[state]
+y = 0.0
+yaw = 3.141592653589793
+
+[physics]
+model = "quadruped_kinematic"
+gravity = 9.81
+friction = 4.0
+substep_hz = 120.0
+max_rate = 120.0
+stance_tolerance = 0.0005
+hip_arm = 0.001
+limb = 0.82
+body_drop = 0.88
+splay = 90.0
+stand_height = 0.88
+ground_height = 0.0
+hip_radius = 0.032
+thigh_radius = 0.028
+
+[[devices]]
+id = "motion"
+type = "motion"
+bus = "i2c"
+path = "sim://queen"
+address = "0x30"
+base = "0x30"
+max_speed = 0.8
+max_yaw_rate = 100.0
+step_distance = 0.0
+# The model is authored with +Z as forward, while the simulator's motion
+# frame advances along +X: rotate logical forward onto the visual +Z face
+# (same convention as the hero). -90 pointed her logical front backwards.
+heading_offset = 90.0
+yaw_invert = true
+
+[view]
+# Authored to the same ~1.8 m human scale as the hero model. The scene may
+# instance-scale Queen to match the current NPC's world-space height.
+height = 1.85
+light_intensity = 1.0
+camera_distance = 3.8
+camera_height = 0.65
+camera_pitch = -6.0
+
+[view.articulated_parts]
+waist_pivot = { joint = "waist_roll", axis = "z", position = [0.0, 0.90, 0.0] }
+chest_pivot = { parent = "waist_pivot", joint = "waist_pitch", axis = "x", position = [0.0, 0.0, 0.0] }
+queen_pose = { parent = "chest_pivot", joint = "queen_gesture", axis = "y", position = [0.0, 0.0, 0.0] }
+left_shoulder_pivot = { parent = "queen_pose", joint = "left_shoulder", axis = "z", position = [0.18, 0.32, 0.0] }
+right_shoulder_pivot = { parent = "queen_pose", joint = "right_shoulder", axis = "z", position = [-0.18, 0.32, 0.0] }
+left_side_pivot = { joint = "left_hip_roll", axis = "z", position = [0.105, 0.90, 0] }
+left_hip_pivot = { parent = "left_side_pivot", joint = "left_hip", axis = "x" }
+right_side_pivot = { joint = "right_hip_roll", axis = "z", position = [-0.105, 0.90, 0] }
+right_hip_pivot = { parent = "right_side_pivot", joint = "right_hip", axis = "x" }
+left_knee_pivot = { parent = "left_hip_pivot", joint = "left_knee", axis = "x", position = [0, -0.55, 0] }
+right_knee_pivot = { parent = "right_hip_pivot", joint = "right_knee", axis = "x", position = [0, -0.55, 0] }
+left_ankle_pivot = { parent = "left_knee_pivot", joint = "left_foot", axis = "x", position = [0, -0.23, 0] }
+right_ankle_pivot = { parent = "right_knee_pivot", joint = "right_foot", axis = "x", position = [0, -0.23, 0] }
+
+left_boot_level = { parent = "left_ankle_pivot", joint = "left_hip_roll", axis = "-z" }
+left_boot = { parent = "left_boot_level", primitive = "sphere", position = [0, -0.071, 0.052], scale = [1.1, 0.98, 2.4], color = "#514b45" }
+left_boot_cuff = { parent = "left_knee_pivot", primitive = "cylinder", position = [0, -0.173, 0], scale = [0.88, 2.58, 0.92], color = "#393735" }
+right_boot_level = { parent = "right_ankle_pivot", joint = "right_hip_roll", axis = "-z" }
+right_boot = { parent = "right_boot_level", primitive = "sphere", position = [0, -0.071, 0.052], scale = [1.1, 0.98, 2.4], color = "#514b45" }
+right_boot_cuff = { parent = "right_knee_pivot", primitive = "cylinder", position = [0, -0.173, 0], scale = [0.88, 2.58, 0.92], color = "#393735" }
+
+# Human-like proportions follow the hero: pelvis at 0.9 m, shoulder at 1.22 m,
+# head near 1.55 m. The skirt stays above the articulated knees and has a clear
+# A-line silhouette rather than a single oversized barrel.
+skirt_back = { parent = "queen_pose", primitive = "sphere", position = [0, -0.43, -0.045], scale = [3.8, 5.0, 2.05], color = "#292531" }
+skirt_front = { parent = "queen_pose", primitive = "cylinder", position = [0, -0.43, 0.015], scale = [3.35, 4.75, 1.85], color = "#413747" }
+skirt_fold_left = { parent = "queen_pose", primitive = "cube", position = [0.115, -0.46, 0.112], rotation = [0, 0, -5], scale = [0.55, 4.3, 0.10], color = "#635266" }
+skirt_fold_right = { parent = "queen_pose", primitive = "cube", position = [-0.115, -0.46, 0.112], rotation = [0, 0, 5], scale = [0.55, 4.3, 0.10], color = "#514457" }
+crimson_lining = { parent = "queen_pose", primitive = "cube", position = [0.0, -0.45, 0.126], scale = [0.18, 4.15, 0.07], color = "#9a3e5d" }
+waist_corset = { parent = "queen_pose", primitive = "sphere", position = [0, 0.015, 0.07], scale = [2.25, 2.05, 1.18], color = "#3b3344" }
+corset_panel = { parent = "waist_corset", primitive = "cube", position = [0, 0, 0.052], scale = [0.22, 1.65, 0.08], color = "#b29aaa" }
+corset_lace_left = { parent = "waist_corset", primitive = "cylinder", position = [0.105, 0, 0.064], rotation = [0, 0, 15], scale = [0.045, 1.4, 0.045], color = "#c2a9bb" }
+corset_lace_right = { parent = "waist_corset", primitive = "cylinder", position = [-0.105, 0, 0.064], rotation = [0, 0, -15], scale = [0.045, 1.4, 0.045], color = "#c2a9bb" }
+chest = { parent = "queen_pose", primitive = "sphere", position = [0, 0.245, 0], scale = [2.70, 3.05, 1.72], color = "#493e50" }
+chest_trim = { parent = "queen_pose", primitive = "cube", position = [0, 0.25, 0.091], scale = [2.0, 0.16, 0.10], color = "#b09aa9" }
+neck = { parent = "queen_pose", primitive = "cylinder", position = [0, 0.48, 0.005], scale = [0.62, 1.25, 0.62], color = "#d0a494" }
+head = { parent = "queen_pose", primitive = "sphere", position = [0, 0.65, 0.012], scale = [1.42, 1.92, 1.42], color = "#dcb6a7" }
+hair_cap = { parent = "head", primitive = "sphere", position = [0, 0.06, -0.018], rotation = [-8, 0, 0], scale = [1.58, 0.76, 1.66], color = "#302b38" }
+hair_back = { parent = "head", primitive = "sphere", position = [0, -0.06, -0.072], rotation = [5, 0, 0], scale = [1.28, 2.45, 0.82], color = "#272430" }
+hair_left = { parent = "head", primitive = "sphere", position = [0.105, -0.035, 0.018], rotation = [0, 0, 5], scale = [0.24, 2.05, 0.36], color = "#302b38" }
+hair_right = { parent = "head", primitive = "sphere", position = [-0.105, -0.035, 0.018], rotation = [0, 0, -5], scale = [0.24, 2.05, 0.36], color = "#302b38" }
+fringe = { parent = "head", primitive = "cube", position = [0, 0.045, 0.074], scale = [1.08, 0.18, 0.10], color = "#302b38" }
+left_eye = { parent = "head", primitive = "sphere", position = [0.28, 0.008, 0.121], scale = [0.20, 0.075, 0.08], color = "#302a36" }
+right_eye = { parent = "head", primitive = "sphere", position = [-0.28, 0.008, 0.121], scale = [0.20, 0.075, 0.08], color = "#302a36" }
+left_brow = { parent = "head", primitive = "cube", position = [0.28, 0.038, 0.12], rotation = [0, 0, 5], scale = [0.24, 0.03, 0.035], color = "#2a2531" }
+right_brow = { parent = "head", primitive = "cube", position = [-0.28, 0.038, 0.12], rotation = [0, 0, -5], scale = [0.24, 0.03, 0.035], color = "#2a2531" }
+mouth = { parent = "head", primitive = "cube", position = [0, -0.085, 0.105], scale = [0.19, 0.035, 0.035], color = "#8f4858" }
+# A readable compact tiara: thin band, three short points and a contrasting gem.
+tiara_band = { parent = "head", primitive = "cylinder", position = [0, 0.16, 0], scale = [1.38, 0.12, 1.38], color = "#c6c2cc" }
+left_spike = { parent = "head", primitive = "cylinder", position = [0.42, 0.225, -0.015], rotation = [0, 0, -18], scale = [0.06, 0.48, 0.06], color = "#d8d2df" }
+right_spike = { parent = "head", primitive = "cylinder", position = [-0.42, 0.225, -0.015], rotation = [0, 0, 18], scale = [0.06, 0.48, 0.06], color = "#d8d2df" }
+crown_center = { parent = "head", primitive = "cylinder", position = [0, 0.25, -0.01], scale = [0.06, 0.60, 0.06], color = "#d8d2df" }
+tiara_gem = { parent = "head", primitive = "sphere", position = [0, 0.12, 0.09], scale = [0.13, 0.15, 0.08], color = "#c34f79" }
+left_shoulder_puff = { parent = "left_shoulder_pivot", primitive = "sphere", position = [0, 0, 0], scale = [0.72, 0.72, 0.78], color = "#58495f" }
+left_upper_arm = { parent = "left_shoulder_pivot", primitive = "cylinder", position = [0, -0.14, 0], rotation = [0, 0, -8], scale = [0.45, 1.8, 0.46], color = "#3b3346" }
+left_elbow_pivot = { parent = "left_shoulder_pivot", position = [0, -0.27, 0] }
+left_forearm = { parent = "left_elbow_pivot", primitive = "cylinder", position = [0, -0.11, 0.01], rotation = [0, 0, 7], scale = [0.38, 1.45, 0.40], color = "#322d3b" }
+left_cuff = { parent = "left_elbow_pivot", primitive = "cylinder", position = [0, -0.20, 0.01], scale = [0.43, 0.18, 0.45], color = "#b7a5b7" }
+left_hand = { parent = "left_elbow_pivot", primitive = "sphere", position = [0, -0.255, 0.035], scale = [0.32, 0.48, 0.30], color = "#d2a595" }
+right_shoulder_puff = { parent = "right_shoulder_pivot", primitive = "sphere", position = [0, 0, 0], scale = [0.72, 0.72, 0.78], color = "#58495f" }
+right_upper_arm = { parent = "right_shoulder_pivot", primitive = "cylinder", position = [0, -0.14, 0], rotation = [0, 0, 8], scale = [0.45, 1.8, 0.46], color = "#3b3346" }
+right_elbow_pivot = { parent = "right_shoulder_pivot", position = [0, -0.27, 0] }
+right_forearm = { parent = "right_elbow_pivot", primitive = "cylinder", position = [0, -0.11, 0.01], rotation = [0, 0, -7], scale = [0.38, 1.45, 0.40], color = "#322d3b" }
+right_cuff = { parent = "right_elbow_pivot", primitive = "cylinder", position = [0, -0.20, 0.01], scale = [0.43, 0.18, 0.45], color = "#b7a5b7" }
+right_hand = { parent = "right_elbow_pivot", primitive = "sphere", position = [0, -0.255, 0.035], scale = [0.32, 0.48, 0.30], color = "#d2a595" }
+
+[stats]
+max_hp = 105.0
+attack = 14.0

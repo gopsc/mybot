@@ -341,13 +341,14 @@ def test_motion_driver_stop_clears_all_velocity_axes_but_keeps_height():
         robot.deactivate()
 
 
-def test_motion_devices_are_shipped_by_spider_and_hero_models():
+def test_motion_devices_are_shipped_by_character_and_spider_models():
     declared = []
     for path in sorted((ROOT / "demos").rglob("*.toml")):
         text = path.read_text(encoding="utf-8")
         if 'type = "motion"' in text or "type = 'motion'" in text:
             declared.append(path.relative_to(ROOT / "demos").as_posix())
-    assert declared == ["sim_hero/hero.toml", "sim_spider/spider_world.toml"]
+    assert declared == ["sim_hero/hero.toml", "sim_queen/queen.toml",
+                       "sim_spider/spider_world.toml"]
     for entry in ("multi_model_world.toml", "weather_world.toml"):
         spec = load_world_spec(ROOT / "demos" / entry)
         assert [(device.id, device.type, device.path) for device in spec.devices] == [

@@ -207,6 +207,73 @@ def test_filesystem_reuses_a_model_at_different_positions(tmp_path):
     assert first.yaw_deg == 0 and second.yaw_deg == 90
 
 
+def test_explicit_view_height_is_parsed_and_scaled_with_primary():
+    model = '''spec_version = 1
+name = "puppet"
+joints = []
+[view]
+height = 1.85
+[view.articulated_parts.root]
+primitive = "sphere"
+position = [0, 0, 0]
+scale = [1, 1, 1]
+color = "#222222"
+'''
+    assert parse_world_spec(model).view.height == pytest.approx(1.85)
+    scene = ('spec_version = 1\nname = "scene"\nprimary = "puppet"\n'
+             '[[instances]]\nid = "puppet"\nmodel = "puppet.toml"\n'
+             'position = [0, 0, 0]\nscale = 0.25\n')
+    parsed = parse_world_spec(scene, model_resolver=lambda _: model)
+    assert parsed.view.height == pytest.approx(1.85 * 0.25)
+
+
+def test_passive_articulated_model_does_not_gain_procedural_robot_legs():
+    """A hand-authored articulated body (e.g. a humanoid NPC) reusing the
+    two-leg physics schema must render only its own nodes.  Previously the
+    passive view synthesised extra robot legs from ``[[legs]]``/``physics``
+    and stacked a giant second body on top of the model."""
+    model = '''spec_version = 1
+name = "passive-humanoid"
+[[joints]]
+id = "left_hip"
+index = 0
+neutral = 90.0
+role = "hip"
+leg = "left"
+[[joints]]
+id = "left_knee"
+index = 1
+neutral = 90.0
+role = "thigh"
+leg = "left"
+[[joints]]
+id = "left_foot"
+index = 2
+neutral = 90.0
+role = "claw"
+leg = "left"
+[[legs]]
+id = "left"
+yaw = -90.0
+hip_x = 0.105
+hip_z = -0.82
+joints = ["left_hip", "left_knee", "left_foot"]
+[physics]
+model = "quadruped_kinematic"
+splay = 90.0
+stand_height = 0.88
+[view.articulated_parts]
+left_hip_pivot = { joint = "left_hip", axis = "x", position = [0.105, 0.9, 0] }
+left_trouser = { parent = "left_hip_pivot", primitive = "sphere", position = [0, -0.35, 0], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
+'''
+    text = _with(PLACEMENT.replace("pot-a", "humanoid-a")
+                 .replace("models/pot.toml", "models/humanoid.toml"))
+    spec = parse_world_spec(text, model_resolver={"models/humanoid.toml": model}.__getitem__)
+    view = spec.instances[0].source_spec.view
+    assert set(view.articulated_parts) == {"left_hip_pivot", "left_trouser"}
+    assert not any(name.startswith("rest:") for name in view.articulated_parts)
+
+
 def test_passive_model_omits_active_only_view_primitives():
     """A robot spec used as a scene instance drops gimbal_2dof, which only the
     active robot renderer draws, instead of failing primitive validation."""

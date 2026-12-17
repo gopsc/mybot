@@ -321,6 +321,9 @@ class ViewSpec:
     camera_height: float = 0.15
     camera_pitch: float = -24.0
     light_intensity: float = 1.0
+    # Optional explicit visible height in model-local metres for nameplates and
+    # auras; useful when articulated parts are nested under hierarchy pivots.
+    height: float | None = None
     parts: dict = field(default_factory=dict)
     articulated_parts: dict = field(default_factory=dict)
     textures: dict = field(default_factory=dict)
@@ -594,7 +597,7 @@ _CAMERA_KEYS = ("id", "yaw_joint", "pitch_joint", "width", "height",
 # name only orders them.
 # Names that describe the camera rather than a piece to draw.
 _VIEW_SCALARS = ("order", "clear_color", "camera_distance", "camera_height",
-                 "camera_pitch", "light_intensity")
+                 "camera_pitch", "light_intensity", "height")
 _VIEW_PART_NAMES = ("body", "sensor_pod", "gimbal", "floor", "pot", "pot_rim",
                     "soil", "leaf_a", "leaf_b", "leaf_c", "sensor_bme",
                     "sensor_bh1750")
@@ -1033,6 +1036,9 @@ def _parse_view(raw, legs, joints, where):
                             f"{where}.camera_height", minimum=-1.0, maximum=100.0)
     camera_pitch = _number(table.get("camera_pitch", -24.0),
                            f"{where}.camera_pitch", minimum=-90.0, maximum=90.0)
+    height = table.get("height")
+    if height is not None:
+        height = _number(height, f"{where}.height", minimum=0.01, maximum=100.0)
     parts = {}
     for key in _VIEW_PART_NAMES:
         if key not in table:
@@ -1074,7 +1080,7 @@ def _parse_view(raw, legs, joints, where):
     return ViewSpec(order=tuple(items), clear_color=clear_color, background_color=background,
                     textures=paths, texture_options=options,
                     camera_distance=camera_distance, camera_height=camera_height,
-                    camera_pitch=camera_pitch, parts=parts,
+                    camera_pitch=camera_pitch, parts=parts, height=height,
                     light_intensity=_number(table.get("light_intensity", 1.0), f"{where}.light_intensity",
                                             minimum=0, maximum=4),
                     articulated_parts=_parse_articulated_parts(
@@ -1207,6 +1213,12 @@ def _passive_robot_view(spec, parts):
     Positions and sizes below are metres, before instance scaling.
     """
     view, shape = spec.view, spec.shape
+    if view.articulated_parts:
+        # The model already authors its rigid body nodes (hero, Fuxi, Queen,
+        # any hand-built puppet). Synthesising procedural robot legs from
+        # ``shape.legs`` on top would stack a second, spider-shaped body onto
+        # a humanoid that merely reuses the two-leg physics schema.
+        return view
     mount = view.parts.get("gimbal", {})
     if not shape.legs and not mount:
         return view
@@ -1557,7 +1569,8 @@ def _scale_view(view, scale):
              for name, part in view.parts.items()}
     articulated = {name: _scale_view_part(part, scale)
                    for name, part in view.articulated_parts.items()}
-    return replace(view, parts=parts, articulated_parts=articulated)
+    return replace(view, parts=parts, articulated_parts=articulated,
+                   height=None if view.height is None else view.height * scale)
 
 
 def _scale_camera(camera, scale):
@@ -1605,7 +1618,8 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         physics = replace(robot.shape.physics, **{key: getattr(env, key) for key in raw})
         dt = _number(document.get("dt", robot.dt), "scene.dt", minimum=1e-6, maximum=0.1)
         view = _require_table(document.get("view", {}), "scene.view")
-        visual_overrides = ("camera_distance", "camera_height", "camera_pitch", "light_intensity", "background_color")
+        visual_overrides = ("camera_distance", "camera_height", "camera_pitch", "light_intensity",
+                            "background_color", "height")
         _reject_unknown(view, (*visual_overrides, "floor"), "scene.view")
         floor = _require_table(view.get("floor", {}), "scene.view.floor")
         _reject_unknown(floor, _FLOOR_SURFACE, "scene.view.floor")

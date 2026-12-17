@@ -358,6 +358,20 @@ class _MonsterAgent:
     motion: "MotionSim"
     spec: MonsterSpec
     owns_hold: bool = False
+    attack_cooldown: float = 0.0
+
+
+@dataclass
+class _NpcAgent:
+    """One autonomous NPC companion with a simulator-only motion source."""
+
+    ident: str
+    world: "SimWorld"
+    motion: "MotionSim"
+    target: str = ""
+    attack_elapsed: float | None = None
+    attack_cooldown: float = 0.0
+    owns_hold: bool = False
 
 
 @dataclass
@@ -449,7 +463,14 @@ def _instance_collision_radius(item):
 
 
 def _view_height(view=None, parts=None):
-    """Approximate visible model height in metres from primitive bounds."""
+    """Approximate visible model height in metres from primitive bounds.
+
+    A model whose parts form a deep parent chain (humanoid torso -> head) can
+    state its visible height explicitly through ``[view] height = ...`` in
+    model-local metres; otherwise the flat local bounds are used.
+    """
+    if view is not None and getattr(view, "height", None) is not None:
+        return float(view.height)
     height = 0.0
     entries = []
     if view is not None:
@@ -515,6 +536,8 @@ class SimWorld:
     primary_role: str = "prop"
     instance_worlds: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _monster_agents: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _npc_agents: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _last_attackers: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _colliders: list = field(default_factory=list, init=False, repr=False, compare=False)
     _aura_actors: list = field(default_factory=list, init=False, repr=False, compare=False)
     _actor_states: list = field(default_factory=list, init=False, repr=False, compare=False)
@@ -740,6 +763,7 @@ class SimWorld:
         dt = max(0.0, dt)
         with self._lock:
             self._step_monsters()
+            self._step_npcs(dt)
             self._step_locked(dt)
             for world in self.instance_worlds.values():
                 with world._lock:
@@ -751,6 +775,11 @@ class SimWorld:
                     world._last_strike, world._strikes = self._last_strike, self._strikes
             self._resolve_collisions()
         return dt
+
+    def configure_npcs(self, agents=()):
+        """Install autonomous NPC companions after their child worlds exist."""
+        with self._lock:
+            self._npc_agents = list(agents)
 
     def configure_monsters(self, agents=(), *, primary_id="", primary_role="prop"):
         """Install the scene's monster controllers and target-role metadata.
@@ -840,8 +869,91 @@ class SimWorld:
         hit = []
         for _distance, target in candidates[:spec.targets]:
             target.hp = max(0.0, float(target.hp) - max(0.0, damage))
+            self._last_attackers[target.ident] = attacker.ident
             hit.append(target.ident)
         return hit
+
+    def _npc_targets_locked(self, npc_id):
+        """Return an attacked monster first, otherwise the nearest live monster."""
+        candidates = []
+        for actor in self._actor_states:
+            if actor.ident == npc_id or actor.role != "monster" or actor.hp <= 0.0:
+                continue
+            x, _y, z, _yaw = self._actor_world_pose(actor)
+            candidates.append((actor.ident, x, z))
+        if not candidates:
+            return None
+        attacked = [item for item in candidates if self._last_attackers.get(npc_id) == item[0]]
+        pool = attacked or candidates
+        nx, _ny, nz, _ = self._actor_world_pose(self._actor_state(npc_id))
+        return min(pool, key=lambda item: (item[1] - nx) ** 2 + (item[2] - nz) ** 2)
+
+    def _step_npc_gesture(self, agent, dt):
+        """Animate an NPC's visual gesture joint during a short strike cycle."""
+        shape = agent.world.shape
+        joints = {item.id: item for item in shape.joints}
+        gesture = joints.get("queen_gesture")
+        if gesture is None:
+            return
+        actor = self._actor_state(agent.ident)
+        arm_joints = ("left_shoulder", "right_shoulder", "left_elbow", "right_elbow")
+        if actor is None or actor.hp <= 0.0:
+            agent.attack_elapsed = None
+            for name in ("queen_gesture", *arm_joints):
+                joint = joints.get(name)
+                if joint is not None:
+                    agent.world.joints[joint.index] = 0.0
+            return
+        if agent.attack_elapsed is None:
+            for name in ("queen_gesture", *arm_joints):
+                joint = joints.get(name)
+                if joint is not None:
+                    agent.world.joints[joint.index] = 0.0
+            return
+        agent.attack_elapsed += max(0.0, dt)
+        t = agent.attack_elapsed
+        if t < 0.18:
+            amount = t / 0.18
+            gesture_value = 42.0 * amount
+            arm_value = -24.0 * amount
+            elbow_value = 8.0 * amount
+        elif t < 0.34:
+            amount = (t - 0.18) / 0.16
+            gesture_value = 42.0 - 94.0 * amount
+            arm_value = -24.0 + 88.0 * amount
+            elbow_value = 8.0 - 42.0 * amount
+        elif t < 0.72:
+            amount = 1.0 - (t - 0.34) / 0.38
+            gesture_value = -52.0 * amount
+            arm_value = 64.0 * amount
+            elbow_value = -34.0 * amount
+        else:
+            gesture_value = arm_value = elbow_value = 0.0
+            agent.attack_elapsed = None
+        agent.world.joints[gesture.index] = gesture_value
+        for name, sign in (("left_shoulder", 1.0), ("right_shoulder", -1.0)):
+            joint = joints.get(name)
+            if joint is not None:
+                agent.world.joints[joint.index] = sign * arm_value
+        for name, sign in (("left_elbow", -1.0), ("right_elbow", 1.0)):
+            joint = joints.get(name)
+            if joint is not None:
+                agent.world.joints[joint.index] = sign * elbow_value
+
+    def _npc_attack(self, agent, target_id):
+        attacker = self._actor_state(agent.ident)
+        target = self._actor_state(target_id)
+        if attacker is None or target is None or target.hp <= 0.0:
+            return
+        ax, _ay, az, _yaw = self._actor_world_pose(attacker)
+        tx, _ty, tz, _ = self._actor_world_pose(target)
+        if math.hypot(tx - ax, tz - az) > attacker.attack.range:
+            return
+        agent.attack_elapsed = 0.0
+        target.hp = max(0.0, target.hp - float(attacker.attack.damage
+                                               if attacker.attack.damage is not None
+                                               else attacker.stats.attack))
+        self._last_attackers[target.ident] = attacker.ident
 
     def _actor_entries_locked(self):
         if not self._actor_states:
@@ -1042,6 +1154,50 @@ class SimWorld:
                     logical_turn = -turn if motion.yaw_invert else turn
                     motion.hold(forward=speed, yaw_rate=logical_turn)
                 agent.owns_hold = True
+
+    def _step_npcs(self, dt):
+        """Let NPC companions pursue and strike live monsters."""
+        for agent in self._npc_agents:
+            actor = self._actor_state(agent.ident)
+            if actor is None or actor.hp <= 0.0:
+                continue
+            target = self._npc_targets_locked(agent.ident)
+            if target is None:
+                agent.attack_elapsed = None
+                self._step_npc_gesture(agent, 0.0)
+                if agent.owns_hold:
+                    agent.motion.hold()
+                    agent.owns_hold = False
+                agent.target = ""
+                continue
+            target_id, tx, tz = target
+            agent.target = target_id
+            with agent.world._lock:
+                x, z = agent.world.x, agent.world.z
+                forward = math.radians(agent.motion.heading_offset) + agent.world.yaw
+                dx, dz = tx - x, tz - z
+                distance = math.hypot(dx, dz)
+                desired = math.atan2(dz, dx) if distance > 1e-12 else forward
+                error = math.remainder(desired - forward, math.tau)
+                turn = max(-float(agent.motion.max_yaw_rate),
+                           min(float(agent.motion.max_yaw_rate), math.degrees(error) * 4.0))
+                if abs(error) <= math.radians(1.0):
+                    turn = 0.0
+                if distance <= float(actor.attack.range):
+                    self._step_npc_gesture(agent, dt)
+                    agent.motion.hold(yaw_rate=-turn if agent.motion.yaw_invert else turn)
+                    agent.owns_hold = True
+                    agent.attack_cooldown = max(0.0, agent.attack_cooldown - dt)
+                    if agent.attack_cooldown <= 0.0 and abs(error) <= math.radians(12.0):
+                        self._npc_attack(agent, target_id)
+                        agent.attack_cooldown = 1.0
+                else:
+                    agent.attack_elapsed = None
+                    self._step_npc_gesture(agent, 0.0)
+                    speed = min(0.65, float(agent.motion.max_speed))
+                    agent.motion.hold(forward=speed,
+                                      yaw_rate=-turn if agent.motion.yaw_invert else turn)
+                    agent.owns_hold = True
 
     def _step_locked(self, dt, *, clock=True):
         remaining = dt
@@ -2192,6 +2348,11 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     world.instance_worlds.update({ident: child.world
                                   for ident, (_path, _text, child, _modules) in rig.instances.items()})
     agents = []
+    npc_agents = []
+    if spec.primary and spec.role == "npc":
+        motion = rig.motion()
+        if motion is not None:
+            npc_agents.append(_NpcAgent(spec.primary, world, motion))
     if spec.primary and spec.role == "monster":
         motion = rig.motion()
         if motion is None:
@@ -2208,6 +2369,17 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
         if motion is None:
             raise WorldSpecError(f"instance {item.id!r}: role 'monster' requires a motion device")
         agents.append(_MonsterAgent(item.id, child.world, motion, item.monster))
+    for item in spec.instances:
+        if item.role != "npc":
+            continue
+        entry = rig.instances.get(item.id)
+        if entry is None:
+            continue
+        child = entry[2]
+        motion = child.motion()
+        if motion is not None:
+            npc_agents.append(_NpcAgent(item.id, child.world, motion))
+    world.configure_npcs(npc_agents)
     colliders = []
     if spec.primary:
         radius = (float(spec.collision_radius) if spec.collision_radius is not None
