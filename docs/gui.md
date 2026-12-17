@@ -11,15 +11,24 @@ pymybot --no-gui   # terminal interface
 
 ## Entry screen
 
-The default launch shows a frameless retro entry screen while the window and
+The default launch shows a frameless entry screen while the window and
 its `serve` child initialise:
 
-- SVG robot logo, monospace wordmark, moving scan line and an indeterminate
-  progress bar (Qt animations, no video or timer-only fake stages);
+- When `<runtime home>/mv/百妖行.mp4` exists (runtime home defaults to
+  `~/.mybot`; the older `bgm/百妖行.mp4` folder is accepted as a fallback), the
+  opening movie plays in a rounded, aspect-fitted window with its audio, loops
+  until entry, and keeps the live status line, progress bar and `按 Enter 进入游戏`
+  hint on a dark bottom gradient. `MYBOT_GUI_SPLASH_VIDEO=FILE` picks another
+  movie, `0` disables video; a missing or unplayable movie silently falls back
+  to the retro screen. The movie stops when the operator enters or cancels.
+- Otherwise the retro screen shows the SVG robot logo, monospace wordmark,
+  moving scan line and an indeterminate progress bar (Qt animations, no
+  timer-only fake stages);
 - live status from the real `serve` lifecycle (`启动中…`, `就绪（协议 1）`,
   `启动失败…`), not a scripted percentage;
-- **进入控制台** button, `Enter` shortcut and `Escape` cancel; the main window
-  fades in with a 280 ms `windowOpacity` animation;
+- `Enter` is required to enter the game (main `Return` and keypad `Enter` both
+  work); the **进入游戏** button is the mouse equivalent and `Escape` cancels.
+  The main window fades in with a 280 ms `windowOpacity` animation;
 - `pymybot --no-splash` or `MYBOT_GUI_SPLASH=0` opens the window immediately
   (used by automated GUI tests).
 

@@ -1,13 +1,17 @@
 """Retro entry screen shown while the window and its serve child initialise."""
 from __future__ import annotations
 
-from PySide6.QtCore import (QEasingCurve, QPropertyAnimation, QRectF, QTimer, Qt, Signal)
+import os
+from pathlib import Path
+
+from PySide6.QtCore import (QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QKeySequence, QLinearGradient,
-                           QPainter, QPen, QShortcut)
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QProgressBar, QPushButton,
+                           QPainter, QPainterPath, QPen, QShortcut)
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QVBoxLayout, QWidget)
 
 from .. import __version__
+from ..paths import mybot_home
 from .branding import logo_pixmap
 
 SPLASH_STYLE = """
@@ -32,6 +36,43 @@ QPushButton#enterButton:hover { background: #1d4ed8; border-color: #1d4ed8; }
 QPushButton#enterButton:pressed { background: #1e40af; border-color: #1e40af; }
 """
 
+# Overrides applied when the opening movie fills the window; the status line,
+# progress bar and Enter hint sit on the dark gradient painted at the bottom.
+SPLASH_VIDEO_STYLE = """
+QLabel#splashStatus { color: #f8fafc; font-weight: 600; }
+QLabel#splashDetail { color: #e2e8f0; }
+QProgressBar { background: rgba(226, 232, 240, 90); }
+QProgressBar::chunk { background: #60a5fa; }
+"""
+
+SPLASH_VIDEO_NAME = "百妖行.mp4"
+_AUTO_VIDEO = object()
+
+
+def splash_video_path():
+    """Locate the entry movie under the operator runtime root.
+
+    ``<mybot home>/mv/百妖行.mp4`` is the canonical location; the older
+    ``bgm`` folder (and a nested ``.mybot/bgm`` left by an earlier runtime
+    layout) is accepted as a fallback so an existing library keeps working.
+    ``MYBOT_GUI_SPLASH_VIDEO`` overrides the lookup: a file path uses that
+    file, ``0``/``off`` disables video and restores the retro entry screen.
+    """
+    override = os.environ.get("MYBOT_GUI_SPLASH_VIDEO")
+    if override is not None and override.strip():
+        value = override.strip()
+        if value.lower() in {"0", "false", "no", "off"}:
+            return None
+        candidate = Path(value).expanduser()
+        return candidate if candidate.is_file() else None
+    home = mybot_home()
+    for parts in (("mv", SPLASH_VIDEO_NAME), ("bgm", SPLASH_VIDEO_NAME),
+                  (".mybot", "bgm", SPLASH_VIDEO_NAME)):
+        candidate = home.joinpath(*parts)
+        if candidate.is_file():
+            return candidate
+    return None
+
 
 class SplashScreen(QWidget):
     """Frameless scan-line entry screen with a real, operator-pressed entry."""
@@ -39,16 +80,23 @@ class SplashScreen(QWidget):
     entered = Signal()
     cancelled = Signal()
 
-    def __init__(self, status_provider=None, parent=None):
+    def __init__(self, status_provider=None, parent=None, video_path=_AUTO_VIDEO):
         super().__init__(parent)
         self.setWindowFlags(Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFixedSize(760, 470)
         self.setStyleSheet(SPLASH_STYLE)
         self.status_provider = status_provider
         self._phase = 0.0
         self._entered = False
         self._fade = None
+        self._video_mode = False
+        self._video_frame = None
+        self._video_sized = False
+        self._player = None
+        self._audio = None
+        self._sink = None
         self._build()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -58,14 +106,23 @@ class SplashScreen(QWidget):
         self._poll.start(150)
         shortcut = QShortcut(QKeySequence("Return"), self)
         shortcut.activated.connect(self.enter)
+        keypad = QShortcut(QKeySequence("Enter"), self)
+        keypad.activated.connect(self.enter)
         escape = QShortcut(QKeySequence("Escape"), self)
         escape.activated.connect(self.cancel)
+        if video_path is _AUTO_VIDEO:
+            video_path = splash_video_path()
+        if video_path:
+            self._enable_video(Path(video_path))
         self.refresh_status()
 
     def _build(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(46, 40, 46, 34)
-        top = QHBoxLayout()
+        self._layout = layout
+        self._brand = QWidget()
+        top = QHBoxLayout(self._brand)
+        top.setContentsMargins(0, 0, 0, 0)
         self.logo = QLabel()
         self.logo.setPixmap(logo_pixmap(116))
         self.logo.setFixedSize(116, 116)
@@ -92,11 +149,12 @@ class SplashScreen(QWidget):
         text.addWidget(self.detail)
         text.addStretch()
         top.addLayout(text, 1)
-        layout.addLayout(top)
+        layout.addWidget(self._brand)
         layout.addStretch()
 
         self.status = QLabel("正在加载设置与资源…")
         self.status.setObjectName("splashStatus")
+        self.status.setWordWrap(True)
         status_font = QFont(mono)
         status_font.setPointSizeF(10)
         self.status.setFont(status_font)
@@ -105,18 +163,169 @@ class SplashScreen(QWidget):
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
         layout.addWidget(self.progress)
-        bottom = QHBoxLayout()
-        self.hint = QLabel("初始化在后台进行；可随时进入控制台")
+        self._bottom = QWidget()
+        bottom = QHBoxLayout(self._bottom)
+        bottom.setContentsMargins(0, 0, 0, 0)
+        self.hint = QLabel("初始化在后台进行；按 Enter 进入游戏")
         self.hint.setObjectName("splashDetail")
         self.hint.setFont(subtitle_font)
+        self.hint.setWordWrap(True)
         bottom.addWidget(self.hint, 1)
-        self.enter_button = QPushButton("进入控制台  ↵")
+        self.enter_button = QPushButton("进入游戏  ↵")
         self.enter_button.setObjectName("enterButton")
         self.enter_button.clicked.connect(self.enter)
         bottom.addWidget(self.enter_button)
-        layout.addLayout(bottom)
+        layout.addWidget(self._bottom)
+
+    # -- opening movie -----------------------------------------------------
+    def _enable_video(self, path):
+        self._video_mode = True
+        if not self._start_video(path):
+            self._video_mode = False
+            return
+        self._brand.hide()
+        self._layout.setContentsMargins(26, 22, 26, 22)
+        self.setStyleSheet(SPLASH_STYLE + SPLASH_VIDEO_STYLE)
+        status_font = self.status.font()
+        status_font.setPointSizeF(9)
+        self.status.setFont(status_font)
+        self.hint.setFont(status_font)
+        self.enter_button.setText("进入 ↵")
+        self.setFixedSize(*self._video_size(9.0 / 16.0))
+        self._center()
+
+    def _start_video(self, path):
+        try:
+            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+        except ImportError:
+            return False
+        player = audio = sink = None
+        try:
+            player = QMediaPlayer(self)
+            audio = QAudioOutput(self)
+            sink = QVideoSink(self)
+            player.setAudioOutput(audio)
+            player.setVideoOutput(sink)
+            sink.videoFrameChanged.connect(self._on_video_frame)
+            player.errorOccurred.connect(self._on_video_error)
+            player.mediaStatusChanged.connect(self._on_media_status)
+            player.setSource(QUrl.fromLocalFile(str(path)))
+            player.play()
+        except Exception:
+            for item in (player, audio, sink):
+                if item is not None:
+                    item.deleteLater()
+            return False
+        self._player, self._audio, self._sink = player, audio, sink
+        return True
+
+    def _stop_video(self, *, keep_frame=True):
+        player, audio, sink = self._player, self._audio, self._sink
+        self._player = self._audio = self._sink = None
+        if sink is not None:
+            try:
+                sink.videoFrameChanged.disconnect(self._on_video_frame)
+            except (RuntimeError, TypeError):
+                pass
+            sink.deleteLater()
+        if player is not None:
+            try:
+                player.stop()
+                player.setVideoOutput(None)
+                player.setAudioOutput(None)
+            except RuntimeError:
+                pass
+            player.deleteLater()
+        if audio is not None:
+            try:
+                audio.setMuted(True)
+            except RuntimeError:
+                pass
+            audio.deleteLater()
+        if not keep_frame:
+            self._video_frame = None
+
+    def _on_video_frame(self, frame):
+        if not self._video_mode:
+            return
+        try:
+            if not frame.isValid():
+                return
+            image = frame.toImage()
+        except RuntimeError:
+            return
+        if image.isNull():
+            return
+        self._video_frame = image
+        if not self._video_sized:
+            self._video_sized = True
+            self.setFixedSize(*self._video_size(image.width() / max(1, image.height())))
+            self._center()
+        self.update()
+
+    def _on_video_error(self, *_args):
+        player = self._player
+        if player is None:
+            return
+        try:
+            from PySide6.QtMultimedia import QMediaPlayer
+            if player.error() == QMediaPlayer.Error.NoError:
+                return
+        except (ImportError, RuntimeError):
+            pass
+        self._video_failed()
+
+    def _on_media_status(self, status):
+        try:
+            from PySide6.QtMultimedia import QMediaPlayer
+        except ImportError:
+            return
+        if status == QMediaPlayer.MediaStatus.InvalidMedia:
+            self._video_failed()
+            return
+        if status == QMediaPlayer.MediaStatus.EndOfMedia and self._player is not None:
+            # Loop the opening movie until the operator presses Enter.
+            self._player.setPosition(0)
+            self._player.play()
+
+    def _video_failed(self):
+        if not self._video_mode:
+            return
+        self._stop_video(keep_frame=False)
+        self._video_mode = False
+        self._video_sized = False
+        self._brand.show()
+        self._layout.setContentsMargins(46, 40, 46, 34)
+        self.setStyleSheet(SPLASH_STYLE)
+        self.enter_button.setText("进入游戏  ↵")
+        self.setFixedSize(760, 470)
+        self._center()
+        self.update()
+
+    def _video_size(self, aspect):
+        aspect = max(0.1, min(10.0, float(aspect)))
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            max_height = max(240, int(available.height() * 0.88))
+            max_width = max(220, int(available.width() * 0.88))
+        else:
+            max_height, max_width = 960, 540
+        height = min(max_height, 960)
+        width = int(round(height * aspect))
+        if width > max_width:
+            width = max_width
+            height = int(round(width / aspect))
+        return max(200, width), max(200, height)
+
+    def _center(self):
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            self.move(screen.availableGeometry().center() - self.rect().center())
 
     def _tick(self):
+        if self._video_mode:
+            return
         self._phase = (self._phase + 0.012) % 1.0
         self.update()
 
@@ -132,12 +341,24 @@ class SplashScreen(QWidget):
             self.hint.setText(str(hint))
         self.status.setText(str(text))
 
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.enter()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Escape:
+            self.cancel()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def enter(self):
         if self._entered:
             return
         self._entered = True
         self._timer.stop()
         self._poll.stop()
+        self._stop_video(keep_frame=True)
         self.entered.emit()
 
     def cancel(self):
@@ -146,6 +367,7 @@ class SplashScreen(QWidget):
         self._entered = True
         self._timer.stop()
         self._poll.stop()
+        self._stop_video(keep_frame=True)
         self.cancelled.emit()
 
     def closeEvent(self, event):
@@ -153,7 +375,10 @@ class SplashScreen(QWidget):
             self._entered = True
             self._timer.stop()
             self._poll.stop()
+            self._stop_video(keep_frame=False)
             self.cancelled.emit()
+        else:
+            self._stop_video(keep_frame=False)
         super().closeEvent(event)
 
     def fade_out(self, finished=None):
@@ -175,6 +400,31 @@ class SplashScreen(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        if self._video_mode:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#020617"))
+            painter.drawRoundedRect(rect, 16, 16)
+            rounded = QPainterPath()
+            rounded.addRoundedRect(rect, 16, 16)
+            painter.save()
+            painter.setClipPath(rounded)
+            frame = self._video_frame
+            if frame is not None and not frame.isNull():
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                scaled = frame.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+                target = QRectF((self.width() - scaled.width()) / 2.0,
+                                (self.height() - scaled.height()) / 2.0,
+                                scaled.width(), scaled.height())
+                painter.drawImage(target, frame)
+            gradient = QLinearGradient(0, self.height() - 190, 0, self.height())
+            gradient.setColorAt(0.0, QColor(2, 6, 23, 0))
+            gradient.setColorAt(1.0, QColor(2, 6, 23, 220))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(gradient)
+            painter.drawRect(QRectF(0, self.height() - 190, self.width(), 190))
+            painter.restore()
+            painter.end()
+            return
         painter.setBrush(QColor("#ffffff"))
         painter.setPen(QPen(QColor("#dbe3ec"), 1))
         painter.drawRoundedRect(rect, 16, 16)

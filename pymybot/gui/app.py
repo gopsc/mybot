@@ -2861,11 +2861,11 @@ def _startup_status(window):
     if window.mcp_available:
         state += " · MCP 就绪"
     if window.serve is not None:
-        hint = "服务已就绪；按 Enter 或点击按钮进入"
+        hint = "服务已就绪；按 Enter 进入游戏"
     elif window.starting or window._restart_pending:
-        hint = "正在启动服务；也可以先进入，后台会继续"
+        hint = "正在启动服务；也可以先按 Enter 进入，后台会继续"
     else:
-        hint = "服务尚未就绪；进入后可在设置中检查解释器"
+        hint = "服务尚未就绪；按 Enter 进入后可在设置中检查解释器"
     return f"初始化：{state}", hint
 
 
