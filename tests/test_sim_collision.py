@@ -67,7 +67,9 @@ position = [0.4, 0.0, 0.18]
     assert owned["hero"].radius == pytest.approx(0.0569435027, abs=1e-6)
     assert owned["fuxi"].radius == pytest.approx(0.735 * 0.25, abs=0.02)
     assert owned["planter"].radius == pytest.approx(0.071, abs=0.005)
-    assert owned["hero"].movable and owned["fuxi"].movable is False
+    assert owned["hero"].movable and owned["fuxi"].movable is True
+    assert owned["hero"].mass == pytest.approx(owned["hero"].radius ** 2)
+    assert owned["fuxi"].mass == pytest.approx(0.08)
     assert owned["planter"].movable is False and owned["planter"].world is None
 
 
@@ -115,14 +117,13 @@ position = [0.0, 0.0, 0.0]
 yaw_deg = 0
 scale = 0.25
 [[instances]]
-id = "fuxi"
-model = "sim_fuxi/fuxi.toml"
-structure = "sim_fuxi/fuxi.sql"
+id = "crate"
+model = "sim_planter/planter.toml"
 position = [0.45, 0.0, 0.0]
-scale = 0.25
+collision_radius = 0.2
 ''')
     owned = _colliders(world)
-    minimum = owned["hero"].radius + owned["fuxi"].radius
+    minimum = owned["hero"].radius + owned["crate"].radius
     world.command_velocity(forward=0.4, right=0.15, step_distance=None)
     distances = []
     for _ in range(180):
@@ -131,9 +132,8 @@ scale = 0.25
         assert distance >= minimum - 1e-6
         distances.append(distance)
     assert min(distances) < minimum + 0.02  # reached the obstacle boundary
-    assert world.z > 0.25  # tangential motion keeps sliding around the NPC
-    fuxi = world.instance_worlds["fuxi"]
-    assert (fuxi.x, fuxi.z) == pytest.approx((0.45, 0.0), abs=1e-9)
+    assert world.z > 0.25  # tangential motion keeps sliding around the crate
+    assert (owned["crate"].x, owned["crate"].z) == pytest.approx((0.45, 0.0), abs=1e-9)
 
 
 def test_two_movable_instances_collide_and_separate_symmetrically():
@@ -240,6 +240,81 @@ position = [0.0, 0.0, 0.0]
     assert _colliders(rig.world)["blob"].radius == pytest.approx(0.1)
 
 
+def test_pushable_mass_inherits_and_instance_overrides():
+    _rig, world = _build('''spec_version = 1
+name = "fuxi-override"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+scale = 0.25
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+structure = "sim_fuxi/fuxi.sql"
+position = [0.5, 0.0, 0.0]
+scale = 0.25
+collision_mass = 0.2
+[[instances]]
+id = "fuxi-static"
+model = "sim_fuxi/fuxi.toml"
+structure = "sim_fuxi/fuxi.sql"
+position = [-0.5, 0.0, 0.0]
+scale = 0.25
+pushable = false
+''')
+    owned = _colliders(world)
+    assert owned["fuxi"].movable is True
+    assert owned["fuxi"].mass == pytest.approx(0.2)
+    assert owned["fuxi-static"].movable is False
+    assert owned["fuxi-static"].mass == pytest.approx(0.08)
+
+
+def test_heavy_fuxi_can_be_pushed_and_pushes_others_in_a_chain():
+    _rig, world = _build('''spec_version = 1
+name = "heavy-chain"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+yaw_deg = 0
+scale = 0.25
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+structure = "sim_fuxi/fuxi.sql"
+position = [0.3, 0.0, 0.0]
+yaw_deg = 0
+scale = 0.25
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_sim.sql"
+position = [0.61185, 0.12, 0.0]
+yaw_deg = 0
+role = "prop"
+''')
+    owned = _colliders(world)
+    fuxi = world.instance_worlds["fuxi"]
+    spider = world.instance_worlds["spider"]
+    start_fuxi, start_spider = fuxi.x, spider.x
+    world.command_velocity(forward=0.4, right=0.0, step_distance=None)
+    for _ in range(300):
+        world.step(1.0 / 60.0)
+    # Fuxi yields under a sustained push, but far less than a light actor:
+    # the hero stays outside him while he creeps forward and drives the
+    # spider ahead of him.
+    assert 0.02 < fuxi.x - start_fuxi < 0.12
+    assert spider.x - start_spider == pytest.approx(fuxi.x - start_fuxi, abs=0.01)
+    assert spider.x - start_spider > 0.02
+    assert math.hypot(world.x - fuxi.x, world.z - fuxi.z) >= (
+        owned["hero"].radius + owned["fuxi"].radius - 1e-4)
+    assert math.hypot(spider.x - fuxi.x, spider.z - fuxi.z) >= (
+        owned["spider"].radius + owned["fuxi"].radius - 1e-4)
+
+
 @pytest.mark.parametrize("document", [
     '''spec_version = 1
 name = "bad-primary-radius"
@@ -277,6 +352,49 @@ position = [0.0, 0.0, 0.0]
 def test_invalid_collision_radius_rejected(document):
     with pytest.raises(WorldSpecError, match="collision_radius"):
         parse_world_spec(document, model_resolver=lambda path: (DEMO / path).read_bytes())
+
+
+def test_invalid_pushable_and_collision_mass_rejected():
+    for override, pattern in (("pushable = 1", "pushable"),
+                              ("collision_mass = 0.0", "collision_mass"),
+                              ("collision_mass = -1.0", "collision_mass"),
+                              ("collision_mass = true", "collision_mass")):
+        text = f'''spec_version = 1
+name = "bad-push"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+{override}
+'''
+        with pytest.raises(WorldSpecError, match=pattern):
+            parse_world_spec(text, model_resolver=lambda path: (DEMO / path).read_bytes(),
+                             structure_resolver=lambda path: DEMO / path)
+
+
+def test_model_pushable_and_mass_defaults_and_validation():
+    model = '''spec_version = 1
+name = "heavy-box"
+pushable = true
+collision_mass = 2.5
+collision_radius = 0.25
+physics = { backend = "kinematic", model = "static_support" }
+joints = []
+[view.body]
+primitive = "cube"
+position = [0.0, 0.05, 0.0]
+scale = [1.0, 1.0, 1.0]
+color = "slate_500"
+'''
+    spec = parse_world_spec(model)
+    assert spec.pushable is True
+    assert spec.collision_mass == pytest.approx(2.5)
+    for broken, pattern in (
+            (model.replace("pushable = true", "pushable = 1"), "pushable"),
+            (model.replace("collision_mass = 2.5", "collision_mass = 0"), "collision_mass")):
+        with pytest.raises(WorldSpecError, match=pattern):
+            parse_world_spec(broken)
 
 
 def test_monster_crowd_does_not_overlap_near_targets():

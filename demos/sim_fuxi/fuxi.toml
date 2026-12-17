@@ -7,6 +7,10 @@ name = "fuxi"
 display_name = "伏羲"
 description = "Fuxi: dark robes, coiled serpent body and independently articulated arms"
 role = "npc"
+# Heavy enough that walks barely nudge him, yet collisions can still move
+# him and, in turn, let him push other bodies.
+pushable = true
+collision_mass = 0.08
 
 
 # Repeating aura skill: first triggers after 5 s of simulation time, then

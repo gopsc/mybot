@@ -393,6 +393,9 @@ class _SceneCollider:
     x: float = 0.0
     z: float = 0.0
     movable: bool = False
+    # Relative collision mass; defaults to radius squared so the old
+    # area-based push split is preserved unless a model/instance overrides it.
+    mass: float = 1.0
 
 
 @dataclass
@@ -1180,8 +1183,15 @@ class SimWorld:
                 x, z = float(collider.x), float(collider.z)
             movable = bool(collider.movable) and not (
                 collider.world is not None and collider.world._dead)
-            bodies.append([collider, x, z, radius, movable])
-        for _ in range(4):
+            mass = float(collider.mass)
+            if not math.isfinite(mass) or mass <= 0.0:
+                mass = radius * radius
+            bodies.append([collider, x, z, radius, movable, mass])
+        # Iterate until contacts settle: a body displaced in one pair must be
+        # able to pass that push on to whatever it then touches, so static
+        # placement order cannot stop a chain of pushed objects.
+        max_iterations = min(64, max(8, len(bodies) * 2))
+        for _ in range(max_iterations):
             moved = False
             for index, first in enumerate(bodies):
                 for second in bodies[index + 1:]:
@@ -1196,12 +1206,14 @@ class SimWorld:
                         distance = math.sqrt(distance_sq)
                         nx, nz = dx / distance, dz / distance
                     overlap = min_distance - distance
+                    if overlap <= 1e-9:
+                        continue
                     first_movable, second_movable = first[4], second[4]
                     if not first_movable and not second_movable:
                         continue
                     if first_movable and second_movable:
-                        wa = 1.0 / (first[3] * first[3])
-                        wb = 1.0 / (second[3] * second[3])
+                        wa = 1.0 / first[5]
+                        wb = 1.0 / second[5]
                         total = wa + wb
                         push_first = overlap * wa / total
                         push_second = overlap * wb / total
@@ -1213,10 +1225,10 @@ class SimWorld:
                     first[2] -= nz * push_first
                     second[1] += nx * push_second
                     second[2] += nz * push_second
-                    moved = moved or push_first > 0.0 or push_second > 0.0
+                    moved = moved or push_first > 1e-9 or push_second > 1e-9
             if not moved:
                 break
-        for collider, x, z, _radius, movable in bodies:
+        for collider, x, z, _radius, movable, _mass in bodies:
             world = collider.world
             if world is None or not movable:
                 continue
@@ -2601,21 +2613,27 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
         radius = (float(spec.collision_radius) if spec.collision_radius is not None
                   else _footprint_radius(view=spec.view))
         if radius > 0.0:
+            mass = (float(spec.collision_mass) if spec.collision_mass is not None
+                    else radius * radius)
             colliders.append(_SceneCollider(spec.primary, radius, world=world,
-                                            movable=rig.motion() is not None))
+                                            movable=rig.motion() is not None or spec.pushable,
+                                            mass=mass))
     for item in spec.instances:
         radius = _instance_collision_radius(item)
         if radius <= 0.0:
             continue
         entry = rig.instances.get(item.id)
+        mass = (float(item.collision_mass) if item.collision_mass is not None
+                else radius * radius)
         if entry is not None:
             child = entry[2]
             colliders.append(_SceneCollider(item.id, radius, world=child.world,
-                                            movable=child.motion() is not None))
+                                            movable=child.motion() is not None or item.pushable,
+                                            mass=mass))
         else:
             colliders.append(_SceneCollider(item.id, radius,
                                             x=float(item.position[0]), z=float(item.position[2]),
-                                            movable=False))
+                                            movable=False, mass=mass))
     for prop in spec.props:
         radius = prop.collision_radius
         if radius is None:
@@ -2623,7 +2641,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
         if radius > 0.0:
             colliders.append(_SceneCollider(f"prop:{prop.id}", float(radius),
                                             x=float(prop.position[0]), z=float(prop.position[2]),
-                                            movable=False))
+                                            movable=False, mass=float(radius) * float(radius)))
     world.configure_colliders(colliders)
     aura_actors = []
     if spec.aura is not None:
