@@ -48,7 +48,7 @@ def add_server_args(parser):
     """Add the shared server/connection flags to an argparse parser."""
     parser.add_argument(
         "--dnfs-config", metavar="FILE",
-        help="dnfs.toml path (default: MYBOT_DNFS_CONFIG, near checkout/executable, or $MYBOT_HOME/dnfs.toml)")
+        help="dnfs.toml path (default: MYBOT_DNFS_CONFIG, .mybot beside checkout/executable, or $MYBOT_HOME/dnfs.toml)")
     parser.add_argument("--base-url", metavar="URL", help="override [server].base_url")
     parser.add_argument("--target-url", metavar="URL", help="override [server].target_url (writes only)")
     parser.add_argument("--username", metavar="NAME", help="override [server].username for login")

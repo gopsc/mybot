@@ -286,3 +286,36 @@ def test_runtime_roots_follow_a_portable_home(tmp_path, monkeypatch):
     assert source.default_cache_root() == home / "cache" / "dnfs"
     library = prompts.PromptLibrary(defaults=Path(__file__).resolve().parent / "fixtures" / "prompts")
     assert library.home == home / "prompts"
+
+
+def test_discover_config_finds_portable_dot_mybot_beside_checkout(tmp_path, monkeypatch):
+    from pymybot.source import discover_config_path
+
+    checkout = tmp_path / "checkout"
+    manifest = checkout / ".mybot" / "dnfs.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("[robots.demo]\nroot = 1\nstructure = 'demo.sql'\n", encoding="utf-8")
+    monkeypatch.delenv("MYBOT_DNFS_CONFIG", raising=False)
+    monkeypatch.delenv("MYBOT_HOME", raising=False)
+    monkeypatch.setattr(paths, "frozen", lambda: False)
+    monkeypatch.setattr(paths, "source_root", lambda: checkout)
+    monkeypatch.setattr(sys, "argv", ["pytest-ish"])
+
+    assert discover_config_path() == manifest
+
+
+def test_discover_config_finds_portable_dot_mybot_beside_executable(tmp_path, monkeypatch):
+    from pymybot.source import discover_config_path
+
+    bundle = tmp_path / "bundle"
+    manifest = bundle / ".mybot" / "dnfs.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("[robots.demo]\nroot = 1\nstructure = 'demo.sql'\n", encoding="utf-8")
+    monkeypatch.delenv("MYBOT_DNFS_CONFIG", raising=False)
+    monkeypatch.delenv("MYBOT_HOME", raising=False)
+    monkeypatch.setattr(paths, "frozen", lambda: True)
+    monkeypatch.setattr(sys, "executable", str(bundle / "pymybot.exe"))
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+    monkeypatch.setattr(paths.Path, "home", lambda: tmp_path / "user")
+
+    assert discover_config_path() == manifest

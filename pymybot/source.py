@@ -44,31 +44,56 @@ def discover_config_path() -> Path:
     """Find an existing operator-owned ``dnfs.toml`` when none was specified.
 
     Search order: the explicit ``MYBOT_DNFS_CONFIG`` env var, then ``dnfs.toml``
-    beside the executable / script (portable builds and source checkouts), then
-    the runtime root's manifest (``$MYBOT_HOME``; without it, a ``.mybot``
-    directory beside the executable/script; else ``~/.mybot``). The first
-    existing file wins; when none exists the runtime path is returned so error
-    messages still point somewhere sensible.
+    in the portable ``.mybot`` directory beside the executable / script /
+    checkout, then a bare ``dnfs.toml`` beside the executable / script /
+    checkout (legacy portable builds and source checkouts), then the runtime
+    root's manifest (``$MYBOT_HOME``; without it, a ``.mybot`` directory
+    beside the executable/script; else ``~/.mybot``). The first existing file
+    wins; when none exists the runtime path is returned so error messages
+    still point somewhere sensible.
     """
     explicit = os.environ.get("MYBOT_DNFS_CONFIG")
     if explicit and explicit.strip():
         return Path(explicit).expanduser()
 
-    roots = []
+    roots = paths.beside_roots()
+    for root in roots:
+        candidate = root / ".mybot" / "dnfs.toml"
+        if candidate.is_file():
+            return candidate
+
+    bare_roots = list(roots)
     if paths.frozen():
-        roots.append(Path(sys.executable).resolve().parent)
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
             meipass_root = Path(meipass).resolve()
-            if meipass_root not in roots:
-                roots.append(meipass_root)
-    else:
-        roots.append(paths.source_root())
-    for root in roots:
+            if meipass_root not in bare_roots:
+                bare_roots.append(meipass_root)
+    for root in bare_roots:
         candidate = root / "dnfs.toml"
         if candidate.is_file():
             return candidate
     return _home_config_path()
+
+
+def resolve_config_path(value=None) -> Path:
+    """Resolve a configured ``dnfs.toml`` path, rediscovering when it is stale.
+
+    A portable ``.mybot`` moved beside another executable/script may still
+    carry an absolute ``dnfs_config`` path from its previous location. When
+    the configured file does not exist, fall back to
+    :func:`discover_config_path` if it finds one; otherwise return the
+    configured path so the caller reports it.
+    """
+    if value is not None and str(value).strip():
+        explicit = Path(value).expanduser()
+        if not explicit.is_absolute():
+            explicit = paths.mybot_home() / explicit
+        if explicit.is_file():
+            return explicit
+        discovered = discover_config_path()
+        return discovered if discovered.is_file() else explicit
+    return discover_config_path()
 
 
 def cache_domain(base_url: str) -> str:

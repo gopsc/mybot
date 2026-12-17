@@ -120,14 +120,18 @@ class DnfsPromptLibrary:
 
     @staticmethod
     def _cache_config(config):
-        from .source import DnfsConfig, SourceError, discover_config_path, load_dnfs_config
+        from .source import (
+            DnfsConfig, SourceError, discover_config_path, load_dnfs_config,
+            resolve_config_path,
+        )
 
         if isinstance(config, DnfsConfig):
             return config
         config_path = getattr(config, "dnfs_config", None)
         if config_path:
+            target = resolve_config_path(config_path)
             try:
-                return load_dnfs_config(config_path)
+                return load_dnfs_config(target)
             except SourceError as exc:
                 raise SecurityError(str(exc)) from None
         target = discover_config_path()

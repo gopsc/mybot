@@ -115,7 +115,8 @@ def _dnfs_config_for_read(cfg, workspace=None):
     """Resolve a concrete dnfs.toml path for the GUI's own manifest reads."""
     explicit = _dnfs_config(cfg, workspace)
     if explicit:
-        return explicit
+        from ..source import resolve_config_path
+        return str(resolve_config_path(explicit))
     from ..source import discover_config_path
     return str(discover_config_path())
 
@@ -3009,6 +3010,10 @@ def run_gui(args):
     _check_display()
     path = Path(getattr(args, "config_path", "") or user_config_path())
     config = merge_args(GuiConfig.load(path), args).sanitized()
+    if config.dnfs_config:
+        from ..source import resolve_config_path
+        configured = _absolute(config.dnfs_config, config.workspace or default_workspace())
+        config.dnfs_config = str(resolve_config_path(configured))
     world = getattr(args, "world", None)
     if world and (config.source != "filesystem" or not config.robot):
         raise GuiUnavailable("--world requires a local robot; use --source filesystem --robot FILE")

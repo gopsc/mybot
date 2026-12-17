@@ -898,6 +898,44 @@ def test_discover_config_falls_back_to_home(monkeypatch, tmp_path):
     assert "demo" in load_dnfs_config(None).robots
 
 
+def test_resolve_config_path_falls_back_when_configured_manifest_is_missing(monkeypatch, tmp_path):
+    from pymybot.source import resolve_config_path
+
+    checkout = tmp_path / "checkout"
+    manifest = checkout / ".mybot" / "dnfs.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(MANIFEST, encoding="utf-8")
+    monkeypatch.delenv("MYBOT_DNFS_CONFIG", raising=False)
+    monkeypatch.delenv("MYBOT_HOME", raising=False)
+    monkeypatch.setattr("pymybot.paths.frozen", lambda: False)
+    monkeypatch.setattr("pymybot.paths.source_root", lambda: checkout)
+    monkeypatch.setattr(sys, "argv", ["pytest-ish"])
+
+    stale = tmp_path / "moved" / "dnfs.toml"
+    assert resolve_config_path(str(stale)) == manifest
+
+    explicit = tmp_path / "custom.toml"
+    explicit.write_text(MANIFEST, encoding="utf-8")
+    assert resolve_config_path(str(explicit)) == explicit
+
+
+def test_gui_config_dnfs_config_relative_to_config_root(tmp_path):
+    from pymybot.gui.config import GuiConfig
+
+    (tmp_path / "workspace").mkdir()
+    manifest = tmp_path / "dnfs.toml"
+    manifest.write_text(MANIFEST, encoding="utf-8")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        '[paths]\nworkspace = "workspace"\n[defaults]\nsource = "dnfs"\ndnfs_config = "dnfs.toml"\n',
+        encoding="utf-8",
+    )
+
+    config = GuiConfig.load(config_path)
+
+    assert Path(config.dnfs_config) == manifest
+
+
 def _add_module(api, title, content):
     """Add one node to the fake ``basic`` modules group."""
     basic = next(node["id"] for node in api.nodes.values() if node["title"] == "basic")

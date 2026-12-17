@@ -8,6 +8,7 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **柳树道具模型与伏羲数值调整。** 新增 `demos/sim_willow/willow.toml`：约 2.9 m 高的柳树（约为人物 1.6 倍），5 段重叠树干连续衔接、收拢枝条与叶簇、4 组 `sway` 随风微动（周期约 4.6 s），场景中按 `scale = 0.5` 摆放在队伍右侧。`demos/sim_fuxi/fuxi.toml` 的 `[aura]` 调整为 `delay = 5.0`、`radius = 1.6`、`intensity = 4.4`、`heal = 40.0`，`[stats]` 调整为 `max_hp = 225.0`、`attack = 7.0`；配套场景（伏羲居中、两名战士在两侧前排、16 只蜘蛛四排四列并整体前移）位于运行时 `.mybot` 缓存。
 - **Opening movie on the GUI entry screen.** If
   `<runtime home>/mv/百妖行.mp4` exists (older `bgm/百妖行.mp4` accepted as a
   fallback; `MYBOT_GUI_SPLASH_VIDEO` overrides, `0` disables), the splash loops
@@ -156,6 +157,15 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `yaw_invert = true`, so `motion.forward` follows the character's visual
   facing, `steer.left`/`right` match its visual left/right, and register reads
   use the same logical frame.
+
+### Fixed
+
+- **Portable `.mybot/dnfs.toml` discovery.** `dnfs.toml` is now also found in
+  the `.mybot` runtime root beside the executable/script/checkout (not only as
+  a bare file beside them or under `~/.mybot`). A configured `dnfs_config` path
+  left stale after moving a portable `.mybot` falls back to that discovery,
+  and relative `dnfs_config` values resolve against the config root. The GUI,
+  CLI, `serve`, prompt loader and dnfs skill scripts share the lookup.
 
 ### Added
 

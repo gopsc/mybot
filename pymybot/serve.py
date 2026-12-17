@@ -161,10 +161,10 @@ def _resolve_dnfs(params, robot, module_paths):
     root is the robot's own dnfs root, which its prompt paths are relative to;
     bindings is the validated event-binding file for this robot, if any.
     """
-    from .source import DnfsSource, SourceError, load_dnfs_config
+    from .source import DnfsSource, SourceError, load_dnfs_config, resolve_config_path
     robot_name = params.text("dnfsRobot") or robot
     try:
-        config = load_dnfs_config(params.text("dnfsConfig") or None)
+        config = load_dnfs_config(resolve_config_path(params.text("dnfsConfig") or None))
         layout = DnfsSource(config).prepare(robot_name)
     except SourceError as exc:
         raise RpcError(INVALID_PARAMS, f"dnfs source: {exc}") from None

@@ -61,7 +61,7 @@ scripts_dir = "~/mybot-work/scripts"
 [defaults]
 robot    = "spider"                  # preset name; also the dnfs robot name
 source   = "filesystem"              # filesystem | dnfs
-# dnfs_config = ""                   # default: ~/.mybot/dnfs.toml
+# dnfs_config = ""                   # default: <runtime root>/dnfs.toml (including .mybot beside the executable/script)
 # dnfs_robot  = ""
 timeout  = 180
 # read_var   = ["battery"]

@@ -290,8 +290,19 @@ class GuiConfig:
                 return settings.resolve(text)
             return text
         if name in {"scripts_dir", "skills_dir", "camera_src_dir", "mcp_config",
-                    "prompt_file", "dnfs_config"}:
+                    "prompt_file"}:
             return settings.resolve(str(value)) if str(value).strip() else value
+        if name == "dnfs_config":
+            text = str(value).strip()
+            if not text:
+                return value
+            candidate = Path(text).expanduser()
+            if candidate.is_absolute():
+                return str(candidate)
+            anchor = settings.resolve(text)
+            if Path(anchor).is_file():
+                return anchor
+            return str(settings.path.parent / candidate)
         if name == "robot":
             return settings.resolve_or_keep(str(value)) if str(value).strip() else value
         return value

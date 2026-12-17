@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 
 __all__ = [
-    "asset_dir", "asset_path", "bundle_roots", "frozen", "mybot_home", "package_dir",
-    "portable_home", "source_root",
+    "asset_dir", "asset_path", "beside_roots", "bundle_roots", "frozen", "mybot_home",
+    "package_dir", "portable_home", "source_root",
 ]
 
 
@@ -92,10 +92,26 @@ def _script_dir() -> Path | None:
     if not sys.argv or not sys.argv[0] or sys.argv[0] in {"-c", "-m", "-"}:
         return None
     script = Path(sys.argv[0])
-    if script.name == "__main__.py":
+    if script.name == "__main__.py" or not script.is_file():
         return None
     parent = script.resolve().parent
     return None if parent == package_dir().resolve() else parent
+
+
+def beside_roots() -> tuple[Path, ...]:
+    """Directories that hold portable files beside the executable/script.
+
+    Frozen builds use the executable's directory. Source and wheel runs use
+    the checkout root and, for a wrapper launcher, the invoked script's
+    directory.
+    """
+    if frozen():
+        return (Path(sys.executable).resolve().parent,)
+    roots = [source_root()]
+    script = _script_dir()
+    if script is not None and script not in roots:
+        roots.append(script)
+    return tuple(roots)
 
 
 def portable_home() -> Path | None:
@@ -105,12 +121,7 @@ def portable_home() -> Path | None:
     root and the directory of the invoked script (wrapper launchers), skipping
     the package directory that ``python -m pymybot`` reports as ``argv[0]``.
     """
-    roots = [Path(sys.executable).resolve().parent if frozen() else source_root()]
-    if not frozen():
-        script = _script_dir()
-        if script is not None and script not in roots:
-            roots.append(script)
-    for root in roots:
+    for root in beside_roots():
         candidate = root / ".mybot"
         if candidate.is_dir():
             return candidate

@@ -40,9 +40,12 @@ Source: `dnfs.toml` 解析与缓存校验以 `pymybot/source.py`（`load_dnfs_co
 `load_dnfs_config(path=None)` / `discover_config_path()`：
 
 1. 显式 `--dnfs-config PATH` 或环境变量 `MYBOT_DNFS_CONFIG`（空字符串视为未设置）；
-2. 可执行文件/脚本旁的 `dnfs.toml`（PyInstaller：exe 目录与 `sys._MEIPASS`；源码 checkout：仓库根）；
-3. `$MYBOT_HOME/dnfs.toml`（无 `MYBOT_HOME` 时由 `pymybot/paths.py` 决定运行根，如 `.mybot` 或 `~/.mybot`）；
-4. 都不存在时返回运行时路径，用于错误提示。
+2. 可执行文件/脚本/checkout 所在目录的 `.mybot/dnfs.toml`（可移植运行根；PyInstaller 为 exe 目录，源码运行为仓库根及调用脚本目录）；
+3. 可执行文件/脚本/checkout 旁的裸 `dnfs.toml`（兼容旧的可移植布局；PyInstaller 还检查 `sys._MEIPASS`）；
+4. `$MYBOT_HOME/dnfs.toml`（无 `MYBOT_HOME` 时由 `pymybot/paths.py` 决定运行根，如 `.mybot` 或 `~/.mybot`）；
+5. 都不存在时返回运行时路径，用于错误提示。
+
+配置文件中显式写下的 `dnfs_config` 若指向已不存在的旧位置（例如可移植 `.mybot` 迁移后残留的绝对路径），会回退到上述自动发现；相对路径按配置文件所在运行根解析。
 
 脚本/客户端支持 UTF-8 BOM。
 

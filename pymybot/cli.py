@@ -121,7 +121,7 @@ def parser():
                    help="bypass models; with --robot use --input to run a script (implies --no-gui)")
     p.add_argument("--config", metavar="FILE",
                    help="operator config.toml (default: MYBOT_CONFIG, else $MYBOT_HOME/config.toml,"
-                        " else a .mybot beside the executable, else ~/.mybot/config.toml);"
+                        " else a .mybot beside the executable/script, else ~/.mybot/config.toml);"
                         " accepted before or after the command, and shared by every entry point")
     commands = p.add_subparsers(dest="command", required=True)
     descriptions = {
@@ -353,7 +353,8 @@ def parser():
                              help="world spec (TOML) describing the simulated body; "
                                   "with --source dnfs the robot's own world is used")
         command.add_argument("--dnfs-config", metavar="FILE",
-                             help="dnfs.toml manifest (default: ~/.mybot/dnfs.toml or MYBOT_DNFS_CONFIG)")
+                             help="dnfs.toml manifest (default: <runtime root>/dnfs.toml,"
+                                  " including .mybot beside the executable/script, or MYBOT_DNFS_CONFIG)")
         command.add_argument("--dnfs-robot", metavar="NAME",
                              help="robot name in dnfs.toml (default: the --robot value)")
         if name in {"check", "run", "compile", "agent"}:
@@ -526,7 +527,12 @@ def _seed_defaults(settings, command, preset, agent_options=True):
             seed["mcp_config"] = settings.resolve(value)
     dnfs_config = preset.get("dnfs_config") or defaults.get("dnfs_config")
     if dnfs_config and command in ROBOT_COMMANDS:
-        seed["dnfs_config"] = settings.resolve(dnfs_config)
+        from .source import resolve_config_path
+
+        configured = Path(dnfs_config).expanduser()
+        if not configured.is_absolute():
+            configured = settings.path.parent / configured
+        seed["dnfs_config"] = str(resolve_config_path(configured))
     if command != "agent" or not agent_options:
         return seed
     if role:

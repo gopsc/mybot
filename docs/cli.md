@@ -245,7 +245,12 @@ directory beside the executable (frozen builds) or the checkout/script
 (portable install); otherwise `~/.mybot`. The configuration file is
 `<root>/config.toml` (override with `--config FILE` or `MYBOT_CONFIG`). It
 removes the need to repeat flags or re-export variables on a new machine.
-Prompts, roles, sessions and the dnfs cache follow the same root.
+Prompts, roles, sessions and the dnfs cache follow the same root. The dnfs
+manifest is looked up as `<root>/dnfs.toml` first, so a portable
+`.mybot/dnfs.toml` beside the executable/script is used without extra flags;
+a stale configured `dnfs_config` path that no longer exists falls back to that
+discovery. A bare `dnfs.toml` beside the executable/checkout remains supported
+for older portable layouts and wins over `$MYBOT_HOME`.
 
 Precedence is always: **CLI flag > environment variable > this file > built-in
 default**. `MYBOT_HOME` and `MYBOT_CONFIG` themselves must stay in the

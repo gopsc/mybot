@@ -9,17 +9,17 @@ description = "Fuxi: dark robes, coiled serpent body and independently articulat
 role = "npc"
 
 
-# Repeating aura skill: first triggers after 10 s of simulation time, then
+# Repeating aura skill: first triggers after 5 s of simulation time, then
 # every 10 s. Each pulse heals nearby allies inside the aura radius and
 # damages nearby enemies; the visible halo expands and fades over 4 s.
 [aura]
-delay = 10.0
+delay = 5.0
 duration = 4.0
 interval = 10.0
-radius = 1.4
+radius = 1.6
 color = "amber"
-intensity = 3.2
-heal = 20.0
+intensity = 4.4
+heal = 40.0
 damage = 10.0
 
 [[events]]
@@ -170,5 +170,5 @@ right_wrist_pivot = { parent = "right_elbow_pivot", joint = "right_wrist", axis 
 right_hand = { parent = "right_wrist_pivot", primitive = "sphere", position = [0, -0.064, 0.018], scale = [0.70, 1.39, 0.33], color = "#c69a7c" }
 right_thumb = { parent = "right_wrist_pivot", primitive = "sphere", position = [0.032, -0.062, 0.025], rotation = [0, 0, 26], scale = [0.22, 0.57, 0.21], color = "#bc8c70" }
 [stats]
-max_hp = 150.0
-attack = 14.0
+max_hp = 225.0
+attack = 7.0

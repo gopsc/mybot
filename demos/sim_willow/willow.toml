@@ -1,0 +1,74 @@
+# Willow tree prop: approximately 1.6x the local humanoid height.
+spec_version = 1
+name = "sim-willow"
+display_name = "柳树"
+description = "A compact willow tree with connected branches and gentle wind motion"
+role = "prop"
+joints = []
+
+[limits]
+max_objects = 64
+max_joints = 8
+max_props = 16
+
+[state]
+x = 0.0
+y = 0.0
+z = 0.0
+yaw = 0.0
+roll = 0.0
+pitch = 0.0
+
+[physics]
+model = "static_support"
+ground_height = 0.0
+
+[view]
+order = []
+clear_color = "slate_950"
+camera_distance = 3.2
+camera_height = 0.95
+camera_pitch = -12.0
+# Local tree height; scene scale 0.5 gives the same scale convention as people.
+height = 2.9
+
+[view.articulated_parts]
+# Overlapping trunk sections; no gaps between the tapered cylinders.
+trunk_base = { primitive = "cylinder", position = [0.0, 0.28, 0.0], scale = [1.9, 5.8, 1.9], color = "#513b2b" }
+trunk_mid = { primitive = "cylinder", position = [0.0, 0.55, 0.0], rotation = [0, 0, -2], scale = [1.65, 5.2, 1.65], color = "#604633" }
+trunk_top = { primitive = "cylinder", position = [0.0, 0.82, 0.0], rotation = [0, 0, 3], scale = [1.35, 4.5, 1.35], color = "#6d5038" }
+trunk_high = { primitive = "cylinder", position = [0.01, 1.08, 0.0], rotation = [0, 0, -4], scale = [1.0, 3.8, 1.0], color = "#76573b" }
+trunk_crown = { primitive = "cylinder", position = [0.01, 1.30, 0.0], rotation = [0, 0, 5], scale = [0.72, 2.9, 0.72], color = "#806044" }
+
+# One connected crown joint carries all branches; motion is deliberately subtle.
+branch_root = { position = [0.01, 1.43, 0.0], sway = { amplitude = [1.5, 1.0, 1.0], period = 4.6, lag = 0 } }
+branch_left = { parent = "branch_root", position = [0.10, 0.10, 0.0], rotation = [0, 0, 12], sway = { amplitude = [2.0, 2.5, 1.5], period = 4.6, lag = 55 } }
+branch_right = { parent = "branch_root", position = [-0.10, 0.10, -0.01], rotation = [0, 0, -12], sway = { amplitude = [2.0, 2.5, -1.5], period = 4.6, lag = 80 } }
+branch_back = { parent = "branch_root", position = [0.0, 0.08, -0.08], rotation = [0, -5, 0], sway = { amplitude = [1.5, -2.0, 2.0], period = 4.6, lag = 105 } }
+
+# Short branch segments overlap their pivots and terminate inside the leaf clusters.
+left_bough = { parent = "branch_left", primitive = "cylinder", position = [0.20, 0.01, 0.0], rotation = [0, 0, 76], scale = [0.14, 2.15, 0.14], color = "#5d4934" }
+left_leaf_1 = { parent = "branch_left", primitive = "sphere", position = [0.30, 0.00, 0.0], scale = [1.05, 1.55, 0.58], color = "#78864b" }
+left_leaf_2 = { parent = "branch_left", primitive = "sphere", position = [0.35, -0.14, 0.01], scale = [0.86, 1.30, 0.50], color = "#647640" }
+left_leaf_3 = { parent = "branch_left", primitive = "sphere", position = [0.38, -0.27, 0.02], scale = [0.64, 1.10, 0.40], color = "#84904f" }
+
+right_bough = { parent = "branch_right", primitive = "cylinder", position = [-0.20, 0.01, 0.0], rotation = [0, 0, -76], scale = [0.14, 2.15, 0.14], color = "#594631" }
+right_leaf_1 = { parent = "branch_right", primitive = "sphere", position = [-0.30, 0.00, 0.0], scale = [1.05, 1.55, 0.58], color = "#718347" }
+right_leaf_2 = { parent = "branch_right", primitive = "sphere", position = [-0.35, -0.14, 0.01], scale = [0.86, 1.30, 0.50], color = "#5f733d" }
+right_leaf_3 = { parent = "branch_right", primitive = "sphere", position = [-0.38, -0.27, 0.02], scale = [0.64, 1.10, 0.40], color = "#7e8c4c" }
+
+back_bough = { parent = "branch_back", primitive = "cylinder", position = [0.0, -0.01, -0.18], rotation = [18, 0, 0], scale = [0.13, 1.80, 0.13], color = "#5b4932" }
+back_leaf_1 = { parent = "branch_back", primitive = "sphere", position = [0.0, 0.00, -0.24], scale = [0.90, 1.55, 0.54], color = "#718346" }
+back_leaf_2 = { parent = "branch_back", primitive = "sphere", position = [0.01, -0.14, -0.30], scale = [0.70, 1.20, 0.44], color = "#5e753d" }
+
+# Central crown and short hanging strands keep the silhouette continuous.
+crown = { parent = "branch_root", primitive = "sphere", position = [0.0, 0.07, 0.0], scale = [1.28, 1.35, 1.0], color = "#7f8d4c" }
+strand_left = { parent = "branch_left", primitive = "sphere", position = [0.27, -0.34, 0.02], scale = [0.25, 1.85, 0.20], color = "#879253" }
+strand_right = { parent = "branch_right", primitive = "sphere", position = [-0.27, -0.34, 0.02], scale = [0.25, 1.90, 0.20], color = "#748344" }
+strand_center = { parent = "branch_root", primitive = "sphere", position = [0.0, -0.30, 0.04], scale = [0.22, 1.80, 0.18], color = "#8b9653" }
+
+[view.floor]
+primitive = "plane"
+extent = 2.0
+grid_lines = 0
+grid_step = 0.1
