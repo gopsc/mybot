@@ -1521,7 +1521,9 @@ View3D {
         adjustingOrbit = true
         orbit.y = view.cameraHeight
         orbit.eulerRotation = Qt.vector3d(view.cameraPitch, 0, 0)
-        camera.position = Qt.vector3d(0, 0, view.cameraDistance)
+        // Start each world at its closest allowed zoom; the user can still orbit
+        // and zoom out with the wheel.
+        camera.position = Qt.vector3d(0, 0, view.minCameraDistance)
         adjustingOrbit = false
         limitOrbit()
     }

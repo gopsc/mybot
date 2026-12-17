@@ -436,6 +436,7 @@ def test_orbit_camera_stays_above_ground(monkeypatch):
     assert QMetaObject.invokeMethod(root, "resetView")
     assert camera.property("scenePosition").y() >= 1.998
     assert root.property("cameraPitchDeg") == pytest.approx(0)
+    assert camera.property("z") == pytest.approx(root.property("minCameraDistance"))
     root.deleteLater()
     app.processEvents()
 
