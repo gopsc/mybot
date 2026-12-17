@@ -233,18 +233,18 @@ _VISUAL_AUX_NAMES = ("waist_roll", "waist_pitch", "attack_yaw", "attack_pitch",
 _VISUAL_ATTACK_KEYS = (
     # seconds, attack_pitch (deg), attack_yaw (deg), attack_stance (deg),
     # attack_side (deg of 0.001 m slide), visual waist_pitch lean (deg)
-    # The torso twist and lateral carrier slide stay neutral so the shirt,
-    # sleeves, arms and spear keep their attached rest placement. The thrust
-    # uses a deep backward wind-up, a clear arm/spear jab and a forward waist
-    # lunge; the robe/belt follow the same chest pivot, and the spear stays
-    # clear of every body shape throughout the timeline.
+    # A broad readable strike: pull the shoulders/spear back and lean the
+    # torso away, then twist through and drive the arm/spear holder forward
+    # (attack_side slides +Z along the chest) with a deep waist lunge. The
+    # torso twist stays neutral; sleeves ride the arm pivots now, and the
+    # spear stays clear of every body shape throughout the timeline.
     (0.00, 0.0, 0.0, 0.0, 0.0, 0.0),
-    (0.16, -14.0, 10.0, 0.0, 0.0, -8.0),
-    (0.22, -14.0, 10.0, 0.0, 0.0, -8.0),
-    (0.34, 2.0, -12.0, 0.0, 0.0, 20.0),
-    (0.42, 2.0, -13.0, 0.0, 0.0, 28.0),
-    (0.54, 4.0, -13.0, 0.0, 0.0, 40.0),
-    (0.74, 0.0, -13.0, 0.0, 0.0, 0.0),
+    (0.14, -14.0, 12.0, 0.0, 0.0, -22.0),
+    (0.22, -14.0, 12.0, 0.0, 0.0, -22.0),
+    (0.34, 2.0, -18.0, 0.0, 40.0, 24.0),
+    (0.42, 8.0, -24.0, 0.0, 80.0, 42.0),
+    (0.54, 8.0, -24.0, 0.0, 80.0, 48.0),
+    (0.74, 0.0, -16.0, 0.0, 20.0, 10.0),
     (0.88, 0.0, 0.0, 0.0, 0.0, 0.0),
 )
 
@@ -263,6 +263,16 @@ def _visual_attack_pose(t):
                     start[4] + (end[4] - start[4]) * u,
                     start[5] + (end[5] - start[5]) * u)
     return 0.0, 0.0, 0.0, 0.0, 0.0
+
+
+def _strike_phase(elapsed):
+    if elapsed < 0.22:
+        return "windup"
+    if elapsed < 0.54:
+        return "thrust"
+    if elapsed < 0.74:
+        return "recover"
+    return "return"
 
 
 def _axis_quaternion(axis, degrees):
@@ -1199,6 +1209,15 @@ class SimWorld:
                 result[ident] = [round(value, 3) for value in world.joints]
         return result
 
+    def _strike_state(self):
+        """Presentation-only strike timeline exposed while the hero attacks."""
+        elapsed = self._visual_attack_elapsed
+        if elapsed is None:
+            return None
+        duration = _VISUAL_ATTACK_KEYS[-1][0]
+        progress = max(0.0, min(1.0, elapsed / duration))
+        return {"progress": round(progress, 4), "phase": _strike_phase(elapsed)}
+
     def _calm_state_locked(self):
         """Copy the scalar state a renderer needs, and nothing more.
 
@@ -1265,6 +1284,7 @@ class SimWorld:
             "scene": self.scene(),
             **({"auras": auras} if (auras := self._active_auras()) else {}),
             **({"actors": actors} if (actors := self._actor_entries_locked()) else {}),
+            **({"strike": strike} if (strike := self._strike_state()) else {}),
             **({"instance_joints": self.instance_joints(),
                 "instance_world_poses": self._instance_world_poses()}
                if self.instance_worlds else {}),

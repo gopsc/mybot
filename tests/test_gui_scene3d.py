@@ -1060,3 +1060,115 @@ def test_qml_nameplates_project_actor_heads_and_hp_bars(monkeypatch):
     finally:
         view.close()
         root.deleteLater()
+
+
+def test_qml_hero_strike_effects_follow_the_attack_timeline(monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtTest import QTest
+
+    from pymybot.gui.scene3d import _QML, RobotScene3D
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import parse_world_spec
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    root_dir = Path(__file__).resolve().parents[1]
+    sql = (root_dir / "demos" / "sim_hero" / "hero_sim.sql").read_text(encoding="utf-8")
+    scene = ('spec_version = 1\nname = "hero-strike"\nprimary = "hero"\n'
+             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
+             'position = [0.0, 0.0, 0.0]\nscale = 1.0\n')
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (root_dir / "demos" / path).read_bytes())
+    rig = build_rig_from_spec(spec, structure=sql)
+    world = rig.world
+    for index, value in ((0, 529.0), (1, 313.0), (3, 529.0), (4, 313.0)):
+        world.targets[index] = value
+
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    root.setProperty("width", 640)
+    root.setProperty("height", 480)
+    view = RobotScene3D()
+    monkeypatch.setattr(view, "_set", root.setProperty)
+
+    def material_of(node):
+        for child in node.children():
+            if "Material" in child.metaObject().className():
+                return child
+        raise AssertionError("no material on articulated part")
+
+    def show(snapshot):
+        assert view.set_scene(snapshot)
+        app.processEvents()
+        QTest.qWait(20)
+
+    from pymybot.gui.scene3d import _strike_lunge_distance, _strike_lunge_offset
+    assert _strike_lunge_distance(0.22) == pytest.approx(-0.10)
+    assert _strike_lunge_distance(0.50) == pytest.approx(0.52)
+    assert _strike_lunge_offset({"yaw": 3.141592653589793}, {"progress": 0.5}, 1.0) == (
+        pytest.approx(0.0, abs=1e-6), 0.0, pytest.approx(-520.0))
+
+    try:
+        # Windup: weapon glow and charging ground ring, no thrust streak yet.
+        for _ in range(10):
+            world.step(1.0 / 60.0)
+        windup = world.snapshot()
+        assert windup["strike"]["phase"] == "windup"
+        show(windup)
+        assert root.property("strikeActive") is True
+        assert root.property("strikeChargeLevel") > 0.4
+        assert root.property("strikeThrustLevel") == pytest.approx(0.0, abs=1e-6)
+        assert root.property("strikeGlowLevel") > 0.3
+        windup_z = root.property("nameplates")[0]["z"]
+        assert windup_z < -0.03  # steps back before lunging
+        assert root.findChild(QObject, "strikeAnchor").property("visible")
+        assert root.findChild(QObject, "strikeCore").property("visible")
+        assert not root.findChild(QObject, "strikeStreakOuter").property("visible")
+        assert root.findChild(QObject, "strikeGround").property("visible")
+        spear = root.findChild(QObject, "articulated-spear_head")
+        hand = root.findChild(QObject, "articulated-left_hand")
+        spear_glow = material_of(spear).property("emissiveFactor").x()
+        hand_glow = material_of(hand).property("emissiveFactor").x()
+        assert spear_glow > 0.3
+        assert 0.0 < hand_glow < spear_glow
+
+        # Thrust apex: bright bolt, burst light/ring and ground shockwave.
+        while world.snapshot().get("strike", {}).get("progress", 0.0) < 0.47:
+            world.step(1.0 / 60.0)
+        apex = world.snapshot()
+        assert apex["strike"]["phase"] == "thrust"
+        show(apex)
+        assert root.property("strikeThrustLevel") > 0.8
+        assert root.property("strikeBurstLevel") > 0.5
+        assert root.property("strikeRingLife") > 0.4
+        assert root.property("strikeGlowLevel") > 2.0
+        assert root.findChild(QObject, "strikeStreakOuter").property("visible")
+        assert root.findChild(QObject, "strikeStreakCore").property("visible")
+        assert root.findChild(QObject, "strikeBurstRing").property("visible")
+        assert root.findChild(QObject, "strikeLight").property("brightness") > 3.0
+        assert root.findChild(QObject, "strikeGroundPool").property("visible")
+        assert material_of(spear).property("emissiveFactor").x() > 1.0
+        apex_z = root.property("nameplates")[0]["z"]
+        assert apex_z > windup_z + 0.4  # whole-body forward lunge
+        # The visual lunge also moves the articulated model forward.
+        transforms = root.property("articulatedTransforms")
+        assert "spear_head" in transforms
+
+        # Timeline expiry hides every effect and clears the weapon glow.
+        while "strike" in world.snapshot():
+            world.step(1.0 / 60.0)
+        show(world.snapshot())
+        assert root.property("strikeActive") is False
+        assert root.property("strikeGlowLevel") == pytest.approx(0.0)
+        assert not root.findChild(QObject, "strikeAnchor").property("visible")
+        assert root.findChild(QObject, "strikeLight").property("brightness") == pytest.approx(0.0)
+        assert material_of(spear).property("emissiveFactor").x() == pytest.approx(0.0)
+    finally:
+        view.close()
+        root.deleteLater()

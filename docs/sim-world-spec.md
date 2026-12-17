@@ -116,7 +116,7 @@
 - **动作脚本只写动作**：舵机/关节目标按 `max_rate` 插值并写入 `snapshot().joints` 与 3D 场景，仅驱动视觉。改变腿部姿态不会使机身移动、倾斜、下落、旋转或产生接触响应。
 - **机身运动只来自专用驱动**：世界可声明 `[[devices]] type = "motion"`（`path` 必须为 `sim://`），结构 SQL 用普通 I2C 表绑定 `Motion.py` / `Steer.py` 向寄存器写前进/侧向速度、偏航角速度与离地高度，写入即保持直到同轴清零或 `stop`（见 §4.5）。没有 `motion` 命令时机身保持静止（速度清零、高度不变）。
 - **场景对象碰撞**：`SimWorld.step` 在父子世界完成步进后按水平圆形碰撞体分离重叠物体。默认半径由模型可见 primitive 水平包围范围 × 实例 `scale` 推导，可用模型/实例 `collision_radius` 覆盖（`0` 禁用）；高道具（`camera_pillar`）默认半径 `0.15` 米，`floor_marker` 不参与，除非显式声明半径。挂载 `motion` 器件的主实例/结构化实例为可移动体，静态实例和高道具不可移动；可移动体之间按半径平方反比分担重叠，移动体碰撞静态物时只推开移动体并保留切向滑动。只作用于 XZ 平面，不计算高度碰撞、质量、动量传递或刚体动力学。
-- **视觉内部关节**：`[[joints]] internal = true`（通常 `role = "aux"`）在结构合并时保留且不要求舵机行，供分层视觉使用。`SimWorld` 的表现层按动作目标计算这些关节并写入 `snapshot().joints`（例如 `waist_roll`/`waist_pitch` 随左右髋差摆动，`attack_yaw`/`attack_pitch`/`attack_stance`/`attack_side` 在双腿同时下蹲时播放约 0.88 s 的纯视觉长矛突刺时间线），不改变机身位姿或任何物理量。
+- **视觉内部关节**：`[[joints]] internal = true`（通常 `role = "aux"`）在结构合并时保留且不要求舵机行，供分层视觉使用。`SimWorld` 的表现层按动作目标计算这些关节并写入 `snapshot().joints`（例如 `waist_roll`/`waist_pitch` 随左右髋差摆动，`attack_yaw`/`attack_pitch`/`attack_stance`/`attack_side` 在双腿同时下蹲时播放约 0.88 s 的纯视觉长矛突刺时间线），不改变机身位姿或任何物理量。突刺期间快照顶层追加 `strike`：`{progress: 0..1, phase: "windup" | "thrust" | "recover" | "return"}`，时间线结束后省略。Qt 第三人称据此在主角色长矛上渲染蓄力辉光、能量突刺光柱、顶点闪光/冲击环/火花与脚下蓄力地环，并让长矛和手部材质发光；同时给主角色施加纯视觉前冲位移（蓄力后撤约 0.10 m，突刺前冲约 0.52 m × scale，随收招归零）并同步移动名牌与地环，快照 `pose` 与碰撞位置保持不变。袖子/袖口挂在手臂枢轴上跟随大幅挥矛，效果只读快照，不产生物理效果，Pillow 抓图不绘制。
 - **相机**：第一人称抓图始终使用 Pillow 轻量渲染（地面网格/贴图、道具、天气），不需要 OpenGL；MuJoCo 图传路径已移除。
 - 验证：`python -m pytest -q tests/test_sim_physics.py tests/test_sim_physics_generic.py tests/test_sim_motion.py tests/test_sim_scscl.py`。
 

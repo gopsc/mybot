@@ -81,12 +81,16 @@ View3D {
         property var surface: null
         property string auraKey: view.primaryAuraId
         property var auraMap: view.auras
+        property real strikeWeight: 0.0
         readonly property vector3d glowVector: view.auraGlow(auraKey, auraMap)
+        readonly property real strikeLevel: view.strikeGlowLevel * strikeWeight
         readonly property string mapSource: surface ? surface.texture || "" : ""
         property color fallbackColor: "#ffffff"
         baseColor: mapSource ? "#ffffff" : fallbackColor
         baseColorMap: mapSource ? imageMap : null
-        emissiveFactor: glowVector
+        emissiveFactor: Qt.vector3d(glowVector.x + strikeLevel,
+                                    glowVector.y + strikeLevel * 0.62,
+                                    glowVector.z + strikeLevel * 0.22)
         Texture {
             id: imageMap
             objectName: mapSource ? "partTexture" : ""
@@ -106,6 +110,57 @@ View3D {
     property var auras: []
     property string primaryAuraId: ""
     property var nameplates: []
+    property bool strikeActive: false
+    property real strikeProgress: 0
+    property string strikePhase: ""
+    function strikeClamp01(value) {
+        return Math.max(0, Math.min(1, Number(value || 0)))
+    }
+    function strikeSmooth(value) {
+        var x = view.strikeClamp01(value)
+        return x * x * (3 - 2 * x)
+    }
+    function strikeCharge() {
+        if (!view.strikeActive) return 0
+        var p = view.strikeClamp01(view.strikeProgress)
+        return view.strikeSmooth(p / 0.20) * (1 - view.strikeSmooth((p - 0.28) / 0.12))
+    }
+    function strikeThrust() {
+        if (!view.strikeActive) return 0
+        var p = view.strikeClamp01(view.strikeProgress)
+        return view.strikeSmooth((p - 0.20) / 0.16) * (1 - view.strikeSmooth((p - 0.60) / 0.20))
+    }
+    function strikeBurst() {
+        if (!view.strikeActive) return 0
+        var p = view.strikeClamp01(view.strikeProgress)
+        return view.strikeSmooth((p - 0.42) / 0.045) * (1 - view.strikeSmooth((p - 0.47) / 0.23))
+    }
+    function strikeRingGrow() {
+        var p = view.strikeClamp01(view.strikeProgress)
+        return view.strikeClamp01((p - 0.42) / 0.34)
+    }
+    function strikeRingLevel() {
+        if (!view.strikeActive) return 0
+        var p = view.strikeClamp01(view.strikeProgress)
+        return view.strikeSmooth((p - 0.42) / 0.035) * (1 - view.strikeSmooth((p - 0.50) / 0.26))
+    }
+    readonly property real strikeChargeLevel: view.strikeCharge()
+    readonly property real strikeThrustLevel: view.strikeThrust()
+    readonly property real strikeBurstLevel: view.strikeBurst()
+    readonly property real strikeRingGrowth: view.strikeRingGrow()
+    readonly property real strikeRingLife: view.strikeRingLevel()
+    readonly property real strikeGlowLevel: view.strikeActive
+        ? Math.min(2.8, view.strikeChargeLevel * 0.8
+                     + view.strikeThrustLevel * 1.25
+                     + view.strikeBurstLevel * 2.2)
+        : 0
+    readonly property var primaryActor: {
+        for (var i = 0; i < view.nameplates.length; ++i) {
+            if (view.nameplates[i] && view.nameplates[i].primary)
+                return view.nameplates[i]
+        }
+        return null
+    }
     function nameplatePoint(actor) {
         // Touch the camera/scene properties so the projection binding updates
         // when the orbit, zoom, viewport or followed body moves.
@@ -831,6 +886,217 @@ View3D {
                 surface: modelData
                 fallbackColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
                 roughness: 0.72
+                strikeWeight: modelData.id.indexOf("spear_") === 0 ? 1.0
+                              : ((modelData.id === "left_hand" || modelData.id === "right_hand") ? 0.3 : 0.0)
+            }
+        }
+    }
+
+    // Strike presentation for the primary spear user: an energy bolt and
+    // shock ring ride the spear-head transform, while a ground ring charges
+    // under the actor. Everything is driven by snapshot strike progress.
+    Node {
+        id: strikeAnchor
+        objectName: "strikeAnchor"
+        readonly property var headPose: view.articulatedTransforms
+                                        && Object.prototype.hasOwnProperty.call(view.articulatedTransforms, "spear_head")
+                                        ? view.articulatedTransforms["spear_head"] : null
+        readonly property real modelScale: view.primaryScale
+        readonly property real tipY: 172 * modelScale
+        readonly property real charge: view.strikeChargeLevel
+        readonly property real thrust: view.strikeThrustLevel
+        readonly property real burst: view.strikeBurstLevel
+        visible: view.strikeActive && headPose !== null
+        position: headPose ? Qt.vector3d(headPose.position[0], headPose.position[1], headPose.position[2])
+                           : Qt.vector3d(0, 0, 0)
+        rotation: headPose ? view.worldRotation(headPose.quat) : Qt.quaternion(1, 0, 0, 0)
+
+        PointLight {
+            objectName: "strikeLight"
+            position: Qt.vector3d(0, strikeAnchor.tipY, 0)
+            color: "#ffc45e"
+            brightness: strikeAnchor.visible
+                        ? (strikeAnchor.charge * 1.4 + strikeAnchor.burst * 5.0)
+                          * Math.max(0.45, Math.min(1.0, strikeAnchor.modelScale + 0.35)) : 0
+            constantFade: 1.0
+            linearFade: 0.0
+            quadraticFade: 0.04 / Math.max(0.01,
+                                           Math.pow(1.9 * Math.max(0.25, strikeAnchor.modelScale), 2))
+            castsShadow: false
+        }
+        Model {
+            objectName: "strikeCore"
+            source: "#Sphere"
+            visible: strikeAnchor.visible
+                     && (strikeAnchor.charge + strikeAnchor.thrust + strikeAnchor.burst) > 0.01
+            position: Qt.vector3d(0, strikeAnchor.tipY - 48 * strikeAnchor.modelScale, 0)
+            readonly property real k: 0.35 + 0.55 * strikeAnchor.charge
+                                      + 0.85 * strikeAnchor.thrust + 1.35 * strikeAnchor.burst
+            scale: Qt.vector3d(k * 1.5 * strikeAnchor.modelScale,
+                               k * 2.2 * strikeAnchor.modelScale,
+                               k * 1.5 * strikeAnchor.modelScale)
+            castsShadows: false
+            materials: PrincipledMaterial {
+                lighting: PrincipledMaterial.NoLighting
+                baseColor: "#fff0b8"
+                emissiveFactor: Qt.vector3d(2.6, 1.75, 0.55)
+                opacity: Math.min(0.92, 0.16 * strikeAnchor.charge + 0.42 * strikeAnchor.thrust
+                                        + 0.78 * strikeAnchor.burst)
+                alphaMode: PrincipledMaterial.Blend
+                cullMode: Material.NoCulling
+            }
+        }
+        Model {
+            objectName: "strikeStreakOuter"
+            source: "#Sphere"
+            visible: strikeAnchor.visible && strikeAnchor.thrust > 0.01
+            position: Qt.vector3d(0, strikeAnchor.tipY
+                                     + (90 + 150 * strikeAnchor.thrust) * strikeAnchor.modelScale, 0)
+            readonly property real width: (0.45 + 0.75 * strikeAnchor.thrust
+                                           + 0.55 * strikeAnchor.burst) * strikeAnchor.modelScale
+            scale: Qt.vector3d(width, (0.45 + 3.5 * strikeAnchor.thrust
+                                       + 1.3 * strikeAnchor.burst) * strikeAnchor.modelScale, width)
+            castsShadows: false
+            materials: PrincipledMaterial {
+                lighting: PrincipledMaterial.NoLighting
+                baseColor: "#ffae3d"
+                emissiveFactor: Qt.vector3d(2.6, 1.15, 0.22)
+                opacity: Math.min(0.82, 0.35 * strikeAnchor.thrust + 0.45 * strikeAnchor.burst)
+                alphaMode: PrincipledMaterial.Blend
+                cullMode: Material.NoCulling
+            }
+        }
+        Model {
+            objectName: "strikeStreakCore"
+            source: "#Sphere"
+            visible: strikeAnchor.visible && strikeAnchor.thrust > 0.01
+            position: Qt.vector3d(0, strikeAnchor.tipY
+                                     + (70 + 160 * strikeAnchor.thrust) * strikeAnchor.modelScale, 0)
+            readonly property real width: (0.15 + 0.24 * strikeAnchor.thrust
+                                           + 0.26 * strikeAnchor.burst) * strikeAnchor.modelScale
+            scale: Qt.vector3d(width, (0.30 + 4.1 * strikeAnchor.thrust
+                                       + 1.4 * strikeAnchor.burst) * strikeAnchor.modelScale, width)
+            castsShadows: false
+            materials: PrincipledMaterial {
+                lighting: PrincipledMaterial.NoLighting
+                baseColor: "#fff7dc"
+                emissiveFactor: Qt.vector3d(3.0, 2.45, 1.35)
+                opacity: Math.min(0.9, 0.72 * strikeAnchor.thrust)
+                alphaMode: PrincipledMaterial.Blend
+                cullMode: Material.NoCulling
+            }
+        }
+        Node {
+            objectName: "strikeBurstRing"
+            visible: strikeAnchor.visible && view.strikeRingLife > 0.01
+            position: Qt.vector3d(0, strikeAnchor.tipY, 0)
+            Repeater3D {
+                model: 20
+                delegate: Model {
+                    required property int index
+                    readonly property real angle: index / 20 * Math.PI * 2
+                    readonly property real radius: (115 + 540 * view.strikeRingGrowth)
+                                                   * strikeAnchor.modelScale
+                    readonly property real segLength: 2 * Math.PI * radius / 20 * 1.18
+                    readonly property real thin: Math.max(0.5, strikeAnchor.modelScale)
+                    source: "#Cube"
+                    position: Qt.vector3d(Math.cos(angle) * radius, 0, Math.sin(angle) * radius)
+                    eulerRotation.y: -angle * 180 / Math.PI - 90
+                    scale: Qt.vector3d(segLength / 100, 0.09 * thin, 0.18 * thin)
+                    castsShadows: false
+                    materials: PrincipledMaterial {
+                        lighting: PrincipledMaterial.NoLighting
+                        baseColor: "#ffd27a"
+                        emissiveFactor: Qt.vector3d(2.8, 1.7, 0.55)
+                        opacity: 0.85 * view.strikeRingLife
+                        alphaMode: PrincipledMaterial.Blend
+                        cullMode: Material.NoCulling
+                    }
+                }
+            }
+        }
+        Repeater3D {
+            model: 14
+            delegate: Model {
+                required property int index
+                readonly property real angle: index / 14 * Math.PI * 2 + 0.22
+                readonly property real spread: (90 + 500 * view.strikeRingGrowth)
+                                               * strikeAnchor.modelScale
+                readonly property real lift: ((index % 3) - 1) * spread * 0.12
+                readonly property real thin: Math.max(0.5, strikeAnchor.modelScale)
+                source: "#Cube"
+                visible: strikeAnchor.visible && strikeAnchor.burst > 0.01
+                position: Qt.vector3d(Math.cos(angle) * spread,
+                                      strikeAnchor.tipY + lift,
+                                      Math.sin(angle) * spread)
+                eulerRotation.y: -angle * 180 / Math.PI
+                scale: Qt.vector3d((0.75 + 1.55 * strikeAnchor.burst)
+                                   * strikeAnchor.modelScale,
+                                   0.13 * thin, 0.13 * thin)
+                castsShadows: false
+                materials: PrincipledMaterial {
+                    lighting: PrincipledMaterial.NoLighting
+                    baseColor: "#ffe6a6"
+                    emissiveFactor: Qt.vector3d(3.0, 2.0, 0.55)
+                    opacity: Math.min(0.95, strikeAnchor.burst)
+                    alphaMode: PrincipledMaterial.Blend
+                    cullMode: Material.NoCulling
+                }
+            }
+        }
+    }
+    Node {
+        id: strikeGround
+        objectName: "strikeGround"
+        readonly property var actor: view.primaryActor
+        readonly property real modelScale: view.primaryScale
+        readonly property real charge: view.strikeChargeLevel
+        readonly property real ring: view.strikeRingLife
+        readonly property real growth: view.strikeRingGrowth
+        visible: view.strikeActive && actor !== null && (charge + ring) > 0.01
+        position: actor ? view.propPosition(actor.x, actor.y + 0.004, actor.z)
+                        : Qt.vector3d(0, 0, 0)
+        Model {
+            objectName: "strikeGroundPool"
+            source: "#Cylinder"
+            visible: strikeGround.visible
+            readonly property real radius: (120 + 390 * strikeGround.growth)
+                                           * strikeGround.modelScale
+            scale: Qt.vector3d(2 * radius / 100,
+                               0.015 * Math.max(0.5, strikeGround.modelScale),
+                               2 * radius / 100)
+            castsShadows: false
+            materials: PrincipledMaterial {
+                lighting: PrincipledMaterial.NoLighting
+                baseColor: "#ffb347"
+                emissiveFactor: Qt.vector3d(1.7, 0.85, 0.22)
+                opacity: 0.18 * strikeGround.charge + 0.20 * strikeGround.ring
+                alphaMode: PrincipledMaterial.Blend
+                cullMode: Material.NoCulling
+            }
+        }
+        Repeater3D {
+            model: 16
+            delegate: Model {
+                required property int index
+                readonly property real angle: index / 16 * Math.PI * 2
+                readonly property real radius: (120 + 430 * strikeGround.growth)
+                                               * strikeGround.modelScale
+                readonly property real segLength: 2 * Math.PI * radius / 16 * 1.18
+                readonly property real thin: Math.max(0.5, strikeGround.modelScale)
+                source: "#Cube"
+                position: Qt.vector3d(Math.cos(angle) * radius, 3, Math.sin(angle) * radius)
+                eulerRotation.y: -angle * 180 / Math.PI - 90
+                scale: Qt.vector3d(segLength / 100, 0.07 * thin, 0.16 * thin)
+                castsShadows: false
+                materials: PrincipledMaterial {
+                    lighting: PrincipledMaterial.NoLighting
+                    baseColor: "#ffd27a"
+                    emissiveFactor: Qt.vector3d(2.6, 1.55, 0.45)
+                    opacity: Math.max(0.55 * strikeGround.charge, 0.72 * strikeGround.ring)
+                    alphaMode: PrincipledMaterial.Blend
+                    cullMode: Material.NoCulling
+                }
             }
         }
     }

@@ -152,12 +152,14 @@ _FOLLOW_SNAP_MM = 2000.0
 _FOLLOW_EPS_MM = 0.5
 
 
-def _articulated_transforms(parts, state):
+def _articulated_transforms(parts, state, *, offset=(0.0, 0.0, 0.0)):
     """Evaluate rigid parent transforms; visual scales never scale children."""
     from ..world_spec import visual_rotation
 
     pose = state.get("pose") or {}
-    root = (QVector3D(*(1000 * pose.get(axis, 0) for axis in "xyz")),
+    root = (QVector3D(1000 * pose.get("x", 0) + offset[0],
+                      1000 * pose.get("y", 0) + offset[1],
+                      1000 * pose.get("z", 0) + offset[2]),
             QQuaternion.fromEulerAngles(math.degrees(pose.get("pitch", 0)),
                                         -math.degrees(pose.get("yaw", 0)),
                                         math.degrees(pose.get("roll", 0))))
@@ -248,7 +250,48 @@ def _scene_props(props):
     return out
 
 
-def _scene_nameplates(actors):
+def _smooth01(value):
+    value = max(0.0, min(1.0, float(value)))
+    return value * value * (3.0 - 2.0 * value)
+
+
+def _strike_lunge_distance(progress):
+    """Forward lunge (metres at scale 1) for a 0..1 strike timeline."""
+    p = max(0.0, min(1.0, float(progress)))
+    if p <= 0.0:
+        return 0.0
+    if p < 0.22:
+        return -0.10 * _smooth01(p / 0.22)
+    if p < 0.25:
+        return -0.10
+    if p < 0.44:
+        return -0.10 + 0.62 * _smooth01((p - 0.25) / 0.19)
+    if p < 0.60:
+        return 0.52
+    if p < 0.84:
+        return 0.52 * (1.0 - _smooth01((p - 0.60) / 0.24))
+    return 0.0
+
+
+def _strike_lunge_offset(pose, strike, scale):
+    """World millimetre offset for a presentation-only hero lunge."""
+    if not isinstance(strike, dict) or not isinstance(pose, dict):
+        return (0.0, 0.0, 0.0)
+    try:
+        progress = float(strike.get("progress", 0.0))
+        yaw = float(pose.get("yaw", 0.0))
+        scale = float(scale)
+    except (TypeError, ValueError):
+        return (0.0, 0.0, 0.0)
+    distance = _strike_lunge_distance(progress)
+    if distance == 0.0 or scale <= 0.0:
+        return (0.0, 0.0, 0.0)
+    travel = distance * 1000.0 * scale
+    # Model +Z is forward; scene yaw rotation uses -yaw around Y.
+    return (-math.sin(yaw) * travel, 0.0, math.cos(yaw) * travel)
+
+
+def _scene_nameplates(actors, *, primary_offset_m=(0.0, 0.0)):
     """Flatten visible actors for the QML overhead nameplate/health-bar layer.
 
     Coordinates stay in world metres (plus the model's visual height); QML
@@ -261,12 +304,14 @@ def _scene_nameplates(actors):
         position = actor.get("position") or (0.0, 0.0, 0.0)
         try:
             x, y, z = (list(position) + [0.0, 0.0, 0.0])[:3]
+            primary = bool(actor.get("primary"))
+            dx, dz = primary_offset_m if primary else (0.0, 0.0)
             out.append({
                 "id": str(actor.get("id") or ""),
                 "name": str(actor.get("name") or ""),
                 "role": str(actor.get("role") or "prop"),
-                "primary": bool(actor.get("primary")),
-                "x": float(x), "y": float(y), "z": float(z),
+                "primary": primary,
+                "x": float(x) + float(dx), "y": float(y), "z": float(z) + float(dz),
                 "height": float(actor.get("height") or 0.0),
                 "hp": float(actor.get("hp") or 0.0),
                 "maxHp": float(actor.get("max_hp") or 0.0),
@@ -712,7 +757,16 @@ class RobotScene3D(QWidget):
             pose = dict(state.get("pose") or {})
             pose["y"] = float(pose.get("y", 0.0)) - float(legs[0]["y"]) / 1000.0
             primary_state = {**state, "pose": pose}
-        ok = self._set("articulatedTransforms", _articulated_transforms(parts, primary_state)) and ok
+        strike = state.get("strike")
+        strike = strike if isinstance(strike, dict) else {}
+        try:
+            strike_progress = float(strike.get("progress", 0.0))
+        except (TypeError, ValueError):
+            strike_progress = 0.0
+        lunge_mm = _strike_lunge_offset(primary_state.get("pose") or {}, strike,
+                                        scene.get("scale", 1.0))
+        ok = self._set("articulatedTransforms",
+                       _articulated_transforms(parts, primary_state, offset=lunge_mm)) and ok
         angles = state.get("instance_joints") or {}
         transforms = {}
         for item in scene.get("instances", ()):
@@ -726,7 +780,12 @@ class RobotScene3D(QWidget):
         primary_aura = next((aura.get("id", "") for aura in auras
                              if isinstance(aura, dict) and aura.get("primary")), "")
         ok = self._set("primaryAuraId", primary_aura) and ok
-        ok = self._set("nameplates", _scene_nameplates(state.get("actors"))) and ok
+        ok = self._set("nameplates", _scene_nameplates(
+            state.get("actors"), primary_offset_m=(lunge_mm[0] / 1000.0,
+                                                   lunge_mm[2] / 1000.0))) and ok
+        ok = self._set("strikeActive", bool(strike)) and ok
+        ok = self._set("strikeProgress", strike_progress if strike else 0.0) and ok
+        ok = self._set("strikePhase", str(strike.get("phase", "")) if strike else "") and ok
         return self._apply_scene_pose(state, values, ok)
 
     def _describe_scene(self, scene, legs):

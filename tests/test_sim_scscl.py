@@ -542,13 +542,13 @@ def test_hero_attack_script_thrusts_spear_and_recovers(scale):
             peak_stance = max(peak_stance, world.joints[10])
             peak_side = max(peak_side, world.joints[11])
     assert 1.0 < elapsed < 1.4
-    assert 3.5 < peak_pitch <= 4.2
-    assert -13.5 < peak_yaw < -12.5
-    assert 39.0 < peak_waist <= 40.5
-    # The torso twist and lateral carrier slide stay neutral, so no upper-body
-    # part separates from its attached torso/sleeve/arm rig.
+    assert 7.0 < peak_pitch <= 8.5
+    assert -25.0 < peak_yaw < -23.0
+    assert 46.0 < peak_waist <= 49.0
+    # The torso twist stays neutral while the arm/spear carrier slides
+    # forward along +Z for a visible lunge.
     assert peak_stance == pytest.approx(0.0, abs=1e-9)
-    assert peak_side == pytest.approx(0.0, abs=1e-9)
+    assert 70.0 < peak_side <= 81.0
     # The whole attack is visual-only: pose stays fixed throughout.
     assert (world.x, world.y, world.z, world.yaw) == pytest.approx(start)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
@@ -585,23 +585,21 @@ def test_hero_attack_keeps_parts_attached_and_spear_clear_of_torso():
             world.step(dt)
             frames.append(list(world.joints))
     peak_joints = max(frames, key=lambda values: values[7])
-    assert peak_joints[7] > 35.0
+    assert peak_joints[7] > 40.0
     peak = {part["id"]: (pos, rot, part)
             for part, pos, rot in articulated_part_transforms(nodes, peak_joints)}
-    shirt_pos, shirt_rot, _ = peak["shirt"]
-    rest_shirt_pos, rest_shirt_rot, _ = rest["shirt"]
-    # The shirt and both sleeves keep their exact attached relative placement:
-    # no torso twist can pull the shoulder pieces away from the body.
-    for sleeve in ("left_sleeve", "right_sleeve"):
-        rest_rel = rest_shirt_rot.T @ (rest[sleeve][0] - rest_shirt_pos)
-        peak_rel = shirt_rot.T @ (peak[sleeve][0] - shirt_pos)
-        assert peak_rel == pytest.approx(rest_rel, abs=1e-6)
-    # Sleeves stay wrapped around the shoulder ends of the upper arms.
+    # Sleeves ride the arm pivots, so they keep their exact attached local
+    # placement on the upper arms through the whole wide swing.
     for sleeve, upper in (("left_sleeve", "left_upper_arm"),
                           ("right_sleeve", "right_upper_arm")):
-        rest_gap = np.linalg.norm(rest[sleeve][0] - rest[upper][0])
-        peak_gap = np.linalg.norm(peak[sleeve][0] - peak[upper][0])
-        assert peak_gap <= rest_gap + 0.04
+        rest_upper_pos, rest_upper_rot, _ = rest[upper]
+        peak_upper_pos, peak_upper_rot, _ = peak[upper]
+        rest_rel = rest_upper_rot.T @ (rest[sleeve][0] - rest_upper_pos)
+        peak_rel = peak_upper_rot.T @ (peak[sleeve][0] - peak_upper_pos)
+        assert peak_rel == pytest.approx(rest_rel, abs=1e-6)
+        rest_gap = np.linalg.norm(rest[sleeve][0] - rest_upper_pos)
+        peak_gap = np.linalg.norm(peak[sleeve][0] - peak_upper_pos)
+        assert peak_gap == pytest.approx(rest_gap, abs=1e-6)
     # Both hands remain on the spear shaft.
     shaft_pos, shaft_rot, shaft_part = peak["spear_shaft"]
     axis = shaft_rot @ np.array([0.0, 1.0, 0.0])

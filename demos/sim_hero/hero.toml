@@ -176,9 +176,10 @@ chest_pivot = { parent = "waist_pivot", joint = "waist_pitch", axis = "x", posit
 torso_pivot = { parent = "chest_pivot", joint = "attack_stance", axis = "y", position = [0.0, 0.0, 0.0] }
 # Shoulder-axis carrier for the two-handed spear attack; rotation zero keeps
 # the original rest pose, and the arms and spear share it as one rigid holder.
-# attack_side is kept neutral by the current lunge timeline so the arm/spear
-# carrier stays aligned with the chest and sleeves.
-strike_slide = { parent = "chest_pivot", joint = "attack_side", axis = "none", slide = [0.001, 0.0, 0.0], position = [0.0, 0.0, 0.0] }
+# attack_side slides the arm/spear holder forward along the chest's local +Z
+# (0.001 m per degree), giving the thrust a visible lunge while clearing the
+# torso as the spear tilts.
+strike_slide = { parent = "chest_pivot", joint = "attack_side", axis = "none", slide = [0.0, 0.0, 0.001], position = [0.0, 0.0, 0.0] }
 strike_aim = { parent = "strike_slide", joint = "attack_yaw", axis = "y", position = [0.0, 0.274, 0.0] }
 strike_pivot = { parent = "strike_aim", joint = "attack_pitch", axis = "x", position = [0.0, 0.0, 0.0] }
 left_hip_pivot = { joint = "left_hip", axis = "x", position = [0.105, 0.9, 0] }
@@ -232,8 +233,10 @@ nose = { parent = "head", primitive = "sphere", position = [0, -0.014, 0.088], r
 mouth = { parent = "head", primitive = "cube", position = [0, -0.048, 0.08], rotation = [20, 0, 0], scale = [0.33, 0.049, 0.058], color = "#704d42" }
 scar_left = { parent = "head", primitive = "cube", position = [0.043, -0.021, 0.073], rotation = [10, 35, -22], scale = [0.032, 0.27, 0.05], color = "#79564a" }
 left_arm_pivot = { parent = "strike_pivot", position = [0.181, 0.0, 0.0], rotation = [59.14, -178.45, 0.0] }
-left_sleeve = { parent = "chest_pivot", primitive = "sphere", position = [0.182254, 0.246301, 0.046338], rotation = [59.14, -178.45, 0.0], scale = [1.68, 2.71, 1.86], color = "#514e48" }
-left_sleeve_band = { parent = "chest_pivot", primitive = "cylinder", position = [0.18439, 0.19911, 0.125284], rotation = [59.14, -178.45, 0.0], scale = [1.34, 0.35, 1.47], color = "#354247" }
+# Sleeves ride the arm pivots (local -Y along each arm) so the shoulder cloth
+# follows a wide spear swing instead of staying fixed to the chest.
+left_sleeve = { parent = "left_arm_pivot", primitive = "sphere", position = [0.0, -0.054, 0.0], scale = [1.68, 2.71, 1.86], color = "#514e48" }
+left_sleeve_band = { parent = "left_arm_pivot", primitive = "cylinder", position = [0.0, -0.146, 0.0], scale = [1.34, 0.35, 1.47], color = "#354247" }
 left_upper_arm = { parent = "left_arm_pivot", primitive = "sphere", position = [0, -0.223, 0], scale = [0.89, 2.69, 0.91], color = "#a77f65" }
 left_elbow = { parent = "left_arm_pivot", position = [0, -0.33, 0], rotation = [9.47, 19.65, 142.26] }
 left_forearm = { parent = "left_elbow", primitive = "sphere", position = [0, -0.098, 0], scale = [0.75, 2.49, 0.78], color = "#a77f65" }
@@ -241,8 +244,8 @@ left_wrap_1 = { parent = "left_elbow", primitive = "cylinder", position = [0, -0
 left_wrap_2 = { parent = "left_elbow", primitive = "cylinder", position = [0, -0.166, 0], scale = [0.72, 0.29, 0.74], color = "#716153" }
 left_hand = { parent = "left_elbow", primitive = "sphere", position = [0, -0.202, 0], rotation = [0, 0, -127], scale = [0.73, 0.96, 0.72], color = "#a77f65" }
 right_arm_pivot = { parent = "strike_pivot", position = [-0.181, 0.0, 0.0], rotation = [40.01, 177.91, 0.0] }
-right_sleeve = { parent = "chest_pivot", primitive = "sphere", position = [-0.182266, 0.23264, 0.034695], rotation = [40.01, 177.91, 0.0], scale = [1.68, 2.71, 1.86], color = "#514e48" }
-right_sleeve_band = { parent = "chest_pivot", primitive = "cylinder", position = [-0.184423, 0.162174, 0.093804], rotation = [40.01, 177.91, 0.0], scale = [1.34, 0.35, 1.47], color = "#354247" }
+right_sleeve = { parent = "right_arm_pivot", primitive = "sphere", position = [0.0, -0.054, 0.0], scale = [1.68, 2.71, 1.86], color = "#514e48" }
+right_sleeve_band = { parent = "right_arm_pivot", primitive = "cylinder", position = [0.0, -0.146, 0.0], scale = [1.34, 0.35, 1.47], color = "#354247" }
 right_upper_arm = { parent = "right_arm_pivot", primitive = "sphere", position = [0, -0.223, 0], scale = [0.89, 2.69, 0.91], color = "#a77f65" }
 right_elbow = { parent = "right_arm_pivot", position = [0, -0.33, 0], rotation = [50.91, 7.36, -98.22] }
 right_forearm = { parent = "right_elbow", primitive = "sphere", position = [0, -0.119, 0], scale = [0.75, 2.88, 0.78], color = "#a77f65" }
