@@ -32,7 +32,7 @@ def test_demo_models_declare_display_names_and_stats():
     assert (scene.display_name, scene.stats) == ("游侠", StatsSpec(max_hp=120.0, attack=18.0))
     by_id = {item.id: item for item in scene.instances}
     assert (by_id["fuxi"].display_name, by_id["fuxi"].stats) == (
-        "伏羲", StatsSpec(max_hp=150.0, attack=14.0))
+        "伏羲", StatsSpec(max_hp=225.0, attack=7.0))
     assert (by_id["spider"].display_name, by_id["spider"].stats) == (
         "机关蛛", StatsSpec(max_hp=80.0, attack=8.0))
 
@@ -64,7 +64,7 @@ stats = { attack = 3.5 }
     assert (parsed.display_name, parsed.stats) == ("阿侠", StatsSpec(max_hp=200.0, attack=18.0))
     by_id = {item.id: item for item in parsed.instances}
     assert (by_id["fuxi"].display_name, by_id["fuxi"].stats) == (
-        "小伏羲", StatsSpec(max_hp=40.0, attack=14.0))
+        "小伏羲", StatsSpec(max_hp=40.0, attack=7.0))
     # Partial instance override keeps unspecified fields from the model.
     assert (by_id["spider"].display_name, by_id["spider"].stats) == (
         "机关蛛", StatsSpec(max_hp=80.0, attack=3.5))
@@ -133,7 +133,7 @@ def test_snapshot_exposes_visible_actor_stats_and_tracks_structured_monster():
     assert actors["fuxi"]["position"] == [0.7, 0.0, 0.5]
     assert actors["fuxi"]["height"] == pytest.approx(1.69 * 0.25)
     assert actors["spider"]["height"] == pytest.approx(0.264)
-    for ident, max_hp, attack in (("hero", 120.0, 18.0), ("fuxi", 150.0, 14.0),
+    for ident, max_hp, attack in (("hero", 120.0, 18.0), ("fuxi", 225.0, 7.0),
                                   ("spider", 80.0, 8.0)):
         actor = actors[ident]
         assert (actor["max_hp"], actor["hp"], actor["attack"]) == (max_hp, max_hp, attack)
