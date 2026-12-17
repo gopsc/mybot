@@ -11,26 +11,39 @@ pymybot --no-gui   # terminal interface
 
 ## Entry screen
 
-The default launch shows a frameless entry screen while the window and
-its `serve` child initialise:
+The default launch shows a frameless entry screen while loading happens in the
+background: the hidden main window, its 3D scene, the `serve` child and the
+selected structure/world are prepared during playback, but the game itself —
+drivers, Daemons, simulator clock and gameplay — is **not started** until the
+operator enters. The main window is only shown after entry.
 
 - When `<runtime home>/mv/百妖行.mp4` exists (runtime home defaults to
   `~/.mybot`; the older `bgm/百妖行.mp4` folder is accepted as a fallback), the
   opening movie plays in a rounded, aspect-fitted window with its audio, loops
-  until entry, and keeps the live status line, progress bar and `按 Enter 进入游戏`
-  hint on a dark bottom gradient. `MYBOT_GUI_SPLASH_VIDEO=FILE` picks another
-  movie, `0` disables video; a missing or unplayable movie silently falls back
-  to the retro screen. The movie stops when the operator enters or cancels.
+  until entry, and keeps the status line, progress bar and `按 Enter 进入游戏`
+  hint on a dark bottom gradient; pure-black bars baked into the movie frames
+  are cropped so no letterbox remains. `MYBOT_GUI_SPLASH_VIDEO=FILE` picks
+  another movie, `0` disables video; a missing or unplayable movie silently
+  falls back to the retro screen. The movie stops when the operator enters or
+  cancels.
 - Otherwise the retro screen shows the SVG robot logo, monospace wordmark,
   moving scan line and an indeterminate progress bar (Qt animations, no
   timer-only fake stages);
-- live status from the real `serve` lifecycle (`启动中…`, `就绪（协议 1）`,
-  `启动失败…`), not a scripted percentage;
-- `Enter` is required to enter the game (main `Return` and keypad `Enter` both
-  work); the **进入游戏** button is the mouse equivalent and `Escape` cancels.
-  The main window fades in with a 280 ms `windowOpacity` animation;
-- `pymybot --no-splash` or `MYBOT_GUI_SPLASH=0` opens the window immediately
-  (used by automated GUI tests).
+- before entry the status shows the real `serve` loading lifecycle
+  (`启动中…`, `就绪（协议 1）`, `启动失败…`, then `加载完成`) rather than a
+  scripted percentage; `gui.load` runs with `preload=true`, so the structure is
+  validated/constructed without activating devices, Daemons or the simulator
+  clock;
+- Entry is blocked until startup loading finishes: while loading, `Enter` is
+  ignored and the button is disabled showing `加载中…`; once loading completes
+  the button enables and the hint reads `加载完成；按 Enter 进入游戏`. `Enter`
+  (main `Return` and keypad `Enter`) then enters the game; the **进入游戏**
+  button is the mouse equivalent and `Escape` cancels. On entry a `gui.start`
+  request activates the preloaded structure (builds devices, starts Daemons and
+  the simulator clock) while the splash fades out and the already-loaded main
+  window fades in with a 280 ms `windowOpacity` animation;
+- `pymybot --no-splash` or `MYBOT_GUI_SPLASH=0` creates and shows the window
+  immediately (used by automated GUI tests).
 
 The main window's logo is the same SVG; it is also the window icon and the
 About dialog mark.

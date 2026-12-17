@@ -657,6 +657,19 @@ class RobotExecutor:
                                        for i, col in enumerate(table.header) if col != "name"}})
         return {"hardware": items, "truncated": truncated}
 
+    async def preload_structure(self):
+        """GUI owner: construct and validate the robot without activating it.
+
+        Loading (SQL/driver validation and robot construction) finishes during
+        the entry screen; devices, Daemons and the simulator clock stay off
+        until ``activate_structure`` runs after the operator enters.
+        """
+        def load():
+            self._load(None)
+            return self._hardware()
+
+        return await self._wait(asyncio.wrap_future(self._pool.submit(load)), propagate=True)
+
     async def activate_structure(self):
         """GUI owner: start devices without constructing a model or listing scripts."""
         def activate():

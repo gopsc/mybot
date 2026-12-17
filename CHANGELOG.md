@@ -15,7 +15,16 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   serve status, progress bar and a `按 Enter 进入游戏` hint. `Enter` (main or
   keypad) is required to enter the game (`进入游戏` button is the mouse
   equivalent); the movie stops on entry or cancel and falls back to the retro
-  splash when missing or unplayable.
+  splash when missing or unplayable. Loading runs behind the entry screen:
+  the hidden main window, `serve` child, world and structure are prepared
+  (`gui.load` with `preload=true`), but devices, Daemons and the simulator
+  clock stay off until entry sends `gui.start`; only then is the game shown.
+  Entry is blocked until startup loading finishes: `Enter` is ignored and the
+  enter button is disabled (`加载中…`) while loading, then enabled with the
+  `加载完成；按 Enter 进入游戏` hint.
+  Pure-black bars baked into movie frames are cropped and the window is sized
+  to the content aspect; the movie frame is masked to transparent rounded
+  corners.
 
 ### Changed (game branch: presentation-only simulator)
 

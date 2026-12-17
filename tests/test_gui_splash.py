@@ -5,7 +5,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEventLoop, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 
@@ -117,6 +117,146 @@ def test_video_letterbox_bars_are_cropped_and_filled(qapp, tmp_path, monkeypatch
         assert masked.pixelColor(0, 0).alpha() == 0
     finally:
         splash.close()
+
+
+def test_startup_status_before_window_reports_waiting():
+    from types import SimpleNamespace
+    from pymybot.gui import app as gui_app
+
+    text, hint = gui_app._startup_status(None)
+    assert "等待进入游戏" in text
+    assert "Enter" in hint
+    loading = SimpleNamespace(serve_state="就绪（协议 1）", agent_available=False,
+                              mcp_available=False, serve=object(), starting=False,
+                              _restart_pending=False, _deferred_start=True,
+                              _game_started=False, _robot_loaded=False,
+                              _startup_ready=False, _loading_robot=object())
+    text, hint = gui_app._startup_status(loading)
+    assert "正在加载资源，加载完成后按 Enter" in hint
+    loaded = SimpleNamespace(**{**loading.__dict__, "_robot_loaded": True,
+                                "_loading_robot": None, "_startup_ready": True})
+    text, hint = gui_app._startup_status(loaded)
+    assert "加载完成" in hint and "Enter" in hint
+    failed = SimpleNamespace(**{**loading.__dict__, "_startup_ready": True,
+                                "_loading_robot": None})
+    text, hint = gui_app._startup_status(failed)
+    assert "加载未完成" in hint and "Enter" in hint
+
+
+def test_splash_blocks_enter_until_loading_complete(qapp):
+    state = {"ready": False}
+    events = []
+    splash = splash_module.SplashScreen(
+        lambda: ("初始化：加载中", "正在加载资源"),
+        can_enter=lambda: state["ready"])
+    splash.entered.connect(lambda: events.append("entered"))
+    try:
+        assert not splash.enter_button.isEnabled()
+        assert splash.enter_button.text() == "加载中…"
+        splash.enter()
+        splash.enter()
+        assert events == []
+        state["ready"] = True
+        splash.refresh_status()
+        assert splash.enter_button.isEnabled()
+        assert "进入游戏" in splash.enter_button.text()
+        QTest.keyClick(splash, Qt.Key.Key_Return)
+        qapp.processEvents()
+        assert events == ["entered"]
+    finally:
+        splash.close()
+
+
+def test_run_gui_loads_during_splash_but_starts_game_on_enter(qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QObject, QTimer, Signal
+    from pymybot.gui import app as gui_app
+
+    created = []
+    windows = []
+    events = []
+    loops = []
+
+    class FakeWindow(QObject):
+        closed = Signal()
+
+        def __init__(self, config, path, world=None, defer_start=False):
+            super().__init__()
+            created.append(defer_start)
+            windows.append(self)
+            self.defer_start = defer_start
+            self.ready = False
+            self.pending_task = ""
+            events.append("created")
+
+        def ready_to_enter(self):
+            return self.ready
+
+        def show(self):
+            events.append("show")
+
+        def start_game(self):
+            events.append("start_game")
+
+        def shutdown(self):
+            events.append("shutdown")
+
+        def close(self):
+            events.append("close")
+
+        def wait_for_shutdown(self, timeout=5):
+            pass
+
+        def deleteLater(self):
+            pass
+
+    class TestLoop(QEventLoop):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            loops.append(self)
+
+    monkeypatch.setattr(gui_app, "App", FakeWindow)
+    monkeypatch.setattr(gui_app, "QEventLoop", TestLoop)
+    monkeypatch.setenv("MYBOT_GUI_SPLASH", "1")
+    monkeypatch.setenv("MYBOT_HOME", str(tmp_path))
+    monkeypatch.setattr(gui_app, "user_config_path", lambda: tmp_path / "config.toml")
+    monkeypatch.setattr(gui_app, "_fade_in", lambda window: events.append("fade_in"))
+    monkeypatch.setattr(gui_app.SplashScreen, "fade_out",
+                        lambda self, finished=None: finished() if finished else None)
+
+    def step():
+        # The window is created (loading) while the splash is up, but the game
+        # is neither started nor shown until loading completes and Enter is pressed.
+        assert created == [True]
+        assert len(windows) == 1 and windows[0].defer_start is True
+        assert "start_game" not in events
+        assert "show" not in events
+        splashes = [w for w in qapp.topLevelWidgets() if isinstance(w, gui_app.SplashScreen)]
+        assert len(splashes) == 1
+        splashes[0].refresh_status()
+        assert not splashes[0].enter_button.isEnabled()
+        splashes[0].enter()
+        qapp.processEvents()
+        assert "start_game" not in events
+        windows[0].ready = True
+        splashes[0].refresh_status()
+        assert splashes[0].enter_button.isEnabled()
+        splashes[0].enter()
+        qapp.processEvents()
+        assert "start_game" in events
+        assert events.index("created") < events.index("start_game") <= events.index("fade_in")
+        windows[0].closed.emit()
+
+    fallback = QTimer()
+    fallback.setSingleShot(True)
+    fallback.timeout.connect(lambda: [loop.quit() for loop in loops])
+    fallback.start(3000)
+    QTimer.singleShot(40, step)
+    try:
+        assert gui_app.run_gui(SimpleNamespace()) == {"closed": True}
+    finally:
+        fallback.stop()
+    assert "shutdown" in events
 
 
 def test_invalid_video_falls_back_to_retro_splash(qapp, tmp_path):

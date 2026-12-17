@@ -215,6 +215,42 @@ def test_gui_robot_owned_across_agent_turns_and_structure_switch(tmp_path, monke
     asyncio.run(run())
 
 
+def test_gui_preload_loads_during_splash_and_gui_start_activates(tmp_path):
+    demo = ROOT / "demos" / "sim_spider"
+    robot = tmp_path / "spider.sql"
+    shutil.copy(demo / "spider_sim.sql", robot)
+    params = {"robot": str(robot),
+              "modulePaths": [str(demo / "modules"), str(ROOT / "tests" / "fixtures" / "basic")]}
+
+    async def run():
+        server = serve.Server(io.StringIO(), threading.Event(), enable_session_log=False)
+        cancel = threading.Event()
+        server.requests[1] = {"hooks": [], "cancel": cancel}
+        try:
+            loaded = await server.m_gui_load(
+                1, serve.Params(dict(params, generation=1, preload=True)), cancel)
+            assert loaded["state"] == "Loaded"
+            executor = server.gui_executor
+            rig = server.active_rig
+            assert executor is not None and not executor.status()["active"]
+            assert executor._robot.state == "Loaded"
+            # Loading is complete while the game itself has not started: the
+            # simulator clock is still stopped at t = 0.
+            await asyncio.sleep(0.15)
+            assert rig.world.t == 0.0
+            started = await server.m_gui_start(1, serve.Params({"generation": 1}), cancel)
+            assert started["state"] == "Active"
+            assert executor.status()["active"]
+            assert executor._robot.state == "Active"
+            await asyncio.sleep(0.15)
+            assert rig.world.t > 0.0
+        finally:
+            server.requests.clear()
+            await server.shutdown()
+
+    asyncio.run(run())
+
+
 def test_gui_run_moves_the_subscribed_simulator_and_cancel_keeps_it_active(tmp_path, client_factory):
     demo = ROOT / "demos" / "sim_spider"
     robot = tmp_path / "spider.sql"

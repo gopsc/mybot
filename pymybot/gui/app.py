@@ -163,7 +163,7 @@ class ChatTranscript(QTextBrowser):
 class App(QMainWindow):
     closed = Signal()
 
-    def __init__(self, config: GuiConfig, config_path: Path, *, world=None):
+    def __init__(self, config: GuiConfig, config_path: Path, *, world=None, defer_start=False):
         super().__init__()
         self.cfg = config
         self.config_path = Path(config_path)
@@ -179,6 +179,12 @@ class App(QMainWindow):
         self._gui_load = False
         self._loading_robot = None
         self._robot_active = False
+        self._robot_loaded = False
+        self._loaded_hardware = []
+        self._startup_ready = False
+        self._deferred_start = bool(defer_start)
+        self._game_started = not defer_start
+        self._starting_game = False
         self._editor_run = None
         self._deferred_reload = False
         self.greeted = False
@@ -1309,6 +1315,7 @@ class App(QMainWindow):
         self._sync_config()
         robot = self._robot_path()
         dnfs = self._is_dnfs() and bool(robot)
+        preload = self._deferred_start and not self._game_started
         self._show_dnfs_loading("正在加载 dnfs 资源并激活结构…" if dnfs else "")
         if self.busy or self._editor_run is not None:
             self._deferred_reload = True
@@ -1318,21 +1325,26 @@ class App(QMainWindow):
         if self._loading_robot is not None:
             client.cancel(self._loading_robot)
         self._robot_active = False
+        self._robot_loaded = False
+        self._starting_game = False
         self._set_binding_instances()
         self.udp_preview.release_local_stream()
         self._hardware_generation += 1
         self._hardware_timer.stop()
         self.hardware_tree.clear()
-        self.hardware_note.setText("正在激活结构…")
+        self.hardware_note.setText("正在加载结构…" if preload else "正在激活结构…")
         workspace = self.cfg.workspace or default_workspace()
         name = Path(robot).name
         self._sync_weather_enabled()
-        self.scene3d.show_activity(f"正在激活结构：{name}" if robot else "当前未选择结构")
+        self.scene3d.show_activity(f"正在加载结构：{name}" if preload and robot
+                                   else (f"正在激活结构：{name}" if robot else "当前未选择结构"))
         hardware = bool(robot and self.hardware_toggle.isChecked())
         denied = hardware and not self._confirm_hardware()
         if self._stopping or client is not self.serve or generation != self._preview_id:
             return
         params = {"generation": generation}
+        if preload:
+            params["preload"] = True
         if robot and not denied:
             params.update(robot=robot, source=self.cfg.source, scriptsDir=self._scripts_root(),
                           modulePaths=self._module_paths(), allowHardware=hardware,
@@ -1345,10 +1357,15 @@ class App(QMainWindow):
             if self._stopping or client is not self.serve or generation != self._preview_id:
                 return
             self._loading_robot = None
+            self._startup_ready = True
             self.scene3d.allow_show(True)
-            self._robot_active = not error and (value or {}).get("state") == "Active"
+            state = "" if error else str((value or {}).get("state") or "")
+            loaded = state in {"Active", "Loaded"}
+            self._robot_loaded = loaded
+            self._robot_active = state == "Active"
             self._sync_weather_enabled()
-            if not self._robot_active:
+            if not loaded:
+                self._robot_loaded = False
                 reason = str(error) if error else ("未授权实体硬件" if denied else "未选择结构")
                 if dnfs:
                     self._show_dnfs_loading()
@@ -1361,16 +1378,25 @@ class App(QMainWindow):
                 return
             self._set_binding_instances(value)
             items = value.get("hardware", [])
+            self._loaded_hardware = items
             for item in items:
                 QTreeWidgetItem(self.hardware_tree, [item["name"], item["type"], _brief(item["metadata"], 80)])
-            self.hardware_note.setText(f"{len(items)} 个变量（已激活）")
-            self.scene3d.show_activity(f"结构已激活：{name}", duration_ms=3000)
-            self._log(f"[gui] 结构已激活：{robot}\n")
-            self.udp_preview.receive_local_stream(items)
+            if self._robot_active:
+                self.hardware_note.setText(f"{len(items)} 个变量（已激活）")
+                self.scene3d.show_activity(f"结构已激活：{name}", duration_ms=3000)
+                self._log(f"[gui] 结构已激活：{robot}\n")
+                self.udp_preview.receive_local_stream(items)
+            else:
+                self.hardware_note.setText(f"{len(items)} 个变量（已加载，等待进入游戏）")
+                self.scene3d.show_activity(f"结构已加载：{name}")
+                self._log(f"[gui] 结构已加载（等待进入游戏）：{robot}\n")
             if dnfs:
                 self._show_dnfs_loading()
             self._sync_weather_enabled()
-            if self.pending_task:
+            if preload and not self._robot_active and self._game_started:
+                self._activate_loaded_structure()
+                return
+            if self.pending_task and self._robot_active:
                 task, self.pending_task = self.pending_task, ""
                 self._submit_task(task)
 
@@ -1378,6 +1404,70 @@ class App(QMainWindow):
             self._loading_robot, future = client.start_request("gui.load", params)
         except RpcError as exc:
             done(None, exc)
+            return
+        self._background(lambda: future.result(), done)
+
+    def ready_to_enter(self):
+        """Whether startup loading has finished (success or failure)."""
+        return self._startup_ready
+
+    def start_game(self):
+        """Start the preloaded game when the operator leaves the entry screen.
+
+        Entry is blocked by the splash until startup loading has finished;
+        this activates the preloaded structure's devices, Daemons and
+        simulator clock.
+        """
+        if self._game_started or not self._startup_ready:
+            return
+        self._game_started = True
+        self._deferred_start = False
+        self._sync_weather_enabled()
+        if self._loading_robot is not None:
+            return
+        self._activate_loaded_structure()
+
+    def _activate_loaded_structure(self):
+        if self._robot_active or self._starting_game or not self._robot_loaded:
+            return
+        client = self.serve
+        if client is None or self._stopping:
+            return
+        generation = self._preview_id
+        self._starting_game = True
+        self.scene3d.show_activity("正在启动游戏…")
+
+        def done(value, error):
+            if self._stopping or client is not self.serve or generation != self._preview_id:
+                if generation == self._preview_id:
+                    self._starting_game = False
+                return
+            self._starting_game = False
+            if error is not None:
+                self._log(f"[gui] 启动游戏失败：{error}\n")
+                self.scene3d.show_activity(f"启动游戏失败：{_last_line(str(error), 160)}")
+                return
+            self._robot_active = (value or {}).get("state") == "Active"
+            self._robot_loaded = self._robot_active
+            self._sync_weather_enabled()
+            if not self._robot_active:
+                return
+            items = (value or {}).get("hardware") or self._loaded_hardware
+            self._loaded_hardware = items
+            self.hardware_note.setText(f"{len(items)} 个变量（已激活）")
+            self.scene3d.show_activity("游戏已启动", duration_ms=2000)
+            self._log("[gui] 游戏已启动\n")
+            if items:
+                self.udp_preview.receive_local_stream(items)
+            if self.pending_task and not self._dnfs_blocked():
+                task, self.pending_task = self.pending_task, ""
+                self._submit_task(task)
+
+        try:
+            _, future = client.start_request("gui.start", {"generation": generation})
+        except RpcError as exc:
+            self._starting_game = False
+            self._log(f"[gui] 启动游戏失败：{exc}\n")
             return
         self._background(lambda: future.result(), done)
 
@@ -1421,6 +1511,8 @@ class App(QMainWindow):
         def done(value, error):
             if self._stopping or client is not self.serve or request_id != self._preview_id:
                 return
+            if not self._gui_load:
+                self._startup_ready = True
             if dnfs:
                 self._show_dnfs_loading()
             if error is not None:
@@ -1556,6 +1648,7 @@ class App(QMainWindow):
         workspace = str(Path(workspace).expanduser())
         if not Path(workspace).is_dir():
             self.starting = False
+            self._startup_ready = True
             self.serve_state = f"工作区不存在：{workspace}"
             self.scene3d.show_activity(self.serve_state)
             if self._dnfs_blocked():
@@ -1613,6 +1706,7 @@ class App(QMainWindow):
             return
         if error is not None:
             self.serve = None
+            self._startup_ready = True
             self._sync_weather_enabled()
             self.serve_state = f"启动失败：{error}"
             self.scene3d.show_activity(f"模拟器后端启动失败：{_last_line(str(error), 160)}")
@@ -1631,6 +1725,7 @@ class App(QMainWindow):
         self._gui_load = bool(info.get("guiLoad"))
         self._loading_robot = None
         self._robot_active = False
+        self._robot_loaded = False
         self._sync_weather_enabled()
         self.agent_available = bool(info.get("agent"))
         self._subscribe_sim(client)
@@ -1650,7 +1745,8 @@ class App(QMainWindow):
             self.greeted = True
             self._chat_line("与机器人对话即可：模型会先列出硬件，再按需运行动作脚本。", "system")
         self._refresh_status()
-        if self.pending_task and not self._dnfs_blocked():
+        if (self.pending_task and not self._dnfs_blocked()
+                and not (self._deferred_start and not self._game_started)):
             task, self.pending_task = self.pending_task, ""
             self._submit_task(task)
             self._refresh_status()
@@ -1703,6 +1799,7 @@ class App(QMainWindow):
     def _on_serve_exit(self, generation, code):
         if generation != self.generation or self._stopping:
             return
+        self._startup_ready = True
         self.serve = None
         self.agent_available = False
         self.mcp_available = False
@@ -1823,6 +1920,9 @@ class App(QMainWindow):
             self.pending_task = task
             return
         if self._gui_load and not self._robot_active:
+            if self._starting_game or (self._robot_loaded and self._game_started):
+                self.pending_task = task
+                return
             self._notice("结构尚未激活，请检查配置并按 F5 重新加载")
             return
         if not self.agent_available:
@@ -2855,15 +2955,26 @@ def _splash_enabled(args):
 
 
 def _startup_status(window):
+    if window is None:
+        return "等待进入游戏", "按 Enter 进入游戏；进入后才会启动模拟器与界面"
     state = window.serve_state
     if window.agent_available:
         state += " · 智能体就绪"
     if window.mcp_available:
         state += " · MCP 就绪"
-    if window.serve is not None:
+    deferred = (getattr(window, "_deferred_start", False)
+                and not getattr(window, "_game_started", True))
+    ready = getattr(window, "_startup_ready", False)
+    if deferred and not ready:
+        hint = "正在加载资源，加载完成后按 Enter 进入游戏"
+    elif deferred and getattr(window, "_robot_loaded", False):
+        hint = "加载完成；按 Enter 进入游戏"
+    elif deferred:
+        hint = "加载未完成；按 Enter 进入后在设置中检查"
+    elif window.serve is not None:
         hint = "服务已就绪；按 Enter 进入游戏"
     elif window.starting or window._restart_pending:
-        hint = "正在启动服务；也可以先按 Enter 进入，后台会继续"
+        hint = "正在启动服务；先按 Enter 进入后会在后台继续加载"
     else:
         hint = "服务尚未就绪；按 Enter 进入后可在设置中检查解释器"
     return f"初始化：{state}", hint
@@ -2895,20 +3006,37 @@ def run_gui(args):
     owns_application = application is None
     if owns_application:
         application = QApplication([sys.argv[0]])
-    window = App(config, path, world=world) if world else App(config, path)
+    splash_enabled = _splash_enabled(args)
+    defer_start = splash_enabled
+
+    def make_window():
+        kwargs = {"defer_start": defer_start}
+        if world:
+            kwargs["world"] = world
+        return App(config, path, **kwargs)
+
+    window = make_window()
     if getattr(args, "send_task", False) and (config.task or "").strip():
         window.pending_task = config.task.strip()
     loop = application if owns_application else QEventLoop()
     window.closed.connect(loop.quit)
     application.aboutToQuit.connect(window.shutdown)
     splash = None
-    if _splash_enabled(args):
-        splash = SplashScreen(lambda: _startup_status(window))
+    if splash_enabled:
+        splash = SplashScreen(lambda: _startup_status(window),
+                              can_enter=window.ready_to_enter)
         splash.setWindowModality(Qt.WindowModality.ApplicationModal)
         screen = application.primaryScreen()
         if screen is not None:
             splash.move(screen.availableGeometry().center() - splash.rect().center())
-        splash.entered.connect(lambda: splash.fade_out(lambda: _fade_in(window)))
+
+        def enter():
+            if not window.ready_to_enter():
+                return
+            window.start_game()
+            splash.fade_out(lambda: _fade_in(window))
+
+        splash.entered.connect(enter)
         splash.cancelled.connect(lambda: (window.shutdown(), loop.quit()))
         splash.show()
     else:
@@ -2921,6 +3049,9 @@ def run_gui(args):
         window.shutdown()
         window.close()
         window.wait_for_shutdown()
-        application.aboutToQuit.disconnect(window.shutdown)
+        try:
+            application.aboutToQuit.disconnect(window.shutdown)
+        except (RuntimeError, TypeError):
+            pass
         window.deleteLater()
     return {"closed": True}

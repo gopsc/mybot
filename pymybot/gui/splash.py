@@ -34,6 +34,7 @@ QPushButton#enterButton {
 }
 QPushButton#enterButton:hover { background: #1d4ed8; border-color: #1d4ed8; }
 QPushButton#enterButton:pressed { background: #1e40af; border-color: #1e40af; }
+QPushButton#enterButton:disabled { background: #475569; border-color: #475569; color: #cbd5e1; }
 """
 
 # Overrides applied when the opening movie fills the window; the status line,
@@ -82,7 +83,8 @@ class SplashScreen(QWidget):
 
     VIDEO_RADIUS = 28.0
 
-    def __init__(self, status_provider=None, parent=None, video_path=_AUTO_VIDEO):
+    def __init__(self, status_provider=None, parent=None, video_path=_AUTO_VIDEO,
+                 can_enter=None):
         super().__init__(parent)
         self.setWindowFlags(Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -90,6 +92,8 @@ class SplashScreen(QWidget):
         self.setFixedSize(760, 470)
         self.setStyleSheet(SPLASH_STYLE)
         self.status_provider = status_provider
+        self._can_enter = can_enter
+        self._enter_ready = None
         self._phase = 0.0
         self._entered = False
         self._fade = None
@@ -119,6 +123,26 @@ class SplashScreen(QWidget):
         if video_path:
             self._enable_video(Path(video_path))
         self.refresh_status()
+        self._sync_enter_state(force=True)
+
+    def _enter_allowed(self):
+        if self._can_enter is None:
+            return True
+        try:
+            return bool(self._can_enter())
+        except Exception:
+            return False
+
+    def _ready_button_text(self):
+        return "进入 ↵" if self._video_mode else "进入游戏  ↵"
+
+    def _sync_enter_state(self, *, force=False):
+        ready = self._enter_allowed()
+        if not force and ready == self._enter_ready:
+            return
+        self._enter_ready = ready
+        self.enter_button.setEnabled(ready)
+        self.enter_button.setText(self._ready_button_text() if ready else "加载中…")
 
     def _build(self):
         layout = QVBoxLayout(self)
@@ -194,7 +218,7 @@ class SplashScreen(QWidget):
         status_font.setPointSizeF(9)
         self.status.setFont(status_font)
         self.hint.setFont(status_font)
-        self.enter_button.setText("进入 ↵")
+        self._sync_enter_state(force=True)
         self.setFixedSize(*self._video_size(9.0 / 16.0))
         self._center()
 
@@ -398,7 +422,8 @@ class SplashScreen(QWidget):
         self._brand.show()
         self._layout.setContentsMargins(46, 40, 46, 34)
         self.setStyleSheet(SPLASH_STYLE)
-        self.enter_button.setText("进入游戏  ↵")
+        self._enter_ready = None
+        self._sync_enter_state(force=True)
         self.setFixedSize(760, 470)
         self._center()
         self.update()
@@ -441,6 +466,7 @@ class SplashScreen(QWidget):
             text, hint = text
             self.hint.setText(str(hint))
         self.status.setText(str(text))
+        self._sync_enter_state()
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -454,7 +480,9 @@ class SplashScreen(QWidget):
         super().keyPressEvent(event)
 
     def enter(self):
-        if self._entered:
+        if self._entered or not self._enter_allowed():
+            if not self._entered:
+                self._sync_enter_state()
             return
         self._entered = True
         self._timer.stop()

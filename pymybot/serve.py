@@ -461,22 +461,51 @@ class Server:
                                          event_scripts_dir=key["scriptsDir"] if cached_world else None,
                                          allow_hardware=key["allowHardware"], vars=key["vars"])
                 self.requests[ident]["hooks"].append(executor.cancel)
-                hardware = await executor.activate_structure()
+                preload = params.flag("preload")
+                hardware = await (executor.preload_structure() if preload
+                                  else executor.activate_structure())
                 instances = await asyncio.to_thread(executor.gui_instances)
                 if generation != self.gui_generation or cancel.is_set() or self.closing:
                     raise RpcError(CANCELLED, "Superseded structure selection")
                 self.gui_executor, executor = executor, None
                 self.gui_key, self.active_rig = self._device_key(key), sim
                 self.notify("session", self.status())
-                return {**self.status(), **hardware,
-                        "bindings": bindings or "", "scriptsDir": key["scriptsDir"] or "",
-                        "instances": instances}
+                payload = {**self.status(), **hardware,
+                           "bindings": bindings or "", "scriptsDir": key["scriptsDir"] or "",
+                           "instances": instances}
+                if preload:
+                    payload["state"] = "Loaded"
+                return payload
             finally:
                 try:
                     if executor is not None:
                         await executor.close()
                 finally:
                     self.owner = None
+
+    async def m_gui_start(self, ident, params, cancel):
+        """Activate a preloaded GUI structure once the operator enters.
+
+        ``gui.load`` with ``preload=true`` finishes loading while the entry
+        movie plays; this request builds the drivers, starts Daemons and the
+        simulator clock, so the game truly begins only after entry.
+        """
+        generation = params.integer("generation", 1, 2**53, required=True)
+        self.require_owner("agent")
+        if generation != self.gui_generation:
+            raise RpcError(WRONG_STATE, "GUI simulator is inactive or changed; reload the structure first")
+        async with self.agent_lock:
+            self.require_owner("agent")
+            if cancel.is_set():
+                raise RpcError(CANCELLED, "Start cancelled")
+            executor = self.gui_executor
+            if executor is None or generation != self.gui_generation or self.active_rig is None:
+                raise RpcError(WRONG_STATE, "GUI simulator is inactive or changed; reload the structure first")
+            hardware = await executor.activate_structure()
+            if generation != self.gui_generation or self.closing:
+                raise RpcError(CANCELLED, "Superseded structure selection")
+            self.notify("session", self.status())
+            return {**self.status(), **hardware}
 
     async def m_gui_run(self, ident, params, cancel):
         generation = params.integer("generation", 1, 2**53, required=True)
