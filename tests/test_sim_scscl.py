@@ -74,7 +74,7 @@ def test_hero_structure_reads_uart_scscl_topology_and_maps_servo_ids():
     assert bindings == {"left_hip": 1, "left_knee": 2, "left_foot": 3,
                         "right_hip": 4, "right_knee": 5, "right_foot": 6}
     internal = ["waist_roll", "waist_pitch", "attack_yaw", "attack_pitch",
-                "attack_stance", "attack_side"]
+                "attack_stance", "attack_side", "left_hip_roll", "right_hip_roll"]
     assert [joint.id for joint in merged.shape.joints] == [
         "left_hip", "left_knee", "left_foot", "right_hip", "right_knee", "right_foot",
         *internal]
@@ -321,7 +321,7 @@ def test_hero_walk_loop_moves_continuously_until_stand_stops(scale):
     assert world._motion_hold is None
     assert (world.x, world.z) == pytest.approx(before_stand, abs=1e-9)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
-    assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0] * (len(world.joints) - 6), abs=1.0)
     # Actions drive visuals only; the height is never changed by legs.
     assert world.y == pytest.approx(start[1], abs=1e-9)
     snapshot = world.snapshot()
@@ -430,7 +430,7 @@ def test_hero_side_move_scripts_strafe_continuously_until_stand_stops(scale, scr
     assert world._motion_hold is None
     assert (world.x, world.z, world.yaw) == pytest.approx(before_stand, abs=1e-9)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
-    assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0] * (len(world.joints) - 6), abs=1.0)
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
@@ -476,7 +476,7 @@ def test_hero_turn_scripts_loop_continuously_without_double_foot_lift(scale, scr
     assert world._motion_hold is None
     assert world.yaw == pytest.approx(stopped_yaw, abs=1e-9)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
-    assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0] * (len(world.joints) - 6), abs=1.0)
 
 
 @pytest.mark.parametrize("scale", [1.0, 0.25])
@@ -552,7 +552,7 @@ def test_hero_attack_script_thrusts_spear_and_recovers(scale):
     # The whole attack is visual-only: pose stays fixed throughout.
     assert (world.x, world.y, world.z, world.yaw) == pytest.approx(start)
     assert world.joints[:6] == pytest.approx([90.0] * 6, abs=1.0)
-    assert world.joints[6:] == pytest.approx([0.0] * 6, abs=1.0)
+    assert world.joints[6:] == pytest.approx([0.0] * (len(world.joints) - 6), abs=1.0)
 
 
 def test_hero_attack_keeps_parts_attached_and_spear_clear_of_torso():
@@ -740,10 +740,10 @@ def test_hero_diagonal_combo_events_have_dedicated_visual_scripts():
     assert set(combos) == {frozenset({"w", "a"}), frozenset({"w", "d"}),
                            frozenset({"s", "a"}), frozenset({"s", "d"})}
     expected = [
-        (("w", "a"), "hero/walk-fl.mt", {"forward": 0.4, "right": -0.2}, "left"),
-        (("w", "d"), "hero/walk-fr.mt", {"forward": 0.4, "right": 0.2}, "right"),
-        (("s", "a"), "hero/walk-bl.mt", {"forward": -0.4, "right": -0.2}, "left"),
-        (("s", "d"), "hero/walk-br.mt", {"forward": -0.4, "right": 0.2}, "right"),
+        (("w", "a"), "hero/walk-fl.mt", {"forward": 0.2, "right": -0.1}, "left"),
+        (("w", "d"), "hero/walk-fr.mt", {"forward": 0.2, "right": 0.1}, "right"),
+        (("s", "a"), "hero/walk-bl.mt", {"forward": -0.2, "right": -0.1}, "left"),
+        (("s", "d"), "hero/walk-br.mt", {"forward": -0.2, "right": 0.1}, "right"),
     ]
     signatures = set()
     for keys, script, move, lead in expected:
@@ -774,11 +774,68 @@ def test_hero_diagonal_combo_events_have_dedicated_visual_scripts():
     assert len(signatures) == 4
 
 
+@pytest.mark.parametrize("name,speed", [
+    ("walk", 0.6), ("backward", -0.2), ("left-move", 0), ("right-move", 0),
+    ("walk-fl", 0.2), ("walk-fr", 0.2), ("walk-bl", -0.2), ("walk-br", -0.2),
+])
+def test_hero_gait_support_foot_tracks_forward_speed(name, speed):
+    script = ROOT / "demos" / "sim_hero" / "scripts" / (name + ".mt")
+    rows = [list(map(int, row)) for row in _loop_matrix(script.read_text(encoding="utf-8")).data]
+    # Hero hip->knee and knee->ankle lengths, in metres. Include loop seam.
+    def ankle(leg):
+        hip, knee = [(v - 512) * math.pi / 1024 for v in leg[:2]]
+        return -0.55 * math.sin(hip) - 0.23 * math.sin(hip + knee)
+
+    for row, nxt in zip(rows, rows[1:] + rows[:1]):
+        assert min(row[1], row[4]) == 512  # no two-knee attack cue
+        for i in (0, 3):
+            leg, other = row[i:i+3], nxt[i:i+3]
+            if not speed:
+                assert abs(ankle(leg)) < 0.005  # side steps must not kick backwards
+            if leg[1] == 512:
+                assert sum(leg) == 3 * 512  # flat supporting boot
+                if other[1] == 512:
+                    assert ankle(other) - ankle(leg) == pytest.approx(-speed * row[-1] / 1000, abs=0.003)
+
+
+@pytest.mark.parametrize("right,servo,index,boot", [
+    (-0.3, "left_knee", 12, "left_boot"), (0.3, "right_knee", 13, "right_boot"),
+])
+def test_hero_side_step_spreads_leading_boot_and_settles(right, servo, index, boot):
+    pytest.importorskip("numpy")
+    from pymybot.sim import articulated_part_transforms
+
+    rig = build_rig_from_spec(_hero_scene("hero-side-reach"), structure=SQL)
+    world = rig.world
+    device = rig.device_on_bus("uart", "sim://hero")
+    motion = rig.device("i2c", 0x30, "sim://hero")
+    _write_goal(device, SERVOS[servo], 697)
+    for _ in range(30):
+        world.step(1 / 120)
+
+    def boot_x():
+        return next(pos[0] for part, pos, _ in articulated_part_transforms(
+            world.articulated_parts(), world.joints) if part["id"] == boot)
+
+    before = boot_x()
+    motion.hold(right=right)
+    for _ in range(30):
+        world.step(1 / 120)
+    direction = -math.copysign(1, right)
+    assert direction * world.joints[index] > 8
+    assert direction * (boot_x() - before) > 0.09
+    assert world.joints[25 - index] == pytest.approx(0.0)
+    motion.hold()
+    for _ in range(45):
+        world.step(1 / 120)
+    assert boot_x() == pytest.approx(before, abs=0.001)
+
+
 def test_hero_walk_and_turn_events_are_keep_with_stand_finish():
     spec = load_world_spec(ROOT / "demos" / "hero_world.toml")
     rules = {rule.key: rule for rule in spec.events if rule.event == "key"}
-    moves = {"w": {"forward": 0.6}, "s": {"forward": -0.6},
-             "a": {"right": -0.3}, "d": {"right": 0.3}}
+    moves = {"w": {"forward": 0.6}, "s": {"forward": -0.2},
+             "a": {"right": -0.1}, "d": {"right": 0.1}}
     for key, script in (("w", "hero/walk.mt"), ("s", "hero/backward.mt"),
                         ("a", "hero/left-move.mt"), ("d", "hero/right-move.mt")):
         assert rules[key].script == script

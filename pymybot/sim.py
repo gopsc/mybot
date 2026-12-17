@@ -229,7 +229,7 @@ def _byte(value):
 # Visual-only auxiliary joints driven by the simulator for presentation. They
 # never touch body motion, tilt, contact or any other physical quantity.
 _VISUAL_AUX_NAMES = ("waist_roll", "waist_pitch", "attack_yaw", "attack_pitch",
-                     "attack_stance", "attack_side")
+                     "attack_stance", "attack_side", "left_hip_roll", "right_hip_roll")
 _VISUAL_ATTACK_KEYS = (
     # seconds, attack_pitch (deg), attack_yaw (deg), attack_stance (deg),
     # attack_side (deg of 0.001 m slide), visual waist_pitch lean (deg)
@@ -556,6 +556,8 @@ class SimWorld:
                                       if joint.max_rate is not None}
         self._visual_joints = {joint.id: joint for joint in self.shape.joints
                                if joint.id in _VISUAL_AUX_NAMES}
+        self._lateral_roll_indices = frozenset(joint.index for name, joint in self._visual_joints.items()
+                                              if name in ("left_hip_roll", "right_hip_roll"))
         if self.joints is None:
             ordered = sorted(self.shape.joints, key=lambda joint: joint.index)
             if [joint.index for joint in ordered] != list(range(len(ordered))):
@@ -654,6 +656,20 @@ class SimWorld:
             else:
                 yaw, pitch, stance, side, lean = _visual_attack_pose(
                     self._visual_attack_elapsed)
+            if "left_hip_roll" in joints and "right_hip_roll" in joints:
+                # The hero faces local +Z, so local +X is screen left from behind.
+                # Use actual joint lift so roll stays in phase with interpolated knees.
+                vx, vz, _ = self._motion_hold or (0.0, 0.0, 0.0)
+                lateral = vx * math.cos(self.yaw) + vz * math.sin(self.yaw)
+                strength = 0.0 if crouch else max(-1.0, min(1.0, lateral / 0.3))
+                for i, name in enumerate(("left_hip_roll", "right_hip_roll")):
+                    knee = self.shape.joint_by_id(legs[i].joints[1])
+                    lift = max(0.0, min(1.0, self._joint_angle_rad(knee, self.joints) / 0.55))
+                    # Swing toward travel, with a wider reach on the leading leg.
+                    leading = (strength > 0) == (i == 0)
+                    goal = strength * lift * (14.0 if leading else 9.0)
+                    index = joints[name].index
+                    self.joints[index] += (goal - self.joints[index]) * -math.expm1(-20 * span)
             values = {"attack_yaw": yaw, "attack_pitch": pitch,
                       "attack_stance": stance, "attack_side": side,
                       "waist_pitch": lean}
@@ -676,6 +692,8 @@ class SimWorld:
             self._joint_smooth.append(False)
         self._joint_clock += span
         for index, current in enumerate(self.joints):
+            if index in self._lateral_roll_indices:
+                continue
             target = self.targets[index] if index < len(self.targets) else current
             if target != self._joint_seen[index]:
                 previous = self._joint_changed_at[index]

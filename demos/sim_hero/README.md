@@ -23,18 +23,18 @@
   `motion` 器件（`sim://hero` 上的 I2C 地址 `0x30`）的逻辑速度；事件脚本只驱动
   6 路 SCSCL 舵机做视觉动画，不再写 `motion.*` / `steer.*` 列：
   - `w`：`move = { forward = 0.6 }` + `walk.mt`（14 行 × 120 ms 交替步态循环）；
-    `s`：`move = { forward = -0.6 }` + `backward.mt`；松开/失焦/重载/脚本失败时
+    `s`：`move = { forward = -0.2 }` + `backward.mt`；松开/失焦/重载/脚本失败时
     系统立即清零速度保持，keep 规则还会取消循环并运行 `final = "hero/stand.mt"`
     回到站姿；
-  - `a` / `d`：`move = { right = -0.3 }` / `{ right = 0.3 }` + `left-move.mt` /
-    `right-move.mt`（20 行 × 60 ms 交替抬膝，左移先抬左膝、右移先抬右膝）；
+  - `a` / `d`：`move = { right = -0.1 }` / `{ right = 0.1 }` + `left-move.mt` /
+    `right-move.mt`（20 行 × 60 ms，左右腿交替）。侧移速度与抬膝幅度共同控制视觉髋部侧摆，领步腿向移动方向迈出，踝部反向补偿侧倾；
   - **斜向组合事件**：同时按住一个上下键和一个左右键触发 `event = "combo"`
     独立事件，优先接管成员键的位移与专属动画：
-    - `w + a` → `walk-fl.mt`、`move = { forward = 0.4, right = -0.2 }`
-    - `w + d` → `walk-fr.mt`、`move = { forward = 0.4, right = 0.2 }`
-    - `s + a` → `walk-bl.mt`、`move = { forward = -0.4, right = -0.2 }`
-    - `s + d` → `walk-br.mt`、`move = { forward = -0.4, right = 0.2 }`
-    斜向脚本为 16 行 × 90 ms 的独立交替斜步（领步腿先抬膝并配左右髋偏置）；
+    - `w + a` → `walk-fl.mt`、`move = { forward = 0.2, right = -0.1 }`
+    - `w + d` → `walk-fr.mt`、`move = { forward = 0.2, right = 0.1 }`
+    - `s + a` → `walk-bl.mt`、`move = { forward = -0.2, right = -0.1 }`
+    - `s + d` → `walk-br.mt`、`move = { forward = -0.2, right = 0.1 }`
+    斜向脚本为 16 行 × 90 ms 的交替斜步，领步腿先抬膝，支撑脚沿前后轴每帧反向补偿约 18 mm；
     松开其中一个键立即切回仍按住的单键动作，松开组合内最后一个键才回站姿；
   - `left-turn.mt` / `right-turn.mt` 保留为 20 行 × 60 ms 纯视觉循环；绑定转向时在
     事件里配 `move = { yaw_rate = 100 }` / `{ yaw_rate = -100 }`（正值左转，受
@@ -55,12 +55,12 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `hero.toml` | 游侠模型：6 路 SCSCL 腿关节 + 6 个视觉内部关节、`motion` 器件、镜头跟随事件绑定、分层服饰与长矛视觉；无物理求解参数 |
+| `hero.toml` | 游侠模型：6 路 SCSCL 腿关节 + 8 个视觉内部关节、`motion` 器件、镜头跟随事件绑定、分层服饰与长矛视觉；无物理求解参数 |
 | `hero_sim.sql` | 仿真结构：`sim://hero` UART + 6 路 SCSCL、同一总线上的 `I2C` + `Motion` + `Steer` 表、`Timer beat` |
 | `scripts/walk.mt` | `@while(1==1)` 持续行走纯视觉循环（14 行 × 120 ms 左右腿交替步态）；配合 `w` 事件的 `move = { forward = 0.6 }`，按住持续前进，松开由系统清零速度并执行 `stand.mt` |
-| `scripts/backward.mt` | 与 `walk.mt` 类似的后退纯视觉循环；配合 `s` 事件的 `move = { forward = -0.6 }` |
-| `scripts/left-move.mt` | `@while(1==1)` 左移纯视觉循环：20 行 × 60 ms 左右腿交替抬膝（左腿先抬）；配合 `a` 事件的 `move = { right = -0.3 }` |
-| `scripts/right-move.mt` | `@while(1==1)` 右移纯视觉循环（右腿先抬）；配合 `d` 事件的 `move = { right = 0.3 }` |
+| `scripts/backward.mt` | 与 `walk.mt` 类似的后退纯视觉循环；配合 `s` 事件的 `move = { forward = -0.2 }` |
+| `scripts/left-move.mt` | `@while(1==1)` 左移纯视觉循环：20 行 × 60 ms 左右腿交替抬膝（左腿先抬）；配合 `a` 事件的 `move = { right = -0.1 }` |
+| `scripts/right-move.mt` | `@while(1==1)` 右移纯视觉循环（右腿先抬）；配合 `d` 事件的 `move = { right = 0.1 }` |
 | `scripts/walk-fl.mt` | 斜向前左独立视觉循环（`w+a` combo，16 行 × 90 ms，左腿领步） |
 | `scripts/walk-fr.mt` | 斜向前右独立视觉循环（`w+d` combo，16 行 × 90 ms，右腿领步） |
 | `scripts/walk-bl.mt` | 斜向后左独立视觉循环（`s+a` combo，16 行 × 90 ms，左腿领步） |

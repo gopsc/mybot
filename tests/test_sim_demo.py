@@ -329,9 +329,9 @@ def test_spider_character_events_use_system_movement_and_diagonal_actions():
     keys = {rule.key: rule for rule in spec.events if rule.event == "key"}
     expected_keys = {
         "w": ("scripts/walk-fl.mt", {"forward": 0.4}),
-        "s": ("scripts/backward.mt", {"forward": -0.4}),
-        "a": ("scripts/left-move.mt", {"right": -0.2}),
-        "d": ("scripts/right-move.mt", {"right": 0.2}),
+        "s": ("scripts/backward.mt", {"forward": -0.12}),
+        "a": ("scripts/left-move.mt", {"right": -0.06}),
+        "d": ("scripts/right-move.mt", {"right": 0.06}),
         "Space": ("scripts/stand.mt", {}),
     }
     assert set(keys) == set(expected_keys)
@@ -343,10 +343,10 @@ def test_spider_character_events_use_system_movement_and_diagonal_actions():
 
     combos = {frozenset(rule.keys): rule for rule in spec.events if rule.event == "combo"}
     expected_combos = [
-        (("w", "a"), "scripts/walk-diag-fl.mt", {"forward": 0.24, "right": -0.12}, "left"),
-        (("w", "d"), "scripts/walk-diag-fr.mt", {"forward": 0.24, "right": 0.12}, "right"),
-        (("s", "a"), "scripts/walk-diag-bl.mt", {"forward": -0.24, "right": -0.12}, "left"),
-        (("s", "d"), "scripts/walk-diag-br.mt", {"forward": -0.24, "right": 0.12}, "right"),
+        (("w", "a"), "scripts/walk-diag-fl.mt", {"forward": 0.12, "right": -0.06}, "left"),
+        (("w", "d"), "scripts/walk-diag-fr.mt", {"forward": 0.12, "right": 0.06}, "right"),
+        (("s", "a"), "scripts/walk-diag-bl.mt", {"forward": -0.12, "right": -0.06}, "left"),
+        (("s", "d"), "scripts/walk-diag-br.mt", {"forward": -0.12, "right": 0.06}, "right"),
     ]
     assert set(combos) == {frozenset(keys) for keys, *_ in expected_combos}
     signatures = set()

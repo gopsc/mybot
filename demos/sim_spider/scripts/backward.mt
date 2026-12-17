@@ -1,5 +1,5 @@
 # 持续后退纯视觉循环（绑定到 s 的 keep 事件）：反向 wave gait，16 行 × 50 ms。
-# 位移由系统事件绑定提供（move.forward = -0.4 m/s），松开/失焦/重载时系统清零；
+# 位移由系统事件绑定提供（move.forward = -0.12 m/s），松开/失焦/重载时系统清零；
 # 本脚本只驱动 s1..s8 做视觉动作，不写 motion / steer 寄存器。
 @Action
 @while(1==1)

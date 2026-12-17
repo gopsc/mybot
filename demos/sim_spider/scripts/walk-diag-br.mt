@@ -1,5 +1,5 @@
 # 斜向后右纯视觉循环（绑定到 s + d 的 combo keep 事件）：16 行 × 60 ms 斜步 wave gait。
-# 独立位移由系统事件 move 提供（move.forward = -0.24, move.right = 0.12）。
+# 独立位移由系统事件 move 提供（move.forward = -0.12, move.right = 0.06）。
 # 由移动方向一侧的腿先抬步并带髋部偏置；本脚本只驱动 s1..s8，不写 motion / steer 寄存器。
 @Action
 @while(1==1)

@@ -101,6 +101,21 @@ neutral = 0.0
 role = "aux"
 internal = true
 
+# Visual lateral hip and ankle axes for side steps.
+[[joints]]
+id = "left_hip_roll"
+index = 12
+neutral = 0.0
+role = "aux"
+internal = true
+
+[[joints]]
+id = "right_hip_roll"
+index = 13
+neutral = 0.0
+role = "aux"
+internal = true
+
 # yaw = -90 points the thigh's forward reach along +Z (the hero's face).
 # Both legs are mirrored around the pelvis; positive hip angle moves the foot
 # towards -Z (back), matching the visual pivot's +X rotation.
@@ -182,20 +197,24 @@ torso_pivot = { parent = "chest_pivot", joint = "attack_stance", axis = "y", pos
 strike_slide = { parent = "chest_pivot", joint = "attack_side", axis = "none", slide = [0.0, 0.0, 0.001], position = [0.0, 0.0, 0.0] }
 strike_aim = { parent = "strike_slide", joint = "attack_yaw", axis = "y", position = [0.0, 0.274, 0.0] }
 strike_pivot = { parent = "strike_aim", joint = "attack_pitch", axis = "x", position = [0.0, 0.0, 0.0] }
-left_hip_pivot = { joint = "left_hip", axis = "x", position = [0.105, 0.9, 0] }
+left_side_pivot = { joint = "left_hip_roll", axis = "z", position = [0.105, 0.9, 0] }
+left_hip_pivot = { parent = "left_side_pivot", joint = "left_hip", axis = "x" }
 left_trouser = { parent = "left_hip_pivot", primitive = "sphere", position = [0, -0.35, 0], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
 left_knee_pivot = { parent = "left_hip_pivot", joint = "left_knee", axis = "x", position = [0, -0.55, 0] }
 left_ankle_pivot = { parent = "left_knee_pivot", joint = "left_foot", axis = "x", position = [0.0, -0.23, 0.0] }
 left_ankle = { parent = "left_knee_pivot", primitive = "cylinder", position = [0, -0.173, 0], scale = [0.84, 2.58, 0.88], color = "#393735" }
 left_wrap = { parent = "left_ankle", primitive = "cylinder", position = [0, -0.034, 0], rotation = [0, 0, 8], scale = [0.89, 0.36, 0.93], color = "#6f6254" }
-left_boot = { parent = "left_ankle_pivot", primitive = "sphere", position = [0, -0.07099999999999998, 0.052], scale = [1.1, 0.98, 2.4], color = "#514b45" }
-right_hip_pivot = { joint = "right_hip", axis = "x", position = [-0.105, 0.9, 0] }
+left_boot_level = { parent = "left_ankle_pivot", joint = "left_hip_roll", axis = "-z" }
+left_boot = { parent = "left_boot_level", primitive = "sphere", position = [0, -0.07099999999999998, 0.052], scale = [1.1, 0.98, 2.4], color = "#514b45" }
+right_side_pivot = { joint = "right_hip_roll", axis = "z", position = [-0.105, 0.9, 0] }
+right_hip_pivot = { parent = "right_side_pivot", joint = "right_hip", axis = "x" }
 right_trouser = { parent = "right_hip_pivot", primitive = "sphere", position = [0, -0.35, -0.016], scale = [1.48, 6.84, 1.53], color = "#292b2c" }
 right_knee_pivot = { parent = "right_hip_pivot", joint = "right_knee", axis = "x", position = [0, -0.55, 0] }
 right_ankle_pivot = { parent = "right_knee_pivot", joint = "right_foot", axis = "x", position = [0.0, -0.23, 0.0] }
 right_ankle = { parent = "right_knee_pivot", primitive = "cylinder", position = [0, -0.173, -0.03], scale = [0.84, 2.58, 0.88], color = "#393735" }
 right_wrap = { parent = "right_ankle", primitive = "cylinder", position = [0, -0.034, 0], rotation = [0, 0, -8], scale = [0.89, 0.36, 0.93], color = "#6f6254" }
-right_boot = { parent = "right_ankle_pivot", primitive = "sphere", position = [0, -0.07099999999999998, 0.012], scale = [1.1, 0.98, 2.4], color = "#514b45" }
+right_boot_level = { parent = "right_ankle_pivot", joint = "right_hip_roll", axis = "-z" }
+right_boot = { parent = "right_boot_level", primitive = "sphere", position = [0, -0.07099999999999998, 0.012], scale = [1.1, 0.98, 2.4], color = "#514b45" }
 # The robe, belt and waist wrap hang from the same chest pivot as the upper
 # body, so waist_pitch leans the whole torso and robe together without gaps.
 robe_back = { parent = "chest_pivot", primitive = "cube", position = [0, -0.455, -0.075], scale = [3.32, 6.65, 0.3], color = "#343432" }
@@ -276,7 +295,7 @@ key = "s"
 script = "hero/backward.mt"
 mode = "keep"
 final = "hero/stand.mt"
-move = { forward = -0.6 }
+move = { forward = -0.2 }
 
 [[events]]
 event = "key"
@@ -291,7 +310,7 @@ key = "a"
 script = "hero/left-move.mt"
 mode = "keep"
 final = "hero/stand.mt"
-move = { right = -0.3 }
+move = { right = -0.1 }
 
 [[events]]
 event = "key"
@@ -299,7 +318,7 @@ key = "d"
 script = "hero/right-move.mt"
 mode = "keep"
 final = "hero/stand.mt"
-move = { right = 0.3 }
+move = { right = 0.1 }
 
 # 同时按住一个上下键和一个左右键时，组合事件优先接管位移与动画。
 [[events]]
@@ -308,7 +327,7 @@ keys = ["w", "a"]
 script = "hero/walk-fl.mt"
 mode = "keep"
 final = "hero/stand.mt"
-move = { forward = 0.4, right = -0.2 }
+move = { forward = 0.2, right = -0.1 }
 
 [[events]]
 event = "combo"
@@ -316,7 +335,7 @@ keys = ["w", "d"]
 script = "hero/walk-fr.mt"
 mode = "keep"
 final = "hero/stand.mt"
-move = { forward = 0.4, right = 0.2 }
+move = { forward = 0.2, right = 0.1 }
 
 [[events]]
 event = "combo"
@@ -324,7 +343,7 @@ keys = ["s", "a"]
 script = "hero/walk-bl.mt"
 mode = "keep"
 final = "hero/stand.mt"
-move = { forward = -0.4, right = -0.2 }
+move = { forward = -0.2, right = -0.1 }
 
 [[events]]
 event = "combo"
@@ -332,7 +351,7 @@ keys = ["s", "d"]
 script = "hero/walk-br.mt"
 mode = "keep"
 final = "hero/stand.mt"
-move = { forward = -0.4, right = 0.2 }
+move = { forward = -0.2, right = 0.1 }
 
 [[events]]
 event = "mouse"
