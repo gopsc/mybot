@@ -14,10 +14,10 @@ import time
 from dataclasses import dataclass, field, replace
 
 from .security import SecurityError, read_file
-from .world_spec import (MONSTER_TARGET_ROLES, AuraSpec, BindingSpec, BodyShape, CameraSpec,
-                         DeviceSpec, JointSpec, LegSpec, MonsterSpec, PhysicsSpec, PropSpec,
-                         ViewSpec, WeatherSpec, WorldSpec, WorldSpecError, apply_structure,
-                         validate_topology)
+from .world_spec import (ACTOR_DISPLAY_ROLES, MONSTER_TARGET_ROLES, AuraSpec, BindingSpec,
+                         BodyShape, CameraSpec, DeviceSpec, JointSpec, LegSpec, MonsterSpec,
+                         PhysicsSpec, PropSpec, StatsSpec, ViewSpec, WeatherSpec, WorldSpec,
+                         WorldSpecError, apply_structure, validate_topology)
 
 MAX_JOINTS = 16
 DEFAULT_JOINTS = 4
@@ -354,6 +354,27 @@ class _SceneCollider:
 
 
 @dataclass
+class _ActorState:
+    """Runtime nameplate/stat state for a primary, child or static actor."""
+
+    ident: str
+    name: str
+    role: str
+    stats: StatsSpec
+    world: "SimWorld | None" = None
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    height: float = 0.0
+    primary: bool = False
+    hp: float = -1.0
+
+    def __post_init__(self):
+        if self.hp < 0.0:
+            self.hp = float(self.stats.max_hp)
+
+
+@dataclass
 class _AuraActor:
     """One timed aura source attached to a primary, child or static instance."""
 
@@ -476,6 +497,7 @@ class SimWorld:
     _monster_agents: list = field(default_factory=list, init=False, repr=False, compare=False)
     _colliders: list = field(default_factory=list, init=False, repr=False, compare=False)
     _aura_actors: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _actor_states: list = field(default_factory=list, init=False, repr=False, compare=False)
     # (vx, vz, yaw_rate) commanded by a sim-only MotionSim. The hold stays
     # active until the script writes zero to the same axis, or (for linear
     # motion) until the fixed step distance has been travelled.
@@ -649,6 +671,52 @@ class SimWorld:
         """Install the scene's timed aura emitters (built once by the rig builder)."""
         with self._lock:
             self._aura_actors = list(actors)
+
+    def configure_actors(self, actors=()):
+        """Install the scene's visible actors (nameplates, HP and attack)."""
+        with self._lock:
+            self._actor_states = list(actors)
+
+    def set_actor_hp(self, ident, hp):
+        """Set an actor's current HP (clamped to [0, max_hp]) for later combat."""
+        value = float(hp)
+        if not math.isfinite(value):
+            raise ValueError("actor HP must be finite")
+        with self._lock:
+            for actor in self._actor_states:
+                if actor.ident == ident:
+                    actor.hp = max(0.0, min(float(actor.stats.max_hp), value))
+                    return actor.hp
+        raise KeyError(ident)
+
+    def _actor_entries_locked(self):
+        if not self._actor_states:
+            return []
+        result = []
+        for actor in self._actor_states:
+            if actor.world is not None:
+                world = actor.world
+                with world._lock:
+                    x, z = world.x, world.z
+                    y = (world.y - world.shape.physics.stand_height
+                         if world.shape.legs else world.y)
+            else:
+                x, y, z = actor.x, actor.y, actor.z
+            max_hp = float(actor.stats.max_hp)
+            hp = max(0.0, min(max_hp, float(actor.hp)))
+            result.append({
+                "id": actor.ident,
+                "name": actor.name,
+                "role": actor.role,
+                "primary": bool(actor.primary),
+                "position": [round(x, 4), round(y, 4), round(z, 4)],
+                "height": round(max(0.0, float(actor.height)), 4),
+                "max_hp": round(max_hp, 4),
+                "hp": round(hp, 4),
+                "attack": round(float(actor.stats.attack), 4),
+                "alive": hp > 0.0,
+            })
+        return result
 
     def _active_auras(self):
         if not self._aura_actors:
@@ -1195,6 +1263,7 @@ class SimWorld:
             "objects": self._objects(),
             "scene": self.scene(),
             **({"auras": auras} if (auras := self._active_auras()) else {}),
+            **({"actors": actors} if (actors := self._actor_entries_locked()) else {}),
             **({"instance_joints": self.instance_joints(),
                 "instance_world_poses": self._instance_world_poses()}
                if self.instance_worlds else {}),
@@ -2017,6 +2086,33 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
                                           y=float(item.position[1]) + height * 0.5,
                                           z=float(item.position[2])))
     world.configure_auras(aura_actors)
+    actor_states = []
+    if spec.role in ACTOR_DISPLAY_ROLES:
+        height = _view_height(view=spec.view) or float(spec.shape.physics.stand_height)
+        actor_states.append(_ActorState(
+            spec.primary or "primary", spec.display_name or spec.name,
+            spec.role, spec.stats, world=world, height=max(0.1, height), primary=True))
+    for item in spec.instances:
+        if item.role not in ACTOR_DISPLAY_ROLES:
+            continue
+        entry = rig.instances.get(item.id)
+        if entry is not None:
+            child = entry[2]
+            world_view = child.world.view or (item.source_spec.view
+                                              if item.source_spec is not None else None)
+            height = _view_height(view=world_view)
+            actor_states.append(_ActorState(
+                item.id, item.display_name, item.role, item.stats, world=child.world,
+                height=max(0.1, height * float(item.scale or 1.0))))
+        else:
+            height = (_view_height(view=item.source_spec.view)
+                      if item.source_spec is not None else _view_height(parts=item.parts))
+            actor_states.append(_ActorState(
+                item.id, item.display_name, item.role, item.stats,
+                x=float(item.position[0]), y=float(item.position[1]),
+                z=float(item.position[2]),
+                height=max(0.1, height * float(item.scale or 1.0))))
+    world.configure_actors(actor_states)
     world.configure_monsters(agents, primary_id=spec.primary or "", primary_role=spec.role)
     return rig
 

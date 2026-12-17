@@ -248,6 +248,36 @@ def _scene_props(props):
     return out
 
 
+def _scene_nameplates(actors):
+    """Flatten visible actors for the QML overhead nameplate/health-bar layer.
+
+    Coordinates stay in world metres (plus the model's visual height); QML
+    projects the anchor above the head through ``View3D.mapFrom3DScene``.
+    """
+    out = []
+    for actor in actors or ():
+        if not isinstance(actor, dict):
+            continue
+        position = actor.get("position") or (0.0, 0.0, 0.0)
+        try:
+            x, y, z = (list(position) + [0.0, 0.0, 0.0])[:3]
+            out.append({
+                "id": str(actor.get("id") or ""),
+                "name": str(actor.get("name") or ""),
+                "role": str(actor.get("role") or "prop"),
+                "primary": bool(actor.get("primary")),
+                "x": float(x), "y": float(y), "z": float(z),
+                "height": float(actor.get("height") or 0.0),
+                "hp": float(actor.get("hp") or 0.0),
+                "maxHp": float(actor.get("max_hp") or 0.0),
+                "attack": float(actor.get("attack") or 0.0),
+                "alive": bool(actor.get("alive", True)),
+            })
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def _triple(values):
     """Read a world-spec vector as three floats, padding missing axes with None."""
     items = list(values or ())[:3]
@@ -696,6 +726,7 @@ class RobotScene3D(QWidget):
         primary_aura = next((aura.get("id", "") for aura in auras
                              if isinstance(aura, dict) and aura.get("primary")), "")
         ok = self._set("primaryAuraId", primary_aura) and ok
+        ok = self._set("nameplates", _scene_nameplates(state.get("actors"))) and ok
         return self._apply_scene_pose(state, values, ok)
 
     def _describe_scene(self, scene, legs):

@@ -4,8 +4,10 @@
 # A joint rotates its node and all children around the node's local axis.
 spec_version = 1
 name = "fuxi"
+display_name = "伏羲"
 description = "Fuxi: dark robes, coiled serpent body and independently articulated arms"
 role = "npc"
+
 
 # Timed aura: after 10 s of simulation time Fuxi lights up, sends out a
 # quickly expanding ground halo, then becomes a light source illuminating
@@ -164,3 +166,6 @@ right_cuff = { parent = "right_elbow_pivot", primitive = "cylinder", position = 
 right_wrist_pivot = { parent = "right_elbow_pivot", joint = "right_wrist", axis = "-x", position = [0, -0.218, 0] }
 right_hand = { parent = "right_wrist_pivot", primitive = "sphere", position = [0, -0.064, 0.018], scale = [0.70, 1.39, 0.33], color = "#c69a7c" }
 right_thumb = { parent = "right_wrist_pivot", primitive = "sphere", position = [0.032, -0.062, 0.025], rotation = [0, 0, 26], scale = [0.22, 0.57, 0.21], color = "#bc8c70" }
+[stats]
+max_hp = 150.0
+attack = 14.0

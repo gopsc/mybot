@@ -69,6 +69,8 @@
 | `seed` | int | 是 | — | 确定性随机源，固定步长复现用 |
 | `description` | str | 否 | `""` | ≤ 256 字符，纯文本 |
 | `role` | str | 否 | `prop` | 角色：`prop` / `human` / `npc` / `monster`；模型可声明默认值，`[[instances]]` 可覆盖 |
+| `display_name` | str | 否 | `name` | 角色头顶名称，1–32 个字符（支持中文，禁止控制字符）；`[[instances]]` 可覆盖 |
+| `stats` | table | 否 | 见下 | 角色静态战斗属性：`max_hp`（>0，默认 100）、`attack`（≥0，默认 0）；`[[instances]]` 可局部覆盖 |
 | `monster` | table | 否 | 见下 | `role = "monster"` 的追击参数：`speed`、`turn_rate`、`stop_distance` |
 | `collision_radius` | float | 否 | 自动 | 水平圆形碰撞半径（米，`0` 禁用）；模型声明默认值，`[[instances]]` 可覆盖 |
 | `aura` | table | 否 | 无 | 定时光环/身体光晕：`delay` / `duration` / `radius` / `color` / `intensity`；模型或独立世界声明，`[[instances]]` 可局部覆盖 |
@@ -167,6 +169,32 @@ intensity = 3.2   # 0–20，0 关闭；驱动身体发光与局部 PointLight �
 - 光环时间只随 `SimWorld.step` 推进（暂停、抓图或读取快照不触发）；重载/重建 rig 从 `t = 0` 重新计时。活动光环跟随所属主实例、结构化子世界或静态实例的世界位姿（结构化实例移动时每帧更新位置），不影响机身运动、碰撞、AI、关节或确定性物理数据。
 - 只有至少一个 `intensity > 0` 的光环处于活动期时，快照顶层才追加 `auras` 数组：每项含 `id`、`primary`、世界坐标 `x/y/z`（米）、`radius`、`color`、归一化 `r/g/b`、`intensity`、进度 `progress`（0–1）；无活动光环时省略该字段，GUI 同步清空光效。`serve.py` 的 `sim.state` 变更 key 已纳入 `auras`，活动期间进度/位置变化会持续推送。
 - 3D GUI（`robot_scene.qml`）负责渲染：主体材质 `emissiveFactor` 先显示伏羲被点亮，再随成为光源升到全强度；每个活动槽位包含 `PointLight`、半透明发光球、地面光池与 16 段环形光圈。`PointLight` 在光圈扩到最大后才渐亮，半透明发光球随光源阶段出现并变大；光源按真实场景毫米单位校正反平方衰减（`quadraticFade = 0.04 / radius²`，距离约等于 `radius` 米时衰减到 1/5），局部点光源满亮度为 `intensity × 3.0`（身体发光系数上限 4.0），以更高亮度向四周地面、角色和道具的 PBR 材质投射同色漫反射光（散射），而不只是绘制光圈贴图。环带渐隐后地面光池仍保留，最后整体淡出并在光环结束时清空。Pillow 第一人称抓图仅绘制地面/道具/天气，不渲染该 3D 光效。
+
+#### 角色名称与战斗属性 `display_name` / `[stats]`（可选，game 分支）
+
+`role` 为 `human` / `npc` / `monster` 的角色可在模型 TOML 声明显示名称和静态战斗属性，并在场景里用 `[[instances]]` 局部覆盖（未写的字段继承模型默认值，`stats` 按字段合并）：
+
+```toml
+display_name = "机关蛛"
+
+[stats]
+max_hp = 80.0
+attack = 8.0
+```
+
+```toml
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+position = [0.7, 0.0, 0.5]
+display_name = "小伏羲"
+stats = { max_hp = 50.0 }   # attack 仍继承模型的 14.0
+```
+
+- 省略 `display_name` 时回退到模型 `name`（纯几何零件模型回退到实例 id）；`[stats]` 省略时为 `max_hp = 100.0`、`attack = 0.0`。`role = "prop"` 的实例不会进入 `snapshot().actors`，也不显示头顶名牌。
+- 运行状态的当前生命归 `SimWorld` 所有（初始等于 `max_hp`），TOML 不保存可变状态。`SimWorld.set_actor_hp(ident, hp)` 将当前值钳制到 `[0, max_hp]`，`hp = 0` 即 `alive = false`；后续战斗/受击流程可在此基础上扣血。
+- 快照顶层在存在可见角色时追加 `actors` 数组（bounded，最多主实例 + 32 个实例）：每项含 `id`、`name`、`role`、`primary`、`position`（世界米，地面基准）、`height`（模型可见高度米，含缩放）、`max_hp`、`hp`、`attack`、`alive`。位置对结构化实例/主实例每 tick 从各自 `SimWorld` 读取，静态 NPC 使用实例摆放位置。`serve.py` 的 `sim.state` 变更检测 key 已纳入 `actors`，掉血/移动/改名都会触发推送。
+- 3D GUI 在 Qt 第三人称画面叠加 2D 名牌层：按 `role` 区分边框（`human` 天蓝、`npc` 琥珀、`monster` 红），显示 `display_name` 与按 `hp / max_hp` 缩放的绿色/橙色/红色血条；主实例（`primary = true`）的名牌层级最高，始终覆盖在其他角色名牌之上；锚点取 `(position.x, position.y + height + 0.08, position.z)` 并用 `View3D.mapFrom3DScene` 投影，随镜头环绕/缩放、跟随目标和实例移动刷新；`alive = false` 或移出视野时隐藏。Pillow 第一人称抓图不绘制名牌。
 
 ### 4.3 `[[joints]]`
 
@@ -323,7 +351,7 @@ tile_size = 0.5                # 一张图平铺的边长，单位米
 
 一个世界最多 32 个实例（含主实例）。`primary` 指定玩家默认控制的物体；本地世界中的非主实例可通过 `structure` 独立启动自己的设备和 Daemon。未挂载结构的实例仍是道具。
 
-实例可选 `role` 覆盖模型默认角色（`prop` / `human` / `npc` / `monster`），并可写 `monster = { speed = 0.4, turn_rate = 90.0, stop_distance = 0.45 }` 覆盖模型的怪物参数（未写的字段继承模型值）。`role = "monster"` 的可运行实例必须挂载 `structure` 且模型声明 `motion` 器件；没有结构的被动实例即使模型默认角色是 `monster` 也只作静态外观。显式给无结构实例写 `role = "monster"` 会在解析时被拒绝。实例还可写 `collision_radius` 覆盖模型默认值或自动几何半径（`0` 禁用该实例的碰撞）；模型顶层同名键声明模型默认值。实例还可写 `aura = { delay = 2.0, duration = 3.0, radius = 1.0, color = "#00ff80", intensity = 1.5 }` 局部覆盖模型的 `[aura]` 参数（未写字段继承模型；`intensity = 0` 关闭；同一模型的不同实例可配置不同延迟、颜色和亮度，同步后各自按 `SimWorld` 时间释放；见 §4.2 光环说明）。
+实例可选 `role` 覆盖模型默认角色（`prop` / `human` / `npc` / `monster`），并可写 `display_name = "小伏羲"`、`stats = { max_hp = 50.0, attack = 6.0 }` 覆盖模型的显示名称与局部战斗属性（未写的字段继承模型值），还可写 `monster = { speed = 0.4, turn_rate = 90.0, stop_distance = 0.45 }` 覆盖模型的怪物参数（未写的字段继承模型值）。`role = "monster"` 的可运行实例必须挂载 `structure` 且模型声明 `motion` 器件；没有结构的被动实例即使模型默认角色是 `monster` 也只作静态外观。显式给无结构实例写 `role = "monster"` 会在解析时被拒绝。实例还可写 `collision_radius` 覆盖模型默认值或自动几何半径（`0` 禁用该实例的碰撞）；模型顶层同名键声明模型默认值。实例还可写 `aura = { delay = 2.0, duration = 3.0, radius = 1.0, color = "#00ff80", intensity = 1.5 }` 局部覆盖模型的 `[aura]` 参数（未写字段继承模型；`intensity = 0` 关闭；同一模型的不同实例可配置不同延迟、颜色和亮度，同步后各自按 `SimWorld` 时间释放；见 §4.2 光环说明）。
 
 物理刚体字段（`[physics.rigid_body]`、`[[instances]].rigid_body`、`chassis_size/chassis_mass/hip_mass/thigh_mass/servo_kp/servo_kv/max_torque` 等）已在 game 分支移除，出现时会报未知键错误。腿式模型 `[physics]` 仍保留 `hip_radius` / `thigh_radius`（米）用于 3D 腿部件外观尺寸。
 

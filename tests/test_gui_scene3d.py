@@ -983,3 +983,80 @@ def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
     finally:
         view.close()
         root.deleteLater()
+
+
+def test_qml_nameplates_project_actor_heads_and_hp_bars(monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import QQuickItem
+    from PySide6.QtTest import QTest
+
+    from pymybot.gui.scene3d import _QML, RobotScene3D
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import load_world_spec
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    root.setProperty("width", 640)
+    root.setProperty("height", 480)
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    rig = build_rig_from_spec(load_world_spec(demo / "monster_world.toml"))
+    rig.world.set_actor_hp("spider", 20.0)
+    view = RobotScene3D()
+    monkeypatch.setattr(view, "_set", root.setProperty)
+
+    def named(item):
+        found = {}
+        if isinstance(item, QQuickItem):
+            for child in item.childItems():
+                if child.objectName():
+                    found[child.objectName()] = child
+                found.update(named(child))
+        return found
+
+    try:
+        assert view.set_scene(rig.snapshot())
+        QTest.qWait(30)
+        items = named(root)
+        for ident, label in (("hero", "游侠"), ("fuxi", "伏羲"), ("spider", "机关蛛")):
+            plate = items["nameplate-" + ident]
+            assert plate.isVisible()
+            expected = 0.25 if ident == "spider" else 1.0
+            assert plate.property("ratio") == pytest.approx(expected)
+            assert 0 <= plate.x() <= 640 and 0 <= plate.y() <= 480
+            assert items["nameplateName-" + ident].property("text") == label
+        spider_hp = items["nameplateHp-spider"]
+        assert spider_hp.width() == pytest.approx(
+            (items["nameplate-spider"].width() - 14) * 0.25, abs=0.01)
+        # The main actor's plate is drawn above every other actor's plate.
+        assert items["nameplate-hero"].z() > items["nameplate-fuxi"].z()
+        assert items["nameplate-hero"].z() > items["nameplate-spider"].z()
+        assert items["nameplate-fuxi"].z() == items["nameplate-spider"].z()
+
+        # Zooming changes the projected screen anchor on the next snapshot.
+        before = items["nameplate-hero"].property("anchor")
+        camera = root.findChild(object, "orbitCamera")
+        assert camera is not None
+        camera.setProperty("z", 1800.0)
+        assert view.set_scene(rig.snapshot())
+        QTest.qWait(30)
+        after = named(root)["nameplate-hero"].property("anchor")
+        assert (after.x(), after.y()) != pytest.approx((before.x(), before.y()))
+
+        # A dead actor's nameplate disappears; props never had one.
+        rig.world.set_actor_hp("fuxi", 0.0)
+        assert view.set_scene(rig.snapshot())
+        QTest.qWait(30)
+        items = named(root)
+        assert not items["nameplate-fuxi"].isVisible()
+        assert items["nameplate-hero"].isVisible()
+    finally:
+        view.close()
+        root.deleteLater()

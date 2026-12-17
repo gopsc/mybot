@@ -105,6 +105,33 @@ View3D {
     property var instancePoses: ({})
     property var auras: []
     property string primaryAuraId: ""
+    property var nameplates: []
+    function nameplatePoint(actor) {
+        // Touch the camera/scene properties so the projection binding updates
+        // when the orbit, zoom, viewport or followed body moves.
+        var refresh = view.cameraYawDeg + view.cameraPitchDeg + camera.z
+                    + view.cameraFollowX + view.cameraFollowZ + view.width + view.height
+        if (refresh === -1) return Qt.vector3d(0, 0, -1)
+        return view.mapFrom3DScene(Qt.vector3d(actor.x * 1000,
+                                               (actor.y + actor.height + 0.08) * 1000,
+                                               actor.z * 1000))
+    }
+    function nameplateHpRatio(actor) {
+        if (!actor || !isFinite(actor.maxHp) || actor.maxHp <= 0) return 0
+        return Math.max(0, Math.min(1, Number(actor.hp || 0) / Number(actor.maxHp)))
+    }
+    function nameplateHpColor(actor) {
+        var ratio = view.nameplateHpRatio(actor)
+        if (ratio > 0.55) return "#22c55e"
+        if (ratio > 0.25) return "#f59e0b"
+        return "#ef4444"
+    }
+    function nameplateBorder(role) {
+        if (role === "monster") return "#ef4444"
+        if (role === "npc") return "#f59e0b"
+        if (role === "human") return "#38bdf8"
+        return "#94a3b8"
+    }
     function auraClamp01(value) {
         return Math.max(0, Math.min(1, Number(value || 0)))
     }
@@ -298,6 +325,7 @@ View3D {
     property real cameraYawDeg: 0
     property real cameraPitchDeg: -24
     anchors.fill: parent
+    camera: camera
     environment: SceneEnvironment {
         clearColor: view.backgroundColor
         backgroundMode: SceneEnvironment.Color
@@ -942,6 +970,70 @@ View3D {
                             alphaMode: PrincipledMaterial.Blend
                             cullMode: Material.NoCulling
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Overhead nameplates and health bars for human/NPC/monster actors. The
+    // layer is a plain 2D item over the 3D scene; positions are projected from
+    // world metres via mapFrom3DScene so labels track bodies and camera orbit.
+    Item {
+        id: nameplateLayer
+        objectName: "nameplateLayer"
+        width: view.width
+        height: view.height
+        z: 100
+        Repeater {
+            model: view.nameplates
+            delegate: Item {
+                id: nameplate
+                required property var modelData
+                readonly property vector3d anchor: view.nameplatePoint(modelData)
+                readonly property real ratio: view.nameplateHpRatio(modelData)
+                objectName: "nameplate-" + modelData.id
+                // The player/main actor's nameplate always stays above the others.
+                z: modelData.primary ? 100 : 0
+                width: Math.max(64, nameplateName.implicitWidth + 18)
+                height: 32
+                x: anchor.x - width / 2
+                y: anchor.y - height
+                visible: modelData.alive !== false && anchor.z > 0
+                         && anchor.x > -width && anchor.x < view.width + width
+                         && anchor.y > -height && anchor.y < view.height + height
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 5
+                    color: "#cc0f172a"
+                    border.color: view.nameplateBorder(modelData.role)
+                    border.width: 1
+                }
+                Text {
+                    id: nameplateName
+                    objectName: "nameplateName-" + nameplate.modelData.id
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: 1
+                    text: nameplate.modelData.name
+                    color: "#f8fafc"
+                    font.pixelSize: 12
+                    font.bold: true
+                    style: Text.Outline
+                    styleColor: "#000000"
+                }
+                Rectangle {
+                    x: 7
+                    y: 21
+                    width: parent.width - 14
+                    height: 6
+                    radius: 3
+                    color: "#334155"
+                    Rectangle {
+                        objectName: "nameplateHp-" + nameplate.modelData.id
+                        width: parent.width * nameplate.ratio
+                        height: parent.height
+                        radius: parent.radius
+                        color: view.nameplateHpColor(nameplate.modelData)
                     }
                 }
             }

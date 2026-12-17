@@ -14,9 +14,11 @@
 
 spec_version = 1
 name = "sim-spider"
+display_name = "机关蛛"
 seed = 0
 description = "Four-legged spider with a 2-DOF gimbal camera (sim://spider)"
 role = "monster"
+
 monster = { speed = 0.4, turn_rate = 120.0, stop_distance = 0.45 }
 dt = 0.0166666667
 
@@ -331,3 +333,6 @@ script = "scripts/walk-diag-br.mt"
 mode = "keep"
 final = "scripts/stand.mt"
 move = { forward = -0.24, right = 0.12 }
+[stats]
+max_hp = 80.0
+attack = 8.0
