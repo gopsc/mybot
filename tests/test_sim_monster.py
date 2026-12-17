@@ -247,6 +247,92 @@ scale = 0.25
     assert world._motion_hold is None
 
 
+def test_monster_attacks_human_target_and_stops_when_target_dies():
+    scene = '''spec_version = 1
+name = "monster-attacks"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+stats = { max_hp = 16.0 }
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_sim.sql"
+position = [0.0, 0.0, -0.8]
+yaw_deg = 180
+'''
+    rig = _build(scene)
+    world = rig.world
+    agent = world._monster_agents[0]
+    world.step(1.0 / 60.0)
+    assert agent.target == "hero"
+    actors = _actors(world)
+    assert actors["hero"]["hp"] == pytest.approx(8.0)
+    assert actors["hero"]["alive"] is True
+    assert world._last_attackers["hero"] == "spider"
+
+    for _ in range(70):
+        world.step(1.0 / 60.0)
+    actors = _actors(world)
+    assert actors["hero"]["hp"] == 0.0
+    assert actors["hero"]["alive"] is False
+    for _ in range(30):
+        world.step(1.0 / 60.0)
+    assert _actors(world)["hero"]["hp"] == 0.0
+    assert agent.target == ""
+    assert agent.owns_hold is False
+
+
+def _actors(world):
+    return {item["id"]: item for item in world.snapshot()["actors"]}
+
+
+def test_monster_grudges_last_attacker_over_nearer_target():
+    scene = '''spec_version = 1
+name = "monster-grudge"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+position = [0.0, 0.0, 1.3]
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_sim.sql"
+position = [0.0, 0.0, 0.8]
+yaw_deg = 0
+'''
+    rig = _build(scene)
+    world = rig.world
+    agent = world._monster_agents[0]
+    world.step(1.0 / 60.0)
+    # Fuxi is nearer (0.5 m) than the hero (0.8 m) before anyone is attacked.
+    assert agent.target == "fuxi"
+
+    assert world._resolve_strike_hits() == ["spider"]
+    assert world._last_attackers["spider"] == "hero"
+    world.step(1.0 / 60.0)
+    assert agent.target == "hero"
+    assert _actors(world)["spider"]["hp"] == pytest.approx(62.0)
+
+    # Grudge persists even when the attacker moves far away.
+    with world._lock:
+        world.x, world.z = 5.0, 5.0
+    world.step(1.0 / 60.0)
+    assert agent.target == "hero"
+
+    # Once the attacker dies the monster falls back to the nearest target.
+    world.set_actor_hp("hero", 0.0)
+    world.step(1.0 / 60.0)
+    assert agent.target == "fuxi"
+
+
 def test_monster_speed_and_stop_distance_tuning_apply():
     scene = '''spec_version = 1
 name = "slow-monster"

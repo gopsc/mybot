@@ -361,6 +361,7 @@ class _MonsterAgent:
     world: "SimWorld"
     motion: "MotionSim"
     spec: MonsterSpec
+    target: str = ""
     owns_hold: bool = False
     attack_cooldown: float = 0.0
 
@@ -795,7 +796,7 @@ class SimWorld:
             raise ValueError("simulation step must be finite")
         dt = max(0.0, dt)
         with self._lock:
-            self._step_monsters()
+            self._step_monsters(dt)
             self._step_npcs(dt)
             self._step_locked(dt)
             for world in self.instance_worlds.values():
@@ -1128,7 +1129,7 @@ class SimWorld:
         state = self._actor_state(self.primary_id)
         if (self.primary_id and self.primary_role in MONSTER_TARGET_ROLES
                 and (state is None or state.hp > 0.0)):
-            targets.append((self.x, self.z))
+            targets.append((self.primary_id, self.x, self.z))
         for item in self.instances:
             if item.role not in MONSTER_TARGET_ROLES:
                 continue
@@ -1137,13 +1138,26 @@ class SimWorld:
                 continue
             world = self.instance_worlds.get(item.id)
             if world is None:
-                targets.append((float(item.position[0]), float(item.position[2])))
+                targets.append((item.id, float(item.position[0]), float(item.position[2])))
                 continue
             with world._lock:
-                targets.append((world.x, world.z))
+                targets.append((item.id, world.x, world.z))
         return targets
 
-    def _step_monsters(self):
+    def _monster_attack(self, agent, target_id):
+        attacker = self._actor_state(agent.ident)
+        target = self._actor_state(target_id)
+        if attacker is None or target is None or target.hp <= 0.0:
+            return
+        ax, _ay, az, _yaw = self._actor_world_pose(attacker)
+        tx, _ty, tz, _ = self._actor_world_pose(target)
+        if math.hypot(tx - ax, tz - az) > attacker.attack.range:
+            return
+        damage = attacker.attack.damage if attacker.attack.damage is not None else attacker.stats.attack
+        target.hp = max(0.0, float(target.hp) - max(0.0, float(damage)))
+        self._last_attackers[target.ident] = attacker.ident
+
+    def _step_monsters(self, dt):
         if not self._monster_agents:
             return
         targets = self._monster_targets_locked()
@@ -1153,20 +1167,33 @@ class SimWorld:
                 continue
             agent_state = self._actor_state(agent.ident)
             if agent_state is not None and agent_state.hp <= 0.0:
+                agent.target = ""
                 if agent.owns_hold:
                     motion.hold()
                     agent.owns_hold = False
                 continue
+            agent.attack_cooldown = max(0.0, agent.attack_cooldown - dt)
+            if not targets:
+                agent.target = ""
+                if agent.owns_hold:
+                    motion.hold()
+                    agent.owns_hold = False
+                continue
+            # Grudge: a monster remembers whoever last damaged it and keeps
+            # chasing that attacker while they are alive and still a valid
+            # human/NPC target, even if someone else is nearer.
+            grudge = self._last_attackers.get(agent.ident)
+            chosen = next((item for item in targets if item[0] == grudge), None)
+            if chosen is None:
+                with world._lock:
+                    mx, mz = world.x, world.z
+                chosen = min(targets, key=lambda target: (
+                    (target[1] - mx) ** 2 + (target[2] - mz) ** 2))
+            target_id, tx, tz = chosen
+            agent.target = target_id
             with world._lock:
-                if not targets:
-                    if agent.owns_hold:
-                        motion.hold()
-                        agent.owns_hold = False
-                    continue
                 mx, mz = world.x, world.z
-                nearest = min(targets, key=lambda target: (
-                    (target[0] - mx) ** 2 + (target[1] - mz) ** 2))
-                dx, dz = nearest[0] - mx, nearest[1] - mz
+                dx, dz = tx - mx, tz - mz
                 distance = math.hypot(dx, dz)
                 forward = math.radians(motion.heading_offset) + world.yaw
                 if abs(dx) + abs(dz) > 1e-12:
@@ -1181,6 +1208,12 @@ class SimWorld:
                 speed = 0.0
                 if distance > float(agent.spec.stop_distance):
                     speed = min(float(agent.spec.speed), float(motion.max_speed))
+                if (agent_state is not None
+                        and distance <= float(agent_state.attack.range)
+                        and abs(error) <= math.radians(12.0)):
+                    if agent.attack_cooldown <= 0.0:
+                        self._monster_attack(agent, target_id)
+                        agent.attack_cooldown = 1.0
                 if speed <= 0.0 and turn == 0.0:
                     motion.hold()
                 else:
