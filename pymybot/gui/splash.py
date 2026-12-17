@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import (QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer, QUrl, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QKeySequence, QLinearGradient,
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QImage, QKeySequence, QLinearGradient,
                            QPainter, QPainterPath, QPen, QShortcut)
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QVBoxLayout, QWidget)
@@ -80,6 +80,8 @@ class SplashScreen(QWidget):
     entered = Signal()
     cancelled = Signal()
 
+    VIDEO_RADIUS = 28.0
+
     def __init__(self, status_provider=None, parent=None, video_path=_AUTO_VIDEO):
         super().__init__(parent)
         self.setWindowFlags(Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint)
@@ -93,6 +95,8 @@ class SplashScreen(QWidget):
         self._fade = None
         self._video_mode = False
         self._video_frame = None
+        self._video_masked = None
+        self._video_margins = None
         self._video_sized = False
         self._player = None
         self._audio = None
@@ -244,6 +248,8 @@ class SplashScreen(QWidget):
             audio.deleteLater()
         if not keep_frame:
             self._video_frame = None
+            self._video_masked = None
+            self._video_margins = None
 
     def _on_video_frame(self, frame):
         if not self._video_mode:
@@ -257,11 +263,106 @@ class SplashScreen(QWidget):
         if image.isNull():
             return
         self._video_frame = image
-        if not self._video_sized:
+        self._video_masked = None
+        if self._video_margins is None:
+            margins = self._video_content_margins(image)
+            if margins is not None:
+                self._video_margins = margins
+        if not self._video_sized and self._video_margins is not None:
+            left, top, right, bottom = self._video_margins
+            content_w = max(1, image.width() - left - right)
+            content_h = max(1, image.height() - top - bottom)
             self._video_sized = True
-            self.setFixedSize(*self._video_size(image.width() / max(1, image.height())))
+            self.setFixedSize(*self._video_size(content_w / content_h))
             self._center()
         self.update()
+
+    @staticmethod
+    def _video_content_margins(frame):
+        """Detect pure-black letterbox bars baked into the movie frames.
+
+        Returns ``(left, top, right, bottom)`` in frame pixels, or ``None`` while
+        the frame is still too dark (fade-in) to tell bars from content.
+        Sampling a sparse grid keeps this cheap enough for every frame, and the
+        result is cached on the splash once a usable frame arrives.
+        """
+        width, height = frame.width(), frame.height()
+        if width <= 0 or height <= 0:
+            return None
+
+        def bright(value):
+            return ((value >> 16) & 0xFF) > 12 or ((value >> 8) & 0xFF) > 12 or (value & 0xFF) > 12
+
+        step_x = max(1, width // 64)
+        step_y = max(1, height // 64)
+        # A dark fade-in frame must not be mistaken for letterboxing.
+        lit = sum(1 for y in range(height // 4, 3 * height // 4, max(1, height // 16))
+                  for x in range(width // 4, 3 * width // 4, max(1, width // 16))
+                  if bright(frame.pixel(x, y)))
+        if lit < 4:
+            return None
+        limit_y = max(4, int(height * 0.12))
+        limit_x = max(4, int(width * 0.12))
+
+        def row_has_content(y):
+            return any(bright(frame.pixel(x, y)) for x in range(0, width, step_x))
+
+        def col_has_content(x):
+            return any(bright(frame.pixel(x, y)) for y in range(0, height, step_y))
+
+        top = 0
+        while top < limit_y and not row_has_content(top):
+            top += 1
+        bottom = 0
+        while bottom < limit_y and not row_has_content(height - 1 - bottom):
+            bottom += 1
+        left = 0
+        while left < limit_x and not col_has_content(left):
+            left += 1
+        right = 0
+        while right < limit_x and not col_has_content(width - 1 - right):
+            right += 1
+        if (top >= limit_y or bottom >= limit_y or left >= limit_x or right >= limit_x
+                or top + bottom >= height or left + right >= width):
+            return (0, 0, 0, 0)
+        return (left, top, right, bottom)
+
+    def _masked_frame(self, frame, radius):
+        """Crop baked-in bars, fill the window, and bake rounded corners.
+
+        The rounded clip and the bottom status gradient are applied on an
+        offscreen image in physical pixels, so the movie bitmap itself has
+        transparent rounded corners regardless of widget clipping/DPI details.
+        Content is scaled with aspect-fill so no letterbox remains.
+        """
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        width = max(1, int(round(self.width() * dpr)))
+        height = max(1, int(round(self.height() * dpr)))
+        left, top, right, bottom = self._video_margins or (0, 0, 0, 0)
+        content_w = max(1, frame.width() - left - right)
+        content_h = max(1, frame.height() - top - bottom)
+        source = QRectF(left, top, content_w, content_h)
+        scale = max(width / content_w, height / content_h)
+        draw_w, draw_h = content_w * scale, content_h * scale
+        target = QRectF((width - draw_w) / 2.0, (height - draw_h) / 2.0, draw_w, draw_h)
+        canvas = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+        canvas.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        rounded = QPainterPath()
+        radius_px = radius * dpr
+        rounded.addRoundedRect(QRectF(0, 0, width, height), radius_px, radius_px)
+        painter.setClipPath(rounded)
+        painter.drawImage(target, frame, source)
+        band = 190.0 * dpr
+        gradient = QLinearGradient(0, height - band, 0, height)
+        gradient.setColorAt(0.0, QColor(2, 6, 23, 0))
+        gradient.setColorAt(1.0, QColor(2, 6, 23, 220))
+        painter.fillRect(QRectF(0, height - band, width, band), gradient)
+        painter.end()
+        canvas.setDevicePixelRatio(dpr)
+        return canvas
 
     def _on_video_error(self, *_args):
         player = self._player
@@ -401,28 +502,15 @@ class SplashScreen(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         if self._video_mode:
+            radius = self.VIDEO_RADIUS
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor("#020617"))
-            painter.drawRoundedRect(rect, 16, 16)
-            rounded = QPainterPath()
-            rounded.addRoundedRect(rect, 16, 16)
-            painter.save()
-            painter.setClipPath(rounded)
+            painter.drawRoundedRect(rect, radius, radius)
             frame = self._video_frame
             if frame is not None and not frame.isNull():
-                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-                scaled = frame.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
-                target = QRectF((self.width() - scaled.width()) / 2.0,
-                                (self.height() - scaled.height()) / 2.0,
-                                scaled.width(), scaled.height())
-                painter.drawImage(target, frame)
-            gradient = QLinearGradient(0, self.height() - 190, 0, self.height())
-            gradient.setColorAt(0.0, QColor(2, 6, 23, 0))
-            gradient.setColorAt(1.0, QColor(2, 6, 23, 220))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(gradient)
-            painter.drawRect(QRectF(0, self.height() - 190, self.width(), 190))
-            painter.restore()
+                if self._video_masked is None:
+                    self._video_masked = self._masked_frame(frame, radius)
+                painter.drawImage(QRectF(0, 0, self.width(), self.height()), self._video_masked)
             painter.end()
             return
         painter.setBrush(QColor("#ffffff"))
