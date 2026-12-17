@@ -169,6 +169,14 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   16 只蜘蛛与全队伍场景 `set_scene` 从约 46 ms/帧降到约 4–6 ms/帧。
   同步更新光环测试中的伏羲新数值与周期，并补充属性去重、单实例通道与
   铭牌复用回归测试。
+- **3D 场景显卡侧负载优化。** `scene3d.py` 与 `robot_scene.qml`：非光环
+  实例的部件按「颜色+贴图」共享缓存的 `PrincipledMaterial`（带 `aura`
+  的实例仍保留每部件发光材质），减少独立材质与状态切换；按部件尺寸
+  （≥ 0.04 m）裁剪阴影投射与接收，眼睛、饰件等小部件不再进入阴影通道；
+  主光阴影质量 High→Medium、闪电 Low；场景抗锯齿从 MSAA 改为 FXAA。
+  当前 16 只蜘蛛与全队伍场景中，投射阴影的实例部件由 747 个降到 331 个，
+  747 个实例部件共用 97 个共享材质（伏羲保留 60 个发光材质）；补充材质
+  共享与阴影裁剪回归测试。
 - **Portable `.mybot/dnfs.toml` discovery.** `dnfs.toml` is now also found in
   the `.mybot` runtime root beside the executable/script/checkout (not only as
   a bare file beside them or under `~/.mybot`). A configured `dnfs_config` path

@@ -56,7 +56,8 @@ View3D {
     DirectionalLight {
         objectName: "lightningLight"
         castsShadow: view.lightning > 0
-        shadowMapQuality: Light.ShadowMapQualityHigh
+        // A brief flash gains nothing from a high-resolution shadow map.
+        shadowMapQuality: Light.ShadowMapQualityLow
         shadowMapFar: Math.max(6000, view.cameraDistance + view.floorSpan * 100)
         shadowFactor: 90
         eulerRotation.x: -60
@@ -67,6 +68,48 @@ View3D {
     }
 
     property var surfaceFactory: null
+    // Non-glowing instance parts share one PrincipledMaterial per colour and
+    // texture instead of creating a material per model (hundreds on a crowded
+    // scene). Materials with an active aura or strike keep their own binding.
+    property var sharedMaterials: ({})
+    // Precompiled prototypes: Component.createObject skips the QML parse that
+    // Qt.createQmlObject performs for every distinct shared material.
+    Component {
+        id: sharedMaterialPrototype
+        PrincipledMaterial {
+            objectName: "sharedPartMaterial"
+            metalness: 0.1
+            roughness: 0.85
+        }
+    }
+    Component {
+        id: partTexturePrototype
+        Texture {
+            objectName: "partTexture"
+            tilingModeHorizontal: Texture.Repeat
+            tilingModeVertical: Texture.Repeat
+            generateMipmaps: true
+            mipFilter: Texture.Linear
+        }
+    }
+    function sharedPartMaterial(part, color) {
+        const texture = part && part.texture ? String(part.texture) : ""
+        const base = String(color || "#64748b")
+        const key = base + "|" + texture
+        let material = sharedMaterials[key]
+        if (material !== undefined) return material
+        material = sharedMaterialPrototype.createObject(view)
+        if (texture) {
+            const map = partTexturePrototype.createObject(material)
+            map.source = texture
+            material.baseColor = "#ffffff"
+            material.baseColorMap = map
+        } else {
+            material.baseColor = base
+        }
+        sharedMaterials[key] = material
+        return material
+    }
     property real primaryScale: 1
     component SurfaceModel: Model {
         property var surface: materials.length ? materials[0].surface : null
@@ -411,7 +454,9 @@ View3D {
     environment: SceneEnvironment {
         clearColor: view.backgroundColor
         backgroundMode: SceneEnvironment.Color
-        antialiasingMode: SceneEnvironment.MSAA
+        // FXAA resolves edges in one pass instead of 4x/8x MSAA: the scene is
+        // full of many small models, so multisample fill cost dominated.
+        antialiasingMode: SceneEnvironment.FXAA
     }
 
     // Orbit rig: OrbitCameraController rotates the node given to ``origin``, so
@@ -489,7 +534,7 @@ View3D {
     DirectionalLight {
         objectName: "worldKeyLight"
         castsShadow: true
-        shadowMapQuality: Light.ShadowMapQualityHigh
+        shadowMapQuality: Light.ShadowMapQualityMedium
         shadowMapFar: Math.max(6000, view.cameraDistance + view.floorSpan * 100)
         shadowFactor: 70
         eulerRotation.x: -50; eulerRotation.y: 35; brightness: 1.4 * view.lightIntensity
@@ -939,13 +984,11 @@ View3D {
     // pillar, whatever a spec describes. The quadruped draws itself from the
     // leg delegates, so a world with no legs -- a planter -- appears through
     // this repeater alone.
-    component ScenePart: SurfaceModel {
+    // Shared instance-part bindings: one per-instance channel (reading
+    // item.revision subscribes only to the part's own instance), folded pose
+    // and shadow culling for pieces too small to matter in the shadow map.
+    component ScenePartBase: SurfaceModel {
         required property var modelData
-        property string auraId: ""
-        // One per-instance channel: reading item.revision subscribes this part
-        // only to its own instance, so a moving rig never invalidates every
-        // other instance's parts. Only this part's small transform crosses
-        // into JS, not the whole instance map.
         readonly property var livePose: {
             const store = view.instanceTransformStore
             if (!store || !modelData.instanceId) return null
@@ -957,6 +1000,8 @@ View3D {
         objectName: modelData.id
         shape: modelData.primitive
         surface: modelData
+        castsShadows: modelData.castsShadow !== false
+        receivesShadows: modelData.castsShadow !== false
         property real foldProgress: 0
         readonly property real curl: modelData.folded ? foldProgress : 0
         position: {
@@ -974,6 +1019,11 @@ View3D {
             return q.times(1 - curl).plus(end.times(weight)).normalized()
         }
         scale: view.propScale(modelData.sx, modelData.sy, modelData.sz)
+    }
+    // Aura-capable parts (or world parts tied to the primary aura) keep a
+    // per-part material so their emissive factor can follow the aura.
+    component ScenePart: ScenePartBase {
+        property string auraId: ""
         materials: PartMaterial {
             surface: modelData
             auraKey: modelData.instanceId || auraId
@@ -981,6 +1031,12 @@ View3D {
             metalness: 0.1
             roughness: 0.85
         }
+    }
+    // Everything that can never glow uses the cached shared material.
+    component SharedScenePart: ScenePartBase {
+        readonly property color lookColor: modelData.color.startsWith("#") ? modelData.color
+                                                                          : view.propColor(modelData.color)
+        materials: view.sharedPartMaterial(modelData, lookColor)
     }
 
     Repeater3D {
@@ -1013,6 +1069,8 @@ View3D {
                                                     ? view.articulatedTransforms[modelData.id] : null
                     objectName: "articulated-" + modelData.id
                     visible: !!partPose
+                    castsShadows: modelData.castsShadow !== false
+                    receivesShadows: modelData.castsShadow !== false
                     shape: modelData.primitive
                     surface: modelData
                     position: partPose ? Qt.vector3d(partPose.position[0], partPose.position[1], partPose.position[2])
@@ -1285,7 +1343,18 @@ View3D {
                 position: Qt.vector3d(0, instanceRoot.attackLift, -instanceRoot.attackLunge)
                 rotation: Quaternion.fromEulerAngles(instanceRoot.attackPitch, 0, 0)
                 Repeater3D {
-                    model: instanceRoot.modelData.parts
+                    model: instanceRoot.modelData.parts.filter(part => !part.emissive)
+                    delegate: SharedScenePart {
+                        foldProgress: {
+                            if (!modelData.folded || !view.deadMonsters[modelData.instanceId]) return 0
+                            if (modelData.ownerIndex >= instanceRepeater.count) return 0
+                            const owner = instanceRepeater.objectAt(modelData.ownerIndex)
+                            return owner ? owner.fall.curl : 0
+                        }
+                    }
+                }
+                Repeater3D {
+                    model: instanceRoot.modelData.parts.filter(part => !!part.emissive)
                     delegate: ScenePart {
                         auraId: modelData.instanceId || ""
                         foldProgress: {

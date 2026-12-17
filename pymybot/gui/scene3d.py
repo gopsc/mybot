@@ -201,6 +201,10 @@ _FOLLOW_SNAP_MM = 2000.0
 _FOLLOW_EPS_MM = 0.5
 # Cache key for instances whose part transforms depend on the simulation clock.
 _TIME_ANIMATED = object()
+# Parts smaller than this (metres across) skip the shadow pass and shadow
+# sampling. On a crowded scene, eyes, ornaments and tiny joint pieces are most
+# of the draw calls yet contribute nothing visible to the shadow map.
+_PART_SHADOW_MIN_M = 0.04
 
 
 def _articulated_transforms(parts, state, *, offset=(0.0, 0.0, 0.0)):
@@ -277,6 +281,10 @@ def _scene_instances(instances):
         for visual in parts:
             visual["instanceScale"] = item.get("scale", 1.0)
             visual["instanceId"] = item["id"]
+            visual["emissive"] = bool(item.get("emissive"))
+            extent_m = max(abs(float(visual.get(axis, 1.0) or 1.0))
+                           for axis in ("sx", "sy", "sz")) * abs(float(item.get("scale", 1.0))) * 0.1
+            visual["castsShadow"] = extent_m >= _PART_SHADOW_MIN_M
         x, y, z = map(float, item["position"])
         out.append({"id": item["id"], "px": x, "py": y, "pz": z,
                     "yaw": float(item["yawDeg"]), "scale": item.get("scale", 1.0), "parts": parts})
@@ -962,7 +970,9 @@ class RobotScene3D(QWidget):
         ok = self._set("robotTextures", textures) and ok
         parts = scene.get("articulatedParts") or ()
         models = [{"id": part["id"], "primitive": part["primitive"], "color": part["color"],
-                   "scale": list(part["scale"]), **_surface(part)}
+                   "scale": list(part["scale"]), **_surface(part),
+                   "castsShadow": max((abs(float(value)) for value in part["scale"]),
+                                      default=0.0) * 0.1 >= _PART_SHADOW_MIN_M}
                   for part in parts if part["primitive"]]
         ok = self._set("articulatedModels", models) and ok
         ok = self._set("articulatedPrimary", bool(parts)) and ok

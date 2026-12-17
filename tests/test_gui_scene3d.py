@@ -1431,3 +1431,53 @@ def test_instance_transform_channel_ignores_unchanged_parts():
     assert item.property("revision") == 1
     assert seen == [True]
     item.deleteLater()
+
+
+def test_qml_instance_materials_share_and_small_parts_skip_shadows(monkeypatch):
+    """Static instances share cached materials; only glowing actors keep their own."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    from pymybot.gui.scene3d import _QML, _scene_instances, RobotScene3D
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import load_world_spec
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    rig = build_rig_from_spec(load_world_spec(demo / "multi_model_world.toml"))
+    view = RobotScene3D()
+    monkeypatch.setattr(view, "_set", root.setProperty)
+    try:
+        snapshot = rig.snapshot()
+        assert view.set_scene(snapshot)
+        app.processEvents()
+        items = {item["id"]: item for item in _scene_instances(snapshot["scene"]["instances"])}
+        assert all(part["emissive"] for part in items["fuxi"]["parts"])
+        assert not any(part["emissive"] for part in items["planter-a"]["parts"])
+        flags = {part["id"]: part["castsShadow"] for part in items["planter-a"]["parts"]}
+        assert flags["pot"] and flags["leaf_a"]
+        assert not flags["sensor_bme"] and not flags["sensor_bh1750"]
+        planter = root.findChild(QObject, "planter-a")
+        assert planter.findChild(QObject, "pot").property("castsShadows")
+        assert not planter.findChild(QObject, "sensor_bme").property("castsShadows")
+        assert not planter.findChild(QObject, "sensor_bme").property("receivesShadows")
+        # Shared materials are cached once per colour/texture rather than
+        # created per part; the aura actor keeps per-part emissive materials.
+        shared = root.property("sharedMaterials").toVariant()
+        assert 0 < len(shared) <= 10
+        assert not [child for child in planter.findChildren(QObject)
+                    if "Material" in child.metaObject().className()]
+        fuxi = root.findChild(QObject, "fuxi")
+        assert [child for child in fuxi.findChildren(QObject)
+                if "Material" in child.metaObject().className()]
+    finally:
+        view.close()
+        root.deleteLater()

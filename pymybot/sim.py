@@ -1699,6 +1699,10 @@ class SimWorld:
                                    for name, part in item.parts.items()}}
                 if item.scale != 1.0:
                     entry["scale"] = item.scale
+                if item.aura is not None and item.aura.intensity > 0.0:
+                    # Only these instances need per-part emissive materials;
+                    # the view shares one material among all other parts.
+                    entry["emissive"] = True
                 if world is not None and world.view.articulated_parts:
                     entry["articulatedParts"] = world.articulated_parts()
                 elif item.source_spec and item.source_spec.view.articulated_parts:
