@@ -497,6 +497,28 @@ View3D {
         color: "#7aa2ff"
     }
 
+    // One continuous fall per alive -> dead edge. Repeated snapshots do not
+    // restart it, and revival cancels it without playing the fall backwards.
+    component SpiderFall: QtObject {
+        required property bool dead
+        id: fallState
+        property real phase: 0
+        property NumberAnimation timeline: NumberAnimation {
+            target: fallState; property: "phase"; from: 0; to: 1; duration: 560
+        }
+        onDeadChanged: {
+            if (dead) timeline.restart()
+            else { timeline.stop(); phase = 0 }
+        }
+        Component.onCompleted: if (dead) { timeline.stop(); phase = 1 }
+        readonly property real recoil: Math.sin(Math.PI * Math.min(1, phase / 0.32))
+        readonly property real roll: view.auraSmoothstep((phase - 0.12) / 0.54)
+        readonly property real bounce: Math.sin(Math.PI * view.auraClamp01((phase - 0.66) / 0.34))
+        readonly property real tilt: 88 * roll - 7 * recoil - 9 * bounce
+        readonly property real lift: 158 * Math.sin(roll * Math.PI / 2) + 27 * recoil + 15 * bounce
+        readonly property real curl: view.auraSmoothstep((phase - 0.07) / 0.55) - 0.12 * bounce
+    }
+
     // The quadruped is drawn from these delegates rather than from the part
     // table, so it only shows when a world actually has legs. A world without
     // them -- a planter, a lone camera -- draws its own parts and nothing else.
@@ -505,13 +527,10 @@ View3D {
         visible: view.sceneLegs.length > 0 && !view.articulatedPrimary
         objectName: "robotRoot"
         readonly property bool deadMonster: view.primaryDeadMonster
-        property real deathTilt: deadMonster ? 88 : 0
-        Behavior on deathTilt {
-            NumberAnimation { duration: 420; easing.type: Easing.OutCubic }
-        }
+        property SpiderFall fall: SpiderFall { dead: robot.deadMonster }
+        readonly property real deathTilt: fall.tilt
         position: Qt.vector3d(view.bodyX,
-                              view.bodyLift + Math.sin(deathTilt * Math.PI / 180)
-                                              * 173 * view.primaryScale,
+                              view.bodyLift + fall.lift * view.primaryScale,
                               view.bodyZ)
         rotation: Quaternion.fromEulerAngles(view.bodyPitch, view.bodyYaw, view.bodyRoll)
                   .times(Quaternion.fromEulerAngles(0, 0, robot.deathTilt))
@@ -724,7 +743,7 @@ View3D {
                     // the foot travels in the floor plane. Turning it about a
                     // horizontal axis would lift the leg instead, which reads
                     // as the body collapsing onto a flattened stance.
-                    eulerRotation.y: view.hipDelta(conf.id)
+                    eulerRotation.y: view.hipDelta(conf.id) * (1 - robot.fall.curl)
 
                     Model {
                         source: "#Cylinder"
@@ -761,7 +780,8 @@ View3D {
                             // Measured from this leg's own neutral (the spec's
                             // thighNeutral), so forward-mounted legs whose rest is
                             // 0 deg stand the same way as reversed ones at 180.
-                            eulerRotation.z: thighTilt + view.thighDelta(conf.id)
+                            eulerRotation.z: (thighTilt + view.thighDelta(conf.id)) * (1 - robot.fall.curl)
+                                             - 62 * robot.fall.curl
 
                             SurfaceModel {
                                 shape: "cylinder"
@@ -791,7 +811,7 @@ View3D {
                                     }
                                 }
                                 Node {
-                                    eulerRotation.z: view.clawOf(conf.id) * 0.5
+                                    eulerRotation.z: view.clawOf(conf.id) * 0.5 * (1 - robot.fall.curl)
                                     SurfaceModel {
                                         position: Qt.vector3d(0, -clawLength / 2, 0)
                                         scale: Qt.vector3d(0.07 * view.primaryScale, clawLength / 100,
@@ -805,7 +825,7 @@ View3D {
                                     }
                                 }
                                 Node {
-                                    eulerRotation.z: -view.clawOf(conf.id) * 0.5
+                                    eulerRotation.z: -view.clawOf(conf.id) * 0.5 * (1 - robot.fall.curl)
                                     SurfaceModel {
                                         position: Qt.vector3d(0, -clawLength / 2, 0)
                                         scale: Qt.vector3d(0.07 * view.primaryScale, clawLength / 100,
@@ -924,10 +944,22 @@ View3D {
         objectName: modelData.id
         shape: modelData.primitive
         surface: modelData
-        position: livePose ? Qt.vector3d(livePose.position[0], livePose.position[1], livePose.position[2])
-                           : view.propPosition(modelData.px, modelData.py, modelData.pz)
-        rotation: livePose ? view.worldRotation(livePose.quat)
-                           : modelData.quat ? view.worldRotation(modelData.quat) : Qt.quaternion(1, 0, 0, 0)
+        property real foldProgress: 0
+        readonly property real curl: modelData.folded ? foldProgress : 0
+        position: {
+            const p = livePose ? Qt.vector3d(...livePose.position)
+                               : view.propPosition(modelData.px, modelData.py, modelData.pz)
+            if (!curl) return p
+            return p.times(1 - curl).plus(Qt.vector3d(...modelData.folded.position).times(curl))
+        }
+        rotation: {
+            const q = livePose ? view.worldRotation(livePose.quat)
+                               : modelData.quat ? view.worldRotation(modelData.quat) : Qt.quaternion(1, 0, 0, 0)
+            if (!curl) return q
+            const end = view.worldRotation(modelData.folded.quat)
+            const weight = q.dotProduct(end) < 0 ? -curl : curl
+            return q.times(1 - curl).plus(end.times(weight)).normalized()
+        }
         scale: view.propScale(modelData.sx, modelData.sy, modelData.sz)
         materials: PartMaterial {
             surface: modelData
@@ -1178,6 +1210,7 @@ View3D {
 
     // Instance roots live in world space, outside the moving robot node.
     Repeater3D {
+        id: instanceRepeater
         model: view.sceneInstances
         delegate: Node {
             id: instanceRoot
@@ -1195,19 +1228,30 @@ View3D {
                                                 : Qt.quaternion(Math.cos(modelData.yaw * Math.PI / 360), 0,
                                                                 Math.sin(modelData.yaw * Math.PI / 360), 0)
             readonly property bool deadMonster: !!view.deadMonsters[modelData.id]
-            property real deathTilt: deadMonster ? 88 : 0
+            readonly property bool spiderRig: modelData.parts.some(part => !!part.folded)
+            property SpiderFall fall: SpiderFall { dead: instanceRoot.deadMonster && instanceRoot.spiderRig }
+            property real deathTilt: spiderRig ? fall.tilt : (deadMonster ? 88 : 0)
             Behavior on deathTilt {
+                enabled: !spiderRig
                 NumberAnimation { duration: 420; easing.type: Easing.OutCubic }
             }
             position: Qt.vector3d(basePosition[0] * 1000,
                                   basePosition[1] * 1000
-                                  + Math.sin(deathTilt * Math.PI / 180)
-                                    * 173 * modelData.scale,
+                                  + (spiderRig ? fall.lift : 173 * Math.sin(deathTilt * Math.PI / 180))
+                                    * modelData.scale,
                                   basePosition[2] * 1000)
             rotation: baseRotation.times(Quaternion.fromEulerAngles(0, 0, instanceRoot.deathTilt))
             Repeater3D {
                 model: instanceRoot.modelData.parts
-                delegate: ScenePart { auraId: instanceRoot.modelData.id }
+                delegate: ScenePart {
+                    auraId: modelData.instanceId || ""
+                    foldProgress: {
+                        if (!modelData.folded || !view.deadMonsters[modelData.instanceId]) return 0
+                        if (modelData.ownerIndex >= instanceRepeater.count) return 0
+                        const owner = instanceRepeater.objectAt(modelData.ownerIndex)
+                        return owner ? owner.fall.curl : 0
+                    }
+                }
             }
         }
     }

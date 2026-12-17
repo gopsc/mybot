@@ -197,6 +197,19 @@ def _scene_instances(instances):
         parts = _scene_parts(item["parts"], skip_floor=False)
         nodes = item.get("articulatedParts") or item.get("restParts") or ()
         poses = _articulated_transforms(nodes, {})
+        # Generated quadruped chains use the same mount/pivot layout with or
+        # without a live bus. Bake a folded pose once, never write servo goals.
+        pivots = {n["id"] for n in nodes if n["id"].startswith("rest:")
+                  and n["id"].endswith(".pivot") and (n.get("parent") or "").endswith(".mount")}
+        folded = {}
+        if len(pivots) == 4:
+            curled = []
+            for node in nodes:
+                if node["id"] in pivots or (node.get("parent") or "").endswith(".palm"):
+                    angle = -62 if node["id"] in pivots else 0
+                    node = {**node, "rotation": (0, 0, angle)}
+                curled.append(node)
+            folded = _articulated_transforms(curled, {})
         for part in nodes:
             if not part["primitive"]:
                 continue
@@ -205,10 +218,14 @@ def _scene_instances(instances):
             sx, sy, sz = part["scale"]
             parts.append({"id": part["id"], "primitive": part["primitive"], "color": part["color"],
                           "px": x, "py": y, "pz": z, "sx": sx, "sy": sy, "sz": sz,
-                          "quat": pose["quat"], "instanceId": item["id"],
+                          "quat": pose["quat"],
                           **_surface(part)})
+            if folded:
+                parts[-1]["folded"] = folded[part["id"]]
+                parts[-1]["ownerIndex"] = len(out)
         for visual in parts:
             visual["instanceScale"] = item.get("scale", 1.0)
+            visual["instanceId"] = item["id"]
         x, y, z = map(float, item["position"])
         out.append({"id": item["id"], "px": x, "py": y, "pz": z,
                     "yaw": float(item["yawDeg"]), "scale": item.get("scale", 1.0), "parts": parts})

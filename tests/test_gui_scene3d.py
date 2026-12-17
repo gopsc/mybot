@@ -1191,7 +1191,8 @@ def test_qml_hero_strike_effects_follow_the_attack_timeline(monkeypatch):
         root.deleteLater()
 
 
-def test_qml_dead_spider_monster_lies_down(monkeypatch):
+@pytest.mark.parametrize("structured", [False, True])
+def test_qml_dead_spider_monster_lies_down(monkeypatch, structured):
     from pathlib import Path
 
     from PySide6.QtCore import QObject, QUrl
@@ -1211,8 +1212,11 @@ def test_qml_dead_spider_monster_lies_down(monkeypatch):
              '[[instances]]\nid = "target-front"\n'
              'model = "sim_spider/spider_world.toml"\n'
              'position = [0.0, 0.0, 0.9]\n')
+    if structured:
+        scene += 'structure = "sim_spider/spider_sim.sql"\n'
     spec = parse_world_spec(
-        scene, model_resolver=lambda path: (root_dir / "demos" / path).read_bytes())
+        scene, model_resolver=lambda path: (root_dir / "demos" / path).read_bytes(),
+        structure_resolver=lambda path: root_dir / "demos" / path)
     rig = build_rig_from_spec(spec)
     engine = QQmlEngine()
     component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
@@ -1230,6 +1234,9 @@ def test_qml_dead_spider_monster_lies_down(monkeypatch):
         assert spider is not None
         assert spider.property("deadMonster") is False
         assert spider.property("deathTilt") == pytest.approx(0.0)
+        palm = spider.findChild(QObject, "rest:rb.palm")
+        before_palm = palm.property("position")
+        before_orientation = palm.property("rotation")
         before_pos = spider.property("position")
         before_rot = spider.property("rotation")
 
@@ -1237,13 +1244,23 @@ def test_qml_dead_spider_monster_lies_down(monkeypatch):
         assert view.set_scene(rig.snapshot())
         QTest.qWait(30)
         assert spider.property("deadMonster") is True
-        QTest.qWait(600)
+        QTest.qWait(200)
+        assert 0 < palm.property("curl") < 1
+        assert view.set_scene(rig.snapshot())
+        QTest.qWait(420)
         assert spider.property("deathTilt") == pytest.approx(88.0)
+        assert palm.property("position").x() < before_palm.x() - 50
+        assert palm.property("position").y() > before_palm.y() + 20
+        assert abs(palm.property("rotation").z() - before_orientation.z()) > 0.4
         after_pos = spider.property("position")
         assert after_pos.y() > before_pos.y() + 100.0
         after_rot = spider.property("rotation")
         assert abs(after_rot.z()) > 0.5
         assert abs(after_rot.scalar() - before_rot.scalar()) > 0.1
+        rig.world.set_actor_hp("target-front", 1.0)
+        assert view.set_scene(rig.snapshot())
+        assert spider.property("deathTilt") == pytest.approx(0.0)
+        assert palm.property("position") == before_palm
     finally:
         view.close()
         root.deleteLater()
