@@ -861,11 +861,11 @@ View3D {
     component ScenePart: SurfaceModel {
         required property var modelData
         property string auraId: ""
-        readonly property var partPoses: modelData.instanceId
-                                         && Object.prototype.hasOwnProperty.call(view.instancePartTransforms, modelData.instanceId)
-                                         ? view.instancePartTransforms[modelData.instanceId] : null
-        readonly property var livePose: partPoses && Object.prototype.hasOwnProperty.call(partPoses, modelData.id)
-                                        ? partPoses[modelData.id] : null
+        // Resolve the pose in one binding step. The old two-stage form
+        // (partPoses -> livePose) invalidated every instance part whenever any
+        // transform changed, costing ~20 ms per frame in QtQuick3D updates.
+        readonly property var livePose: view.instancePartTransforms[modelData.instanceId]
+                                        ? view.instancePartTransforms[modelData.instanceId][modelData.id] : null
         objectName: modelData.id
         shape: modelData.primitive
         surface: modelData

@@ -90,6 +90,7 @@ def pytest_collection_modifyitems(config, items):
         "test_gui_has_no_dnfs_sync_controls",
         "test_dnfs_load_uses_cache_and_clears_loading_overlay",
         "test_dnfs_loading_and_restart_suppress_world_weather",
+        "test_compact_sim_state_reuses_cached_scene_until_revision_changes",
         "test_startup_refreshes_hardware_without_dnfs_sync",
         "test_binding_selection_routes_only_current_instance",
         "test_camera_follow_binding_dispatches_while_action_or_agent_busy",

@@ -1405,6 +1405,27 @@ def test_dnfs_loading_and_restart_suppress_world_weather(ui, monkeypatch, qapp):
     app.serve = None
 
 
+def test_compact_sim_state_reuses_cached_scene_until_revision_changes(ui, monkeypatch):
+    _, app = ui
+    seen = []
+    monkeypatch.setattr(app.scene3d, "set_pose", lambda *a, **k: True)
+    monkeypatch.setattr(app.scene3d, "set_scene",
+                        lambda state: seen.append((state.get("scene_revision"), state.get("scene"))) or True)
+    base = {
+        "pose": {"x": 0.0, "y": 0.0, "z": 0.0, "yaw": 0.0, "roll": 0.0, "pitch": 0.0},
+        "joints": [90.0] * 14, "scene_revision": 7, "t": 1, "objects": [],
+    }
+    scene = {"legs": [], "parts": {}, "order": []}
+    app._apply_sim_state({**base, "scene": scene})
+    app._apply_sim_state({**base, "t": 2})
+    assert seen[-1] == (7, scene)
+    new_scene = {"legs": [], "parts": {"floor": {}}, "order": []}
+    app._apply_sim_state({**base, "scene_revision": 8, "scene": new_scene})
+    assert seen[-1] == (8, new_scene)
+    app._apply_sim_state({**base, "scene_revision": 8, "t": 3})
+    assert seen[-1] == (8, new_scene)
+
+
 def test_retry_resends_the_last_task(ui):
     gui, app = ui
     client = attach_client(app)

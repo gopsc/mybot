@@ -215,6 +215,7 @@ class Server:
         self._displayed_rig = None
         self._sim_task = None
         self._sim_interval = None
+        self._sim_compact = False
         self.session = None
         self.robot_op = None
         # Ownership includes initialization and cleanup, not just published objects.
@@ -913,22 +914,54 @@ class Server:
                 "world": world_path or ""}
 
     async def m_sim_subscribe(self, ident, params, cancel):
-        """Start (or keep) a throttled ``sim.state`` stream for GUI clients."""
-        interval = params.integer("intervalMs", 16, 1000, default=66)
-        if self._sim_task is None or self._sim_task.done() or self._sim_interval != interval:
+        """Start (or keep) a throttled ``sim.state`` stream for GUI clients.
+
+        ``compact`` keeps the static ``scene`` description out of frames whose
+        ``scene_revision`` has already been sent; the first frame of a stream
+        and every revision change still carry the full scene.
+        """
+        interval = params.integer("intervalMs", 16, 1000, default=33)
+        compact = params.flag("compact")
+        if (self._sim_task is None or self._sim_task.done()
+                or self._sim_interval != interval or self._sim_compact != compact):
             await self.m_sim_unsubscribe(ident, params, cancel)
             self._sim_interval = interval
-            self._sim_task = asyncio.create_task(self._sim_stream(interval / 1000.0))
+            self._sim_compact = compact
+            self._sim_task = asyncio.create_task(self._sim_stream(interval / 1000.0, compact=compact))
         return {"ok": True, "intervalMs": interval}
 
     async def m_sim_unsubscribe(self, ident, params, cancel):
         task, self._sim_task = self._sim_task, None
+        self._sim_interval = None
+        self._sim_compact = False
         if task is not None:
             task.cancel()
         return {"ok": True}
 
-    async def _sim_stream(self, dt):
+    async def _sim_stream(self, dt, compact=False):
+        loop = asyncio.get_running_loop()
+        stop = threading.Event()
+        tick = asyncio.Event()
+
+        def pace():
+            # asyncio.sleep() on Windows is limited by the ~15.6 ms system
+            # timer tick, turning 16/33/66 ms into 32/47/78 ms. A dedicated
+            # waiter wakes accurately and posts the tick onto the event loop.
+            deadline = time.monotonic() + dt
+            while not stop.wait(max(0.0, deadline - time.monotonic())):
+                now = time.monotonic()
+                if now - deadline >= 8 * dt:
+                    deadline = now - 7 * dt
+                deadline += dt
+                try:
+                    loop.call_soon_threadsafe(tick.set)
+                except RuntimeError:
+                    break
+
+        thread = threading.Thread(target=pace, name="pymybot-sim-stream", daemon=True)
+        thread.start()
         rig = last = None
+        sent_revision = None
         try:
             while True:
                 current = self.sim_rig()
@@ -938,7 +971,8 @@ class Server:
                     self._scene_revision += 1
                     self._displayed_rig = rig
                 state = rig.snapshot()
-                state["scene_revision"] = self._scene_revision
+                revision = self._scene_revision
+                state["scene_revision"] = revision
                 # Subscription is observational; an idle world need not push time alone.
                 key = (state["joints"], state["pose"], state["gimbal"], state["contact"],
                        state["velocity"], state["objects"], state["scene"],
@@ -949,13 +983,23 @@ class Server:
                                       (state.get("weather") or {}).get("rain_mm_h")) else None)
                 if key != last:
                     last = key
+                    payload = state
+                    if compact:
+                        if revision == sent_revision:
+                            payload = {name: value for name, value in state.items() if name != "scene"}
+                        else:
+                            sent_revision = revision
                     try:
-                        self.notify("sim.state", state)
+                        self.notify("sim.state", payload)
                     except Exception:
                         break
-                await asyncio.sleep(dt)
+                await tick.wait()
+                tick.clear()
         except asyncio.CancelledError:
             pass
+        finally:
+            stop.set()
+            thread.join(timeout=1.0)
 
     # -- roles -------------------------------------------------------------
     async def m_roles_list(self, ident, params, cancel):

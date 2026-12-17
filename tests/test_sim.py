@@ -183,3 +183,56 @@ def test_sim_subscribe_streams_world_snapshots():
     assert first["method"] == "sim.state"
     assert second["params"]["t"] > first["params"]["t"]
     assert len(second["params"]["joints"]) == 14
+
+
+def test_sim_subscribe_compact_omits_static_scene_until_revision_changes():
+    import asyncio
+    import json
+
+    from pymybot import serve
+    from pymybot.sim import build_rig
+
+    class Out:
+        def __init__(self):
+            self.lines = asyncio.Queue()
+
+        def write(self, text):
+            self.lines.put_nowait(text)
+
+        def flush(self):
+            pass
+
+    async def scenario():
+        out = Out()
+        server = serve.Server(out, threading.Event())
+        cancel = threading.Event()
+        started = await server.m_sim_subscribe(1, serve.Params({}), cancel)
+        assert started["intervalMs"] == 33
+        await server.m_sim_unsubscribe(1, serve.Params({}), cancel)
+        started = await server.m_sim_subscribe(2, serve.Params({"intervalMs": 16, "compact": True}), cancel)
+        assert started["intervalMs"] == 16
+        first = json.loads(await asyncio.wait_for(out.lines.get(), 2))["params"]
+        assert "scene" in first
+        world = server.sim_rig().world
+        world.set_joint(0, 110)
+        world.step(0.1)
+        second = json.loads(await asyncio.wait_for(out.lines.get(), 2))["params"]
+        assert "scene" not in second
+        assert second["scene_revision"] == first["scene_revision"]
+        # A new rig bumps the revision and must resend the full scene once.
+        server.preview_rig = build_rig("default")
+        third = json.loads(await asyncio.wait_for(out.lines.get(), 2))["params"]
+        assert "scene" in third
+        assert third["scene_revision"] > second["scene_revision"]
+        task = server._sim_task
+        await server.m_sim_unsubscribe(3, serve.Params({}), cancel)
+        try:
+            await asyncio.wait_for(task, 1)
+        except asyncio.CancelledError:
+            pass
+        assert task.done()
+        return first, second, third
+
+    first, second, third = asyncio.run(scenario())
+    assert first["joints"][0] != second["joints"][0]
+    assert "scene" not in second

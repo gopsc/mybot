@@ -210,6 +210,7 @@ class App(QMainWindow):
         self._hardware_calls = set()
         self._hardware_generation = 0
         self._dialogs = set()
+        self._sim_scene = None
         self.font_mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
 
         self.setWindowIcon(logo_icon())
@@ -220,7 +221,7 @@ class App(QMainWindow):
         self._notice_timer.timeout.connect(lambda: self.status_notice.setText(""))
         self._pump_timer = QTimer(self)
         self._pump_timer.timeout.connect(self._pump)
-        self._pump_timer.start(30)
+        self._pump_timer.start(16)
         self._start_timer = QTimer(self)
         self._start_timer.setSingleShot(True)
         self._start_timer.timeout.connect(self._start_server)
@@ -1775,6 +1776,7 @@ class App(QMainWindow):
             return
         self._start_timer.stop()
         client, self.serve = self.serve, None
+        self._sim_scene = None
         self.agent_available = False
         self.mcp_available = False
         self.generation += 1
@@ -1801,6 +1803,7 @@ class App(QMainWindow):
             return
         self._startup_ready = True
         self.serve = None
+        self._sim_scene = None
         self.agent_available = False
         self.mcp_available = False
         self._dismiss_approvals()
@@ -1842,13 +1845,18 @@ class App(QMainWindow):
 
     def _subscribe_sim(self, client):
         try:
-            client.start_request("sim.subscribe", {"intervalMs": 66})
+            client.start_request("sim.subscribe", {"intervalMs": 33, "compact": True})
         except RpcError as exc:
             self._log(f"[gui] sim 订阅失败：{exc}\n")
 
     def _apply_sim_state(self, state):
         if not isinstance(state, dict):
             return
+        revision = state.get("scene_revision")
+        if isinstance(state.get("scene"), dict):
+            self._sim_scene = (revision, state["scene"])
+        elif self._sim_scene is not None and self._sim_scene[0] == revision:
+            state = {**state, "scene": self._sim_scene[1]}
         self._sync_weather_enabled()
         pose = state.get("pose")
         if isinstance(pose, dict):

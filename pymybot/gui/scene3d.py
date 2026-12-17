@@ -141,8 +141,8 @@ def _scene_parts(parts, *, has_legs=False, skip_floor=True):
 _PART_AXES = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
 
 # The camera pivot eases toward the controlled robot instead of jumping to
-# every pose sample. sim.state arrives about every 66 ms, so a quarter of the
-# remaining gap per frame settles in roughly 0.7 s without a visible step.
+# every pose sample. sim.state arrives about every 33 ms, so a quarter of the
+# remaining gap per frame settles in roughly 0.4 s without a visible step.
 # The body itself keeps the exact pose: only the camera lags, never the robot.
 _FOLLOW_ALPHA = 0.25
 # A jump this large is a teleport/world swap, not walking; align at once so the
