@@ -708,6 +708,9 @@ class RobotScene3D(QWidget):
         if changed:
             self.stop_weather_audio()
         self._set_rain(weather.get("rain_mm_h", 0))
+        if weather.get("flash") and (changed or strike != self._strike or not self._weather_shown):
+            from ..sim import lightning_paths
+            self._set("lightningPaths", lightning_paths(strike))
         if strike > self._strike and not changed:
             self._play_thunder()
         self._strike = strike

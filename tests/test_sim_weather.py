@@ -89,4 +89,9 @@ def test_rain_and_flash_on_camera():
     with Image.open(io.BytesIO(flash)) as flash_image, Image.open(io.BytesIO(wet)) as wet_image:
         flash_red = ImageStat.Stat(flash_image).mean[0]
         wet_red = ImageStat.Stat(wet_image).mean[0]
+        # A localized blue halo in the sky, not just a brighter floor.
+        sky = (0, 0, 320, 45)
+        pixels = list(zip(flash_image.crop(sky).getdata(), wet_image.crop(sky).getdata()))
+        assert any(a[2] - a[0] > b[2] - b[0] + 15 for a, b in pixels)
+        assert sum(a == b for a, b in pixels) > len(pixels) * 0.75
     assert flash_red > wet_red

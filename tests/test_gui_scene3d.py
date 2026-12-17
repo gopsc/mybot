@@ -125,8 +125,13 @@ def test_qml_parts_bind_distinct_textures(monkeypatch, tmp_path):
     assert root.setProperty("lightning", 0.5)
     assert storm.property("castsShadow")
     assert storm.property("brightness") == pytest.approx(1.6)
+    bolt = root.findChild(QObject, "skyLightning")
+    assert root.setProperty("lightningPaths", [[[0.3, 0], [0.4, 0.5]]])
+    assert bolt.property("visible") and bolt.property("opacity") == pytest.approx(0.5)
+    assert not bolt.property("castsShadows")
     assert root.property("backgroundColor").name() == "#5498af"
     assert root.setProperty("lightning", 0.0)
+    assert not bolt.property("visible")
     assert not storm.property("castsShadow")
     assert key.property("castsShadow")
     assert storm.property("brightness") == 0
@@ -736,6 +741,9 @@ def test_weather_updates_without_scene_reset_and_thunder_once(monkeypatch):
         widget.set_scene(frame)
         widget.set_scene(frame)
         assert recorder.values["lightning"] == 0.8
+        from pymybot.sim import lightning_paths
+        assert recorder.values["lightningPaths"] == lightning_paths(1)
+        assert recorder.values["lightningPaths"] != lightning_paths(2)
         assert recorder.values["rainRate"] == 25 and recorder.values["weatherTime"] == 2
         widget.set_scene(dict(_scene_snapshot(), scene_revision=2))
         assert recorder.values["lightning"] == recorder.values["rainRate"] == 0

@@ -2447,6 +2447,30 @@ def _project_floor(image, world, top, camera, focal, yaw, pitch, flash):
     image.paste(patch, (0, top))
 
 
+def lightning_paths(strike):
+    """Normalized sky strokes shared by both views; never advance the storm RNG."""
+    rng = random.Random(strike)
+    x = rng.choice((0.28, 0.72)) + rng.uniform(-0.07, 0.07)
+
+    def fork(a, b, depth):
+        if not depth:
+            return [a]
+        span = math.dist(a, b)
+        mid = [(a[0] + b[0]) / 2 + span * rng.uniform(-0.18, 0.18),
+               (a[1] + b[1]) / 2 + span * rng.uniform(-0.09, 0.09)]
+        return fork(a, mid, depth - 1) + fork(mid, b, depth - 1)
+
+    tip = [x + rng.uniform(-0.09, 0.09), 0.54]
+    trunk = fork([x, -0.01], tip, 6) + [tip]
+    paths = [trunk]
+    for i in (5, 11, 17, 22, 29, 36, 43):
+        start = trunk[i]
+        end = [start[0] + rng.choice((-1, 1)) * rng.uniform(0.04, 0.13),
+               start[1] + rng.uniform(0.05, 0.16)]
+        paths.append(fork(start, end, 4) + [end])
+    return paths
+
+
 def _camera_weather(image, weather, t):
     """Screen-space precipitation for either camera; no simulation side effects."""
     if not weather:
@@ -2553,6 +2577,16 @@ def render_camera(world, width=640, height=480, *, device="sim://camera", camera
     image = Image.new("RGB", (w, h), palette_rgb(view.background_color, (237, 240, 243)))
     draw = ImageDraw.Draw(image)
     top = max(0, min(h, int(horizon)))
+    if flash and top:
+        # Draw before the floor and actors, never over the foreground.
+        sky = ImageDraw.Draw(image, "RGBA")
+        paths = [[(x * w, y * h) for x, y in path] for path in lightning_paths(weather["strike"])]
+        for thickness, color in ((24, (66, 107, 255, 40)), (10, (61, 105, 245, 95)),
+                                 (5, (86, 157, 255, 200)), (2, (250, 255, 255, 255))):
+            for i, path in enumerate(paths):
+                size = thickness * h / 800 * (0.45 if i else 1)
+                sky.line(path, fill=(*color[:3], round(color[3] * flash)),
+                         width=max(1, round(size)), joint="curve")
     if world._floor_atlas is not None:
         _project_floor(image, world, max(0, math.ceil(horizon)), (cam_x, cam_y, cam_z), focal, yaw, pitch, flash)
     else:

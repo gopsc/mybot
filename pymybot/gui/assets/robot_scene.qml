@@ -19,6 +19,7 @@ View3D {
     property real rainRate: 0
     property real weatherTime: 0
     property real lightning: 0
+    property var lightningPaths: []
     Canvas {
         id: rainLayer
         objectName: "rainLayer"
@@ -429,6 +430,51 @@ View3D {
                 objectName: "orbitCamera"
                 position: Qt.vector3d(0, 0, view.cameraDistance)
                 onZChanged: view.limitOrbit()
+                // Camera-space sky at the far plane: depth testing keeps the bolt
+                // behind the world. Only redraw the texture for a new strike.
+                Model {
+                    objectName: "skyLightning"
+                    source: "#Rectangle"
+                    z: -camera.clipFar * 0.985
+                    readonly property real span: -2 * z * Math.tan(camera.fieldOfView * Math.PI / 360)
+                    scale: Qt.vector3d(span * view.width / Math.max(1, view.height) / 100, span / 100, 1)
+                    visible: view.lightning > 0 && view.lightningPaths.length > 0
+                    opacity: view.lightning
+                    castsShadows: false
+                    receivesShadows: false
+                    materials: DefaultMaterial {
+                        lighting: DefaultMaterial.NoLighting
+                        diffuseMap: Texture {
+                            sourceItem: Canvas {
+                                width: 1280
+                                height: 800
+                                property var paths: view.lightningPaths
+                                onPathsChanged: requestPaint()
+                                onPaint: {
+                                    const ctx = getContext("2d")
+                                    ctx.clearRect(0, 0, width, height)
+                                    ctx.lineJoin = "round"
+                                    ctx.lineCap = "round"
+                                    const layers = [[30, "rgba(66,107,255,0.10)"],
+                                                    [13, "rgba(61,105,245,0.24)"],
+                                                    [6, "rgba(86,157,255,0.78)"], [3, "#faffff"]]
+                                    for (const layer of layers) {
+                                        ctx.strokeStyle = layer[1]
+                                        for (let i = 0; i < paths.length; ++i) {
+                                            const path = paths[i]
+                                            ctx.lineWidth = layer[0] * (i ? 0.45 : 1)
+                                            ctx.beginPath()
+                                            ctx.moveTo(path[0][0] * width, path[0][1] * height)
+                                            for (let j = 1; j < path.length; ++j)
+                                                ctx.lineTo(path[j][0] * width, path[j][1] * height)
+                                            ctx.stroke()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
