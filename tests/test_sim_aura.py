@@ -40,9 +40,11 @@ def test_aura_spec_defaults_and_fuxi_model_config():
     defaults = AuraSpec()
     assert (defaults.delay, defaults.duration, defaults.radius,
             defaults.color, defaults.intensity) == (10.0, 4.0, 0.8, "amber", 2.0)
+    assert (defaults.interval, defaults.heal, defaults.damage) == (0.0, 0.0, 0.0)
     spec = load_world_spec(DEMO / "sim_fuxi" / "fuxi.toml")
     assert spec.aura == AuraSpec(delay=10.0, duration=4.0, radius=1.4,
-                                 color="amber", intensity=3.2)
+                                 color="amber", intensity=3.2,
+                                 interval=10.0, heal=20.0, damage=10.0)
 
 
 @pytest.mark.parametrize(("body", "field"), [
@@ -54,6 +56,10 @@ def test_aura_spec_defaults_and_fuxi_model_config():
     ("[aura]\nintensity = -0.1\n", r"aura\.intensity"),
     ("[aura]\nintensity = 21\n", r"aura\.intensity"),
     ('[aura]\ncolor = "purple"\n', r"aura\.color"),
+    ("[aura]\ninterval = -1\n", r"aura\.interval"),
+    ("[aura]\ninterval = 0.01\n", r"aura\.interval"),
+    ("[aura]\nheal = -0.1\n", r"aura\.heal"),
+    ("[aura]\ndamage = -1\n", r"aura\.damage"),
 ])
 def test_aura_fields_are_strictly_validated(body, field):
     with pytest.raises(WorldSpecError, match=field):
@@ -233,6 +239,62 @@ aura = { delay = 0.0, duration = 10.0, radius = 1.2, color = "cyan", intensity =
     assert aura["y"] > 0.02
     assert aura["radius"] == pytest.approx(1.2)
     assert aura["color"] == "#6edce6"
+
+
+def test_repeating_aura_heals_allies_and_damages_enemies_in_radius():
+    rig, _spec = _scene(_scene_text('''\
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.6]
+scale = 0.25
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+position = [0.0, 0.0, 0.0]
+scale = 0.25
+aura = { delay = 1.0, duration = 2.0, interval = 4.0, radius = 0.8, heal = 15.0, damage = 10.0, intensity = 2.0 }
+[[instances]]
+id = "spider-in"
+model = "sim_spider/spider_world.toml"
+position = [0.0, 0.0, -0.4]
+[[instances]]
+id = "spider-out"
+model = "sim_spider/spider_world.toml"
+position = [0.0, 0.0, -1.2]
+'''))
+    world = rig.world
+    world.set_actor_hp("hero", 50.0)
+    world.set_actor_hp("fuxi", 140.0)
+
+    def hp():
+        return {actor["id"]: actor["hp"] for actor in world.snapshot()["actors"]}
+
+    world.step(0.99)
+    assert hp() == {"hero": 50.0, "fuxi": 140.0,
+                    "spider-in": 80.0, "spider-out": 80.0}
+    world.step(0.02)  # first pulse at t=1.0
+    assert hp() == {"hero": 65.0, "fuxi": 150.0,
+                    "spider-in": 70.0, "spider-out": 80.0}
+    assert world._last_attackers["spider-in"] == "fuxi"
+    active = world.snapshot()["auras"]
+    assert active and active[0]["id"] == "fuxi"
+    assert active[0]["progress"] == pytest.approx(0.005, abs=0.01)
+
+    world.step(3.49)  # t=4.5, between pulses and outside the 2 s halo
+    assert hp() == {"hero": 65.0, "fuxi": 150.0,
+                    "spider-in": 70.0, "spider-out": 80.0}
+    assert "auras" not in world.snapshot()
+    world.step(0.51)  # t=5.01, second pulse
+    assert hp() == {"hero": 80.0, "fuxi": 150.0,
+                    "spider-in": 60.0, "spider-out": 80.0}
+
+    # A dead caster stops both the aura and its pulses.
+    world.set_actor_hp("fuxi", 0.0)
+    world.step(4.0)  # t=9.01 would be the third pulse
+    assert hp() == {"hero": 80.0, "fuxi": 0.0,
+                    "spider-in": 60.0, "spider-out": 80.0}
+    assert "auras" not in world.snapshot()
 
 
 def test_scene_rejects_malformed_instance_aura_table():

@@ -549,6 +549,7 @@ class SimWorld:
     _last_attackers: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _colliders: list = field(default_factory=list, init=False, repr=False, compare=False)
     _aura_actors: list = field(default_factory=list, init=False, repr=False, compare=False)
+    _aura_next_triggers: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _actor_states: list = field(default_factory=list, init=False, repr=False, compare=False)
     # (vx, vz, yaw_rate) commanded by a sim-only MotionSim. The hold stays
     # active until the script writes zero to the same axis, or (for linear
@@ -842,6 +843,12 @@ class SimWorld:
         """Install the scene's timed aura emitters (built once by the rig builder)."""
         with self._lock:
             self._aura_actors = list(actors)
+            self._aura_next_triggers = {
+                actor.ident: float(actor.spec.delay)
+                for actor in self._aura_actors
+                if actor.spec.intensity > 0.0
+                and (actor.spec.heal > 0.0 or actor.spec.damage > 0.0)
+            }
 
     def configure_actors(self, actors=()):
         """Install the scene's visible actors (nameplates, HP and attack)."""
@@ -1048,28 +1055,43 @@ class SimWorld:
             })
         return result
 
+    def _aura_position(self, actor):
+        if actor.world is not None:
+            world = actor.world
+            with world._lock:
+                x, z = world.x, world.z
+                root_y = world.y - (world.shape.physics.stand_height
+                                    if world.shape.legs else 0.0)
+                y = root_y + actor.half_height
+            return x, y, z
+        return actor.x, actor.y, actor.z
+
     def _active_auras(self):
         if not self._aura_actors:
             return []
         now = self.t
         result = []
         for actor in self._aura_actors:
-            delay, duration = actor.spec.delay, actor.spec.duration
-            if actor.spec.intensity <= 0.0:
+            spec = actor.spec
+            if spec.intensity <= 0.0:
                 continue
-            if now < delay or now >= delay + duration:
+            source = self._actor_state(actor.ident)
+            if source is not None and source.hp <= 0.0:
                 continue
-            progress = max(0.0, min(1.0, (now - delay) / duration))
-            if actor.world is not None:
-                world = actor.world
-                with world._lock:
-                    x, z = world.x, world.z
-                    root_y = world.y - (world.shape.physics.stand_height
-                                        if world.shape.legs else 0.0)
-                    y = root_y + actor.half_height
+            delay, duration = spec.delay, spec.duration
+            if spec.interval > 0.0:
+                if now < delay:
+                    continue
+                phase = (now - delay) % spec.interval
+                if phase >= duration:
+                    continue
+                progress = max(0.0, min(1.0, phase / duration))
             else:
-                x, y, z = actor.x, actor.y, actor.z
-            color = actor.spec.color
+                if now < delay or now >= delay + duration:
+                    continue
+                progress = max(0.0, min(1.0, (now - delay) / duration))
+            x, y, z = self._aura_position(actor)
+            color = spec.color
             if color.startswith("#"):
                 color_hex = color.lower()
             else:
@@ -1079,14 +1101,60 @@ class SimWorld:
             result.append({
                 "id": actor.ident,
                 "x": round(x, 4), "y": round(y, 4), "z": round(z, 4),
-                "radius": round(actor.spec.radius, 4),
+                "radius": round(spec.radius, 4),
                 "color": color_hex,
                 "r": round(red, 4), "g": round(green, 4), "b": round(blue, 4),
-                "intensity": round(actor.spec.intensity, 4),
+                "intensity": round(spec.intensity, 4),
                 "progress": round(progress, 4),
                 "primary": bool(actor.primary),
             })
         return result
+
+    def _apply_aura_skill(self, actor):
+        """Apply one aura pulse: heal allies and damage enemies inside radius."""
+        spec = actor.spec
+        source = self._actor_state(actor.ident)
+        if source is None or source.hp <= 0.0:
+            return
+        if source.role in ("human", "npc"):
+            allies, enemies = ("human", "npc"), ("monster",)
+        elif source.role == "monster":
+            allies, enemies = ("monster",), ("human", "npc")
+        else:
+            return
+        cx, _cy, cz = self._aura_position(actor)
+        for target in list(self._actor_states):
+            if target.hp <= 0.0:
+                continue
+            tx, _ty, tz, _tyaw = self._actor_world_pose(target)
+            if math.hypot(tx - cx, tz - cz) > spec.radius:
+                continue
+            if spec.heal > 0.0 and target.role in allies:
+                target.hp = min(float(target.stats.max_hp),
+                                float(target.hp) + float(spec.heal))
+            if spec.damage > 0.0 and target.role in enemies:
+                target.hp = max(0.0, float(target.hp) - float(spec.damage))
+                if target.hp <= 0.0:
+                    self._sync_actor_vitality(target)
+                self._last_attackers[target.ident] = source.ident
+
+    def _advance_aura_skills(self):
+        if not self._aura_next_triggers:
+            return
+        for actor in self._aura_actors:
+            ident = actor.ident
+            if ident not in self._aura_next_triggers:
+                continue
+            spec = actor.spec
+            next_time = self._aura_next_triggers[ident]
+            while next_time is not None and next_time <= self.t + 1e-9:
+                if spec.intensity > 0.0:
+                    self._apply_aura_skill(actor)
+                if spec.interval > 0.0:
+                    next_time += spec.interval
+                else:
+                    next_time = None
+            self._aura_next_triggers[ident] = next_time
 
     def _resolve_collisions(self):
         """Keep actors and static scene props from overlapping on the XZ plane.
@@ -1336,6 +1404,7 @@ class SimWorld:
         if clock:
             self.t += dt
             self._advance_weather()
+            self._advance_aura_skills()
 
     def _advance(self, span):
         self._advance_joints(span)

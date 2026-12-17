@@ -342,13 +342,23 @@ class MonsterSpec:
 
 @dataclass(frozen=True)
 class AuraSpec:
-    """Timed visual aura/halo emitted by an actor after a delay."""
+    """Timed aura/halo emitted by an actor.
+
+    ``interval > 0`` repeats the trigger every ``interval`` seconds starting at
+    ``delay``. Each trigger heals living ``human``/``npc`` allies inside
+    ``radius`` by ``heal`` and damages living ``monster`` enemies by ``damage``
+    (factions swap when the caster is a monster). ``interval == 0`` keeps the
+    legacy one-shot visual aura and still applies heal/damage once at ``delay``.
+    """
 
     delay: float = 10.0
     duration: float = 4.0
     radius: float = 0.8
     color: str = "amber"
     intensity: float = 2.0
+    interval: float = 0.0
+    heal: float = 0.0
+    damage: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -494,7 +504,8 @@ def _parse_attack(raw, where, *, base=None):
 
 def _parse_aura(raw, where, *, base=None):
     table = _require_table(raw, where)
-    _reject_unknown(table, ("delay", "duration", "radius", "color", "intensity"), where)
+    _reject_unknown(table, ("delay", "duration", "radius", "color", "intensity",
+                            "interval", "heal", "damage"), where)
     base = AuraSpec() if base is None else base
     changes = {}
     if "delay" in table:
@@ -507,6 +518,18 @@ def _parse_aura(raw, where, *, base=None):
     if "intensity" in table:
         changes["intensity"] = _number(table["intensity"], f"{where}.intensity",
                                        minimum=0.0, maximum=20.0)
+    if "interval" in table:
+        interval = _number(table["interval"], f"{where}.interval",
+                           minimum=0.0, maximum=86400.0)
+        if 0.0 < interval < 0.1:
+            raise WorldSpecError(f"{where}.interval must be zero or at least 0.1 seconds")
+        changes["interval"] = interval
+    if "heal" in table:
+        changes["heal"] = _number(table["heal"], f"{where}.heal",
+                                  minimum=0.0, maximum=1_000_000.0)
+    if "damage" in table:
+        changes["damage"] = _number(table["damage"], f"{where}.damage",
+                                    minimum=0.0, maximum=1_000_000.0)
     if "color" in table:
         color = table["color"]
         if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color):

@@ -9,15 +9,18 @@ description = "Fuxi: dark robes, coiled serpent body and independently articulat
 role = "npc"
 
 
-# Timed aura: after 10 s of simulation time Fuxi lights up, sends out a
-# quickly expanding ground halo, then becomes a light source illuminating
-# nearby characters/props before fading out.
+# Repeating aura skill: first triggers after 10 s of simulation time, then
+# every 10 s. Each pulse heals nearby allies inside the aura radius and
+# damages nearby enemies; the visible halo expands and fades over 4 s.
 [aura]
 delay = 10.0
 duration = 4.0
+interval = 10.0
 radius = 1.4
 color = "amber"
 intensity = 3.2
+heal = 20.0
+damage = 10.0
 
 [[events]]
 event = "key"
