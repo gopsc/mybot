@@ -751,6 +751,8 @@ class RobotExecutor:
             raise SecurityError(f"Instance {target!r} has no active robot")
         if not any(rule.event == "camera_orbit" and rule.follow for rule in rig.event_rules):
             raise SecurityError("Camera follow is not bound to this instance")
+        if getattr(rig.world, "_dead", False):
+            return {"ok": True, "yaw": round(rig.world.yaw, 6)}
         rig.world.face_camera(yaw_deg)
         return {"ok": True, "yaw": round(rig.world.yaw, 6)}
 
@@ -777,6 +779,8 @@ class RobotExecutor:
             rig = sim.instances[target][2]
         else:
             raise SecurityError(f"Instance {target!r} has no active robot")
+        if command is not None and getattr(rig.world, "_dead", False):
+            raise SecurityError("Actor is dead; movement is disabled")
         if command is not None and not any(rule.move for rule in rig.event_rules):
             raise SecurityError("Movement is not bound to this instance")
         motion = rig.motion()
@@ -819,6 +823,8 @@ class RobotExecutor:
                 robot, bindings = self._robot.scene_robot(instance), {}
             else:
                 raise SecurityError(f"Instance {instance!r} has no active robot")
+            if getattr(rig.world, "_dead", False):
+                raise SecurityError("Actor is dead; actions are disabled")
             if not any((not rule.follow and action == rule.script)
                        or (rule.final and action == rule.final)
                        for rule in rig.event_rules):
@@ -839,6 +845,9 @@ class RobotExecutor:
         overrides = _session_vars(vars)
         def run():
             self._check_gui_robot(structure)
+            sim = self._sim
+            if sim is not None and getattr(sim.world, "_dead", False):
+                raise SecurityError("Primary actor is dead; actions are disabled")
             return self._robot.run(read_file(path), base_dir=str(path.parent),
                                    vars={**self._vars, **overrides},
                                    timeout=timeout, cancel=cancel, **schedule)

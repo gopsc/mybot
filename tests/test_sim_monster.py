@@ -300,6 +300,102 @@ def _actors(world):
     return {item["id"]: item for item in world.snapshot()["actors"]}
 
 
+def test_dead_monster_stops_moving_and_attacking_mid_timeline():
+    scene = '''spec_version = 1
+name = "dead-monster"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_sim.sql"
+position = [0.0, 0.0, -0.8]
+yaw_deg = 180
+'''
+    rig = _build(scene)
+    world = rig.world
+    agent = world._monster_agents[0]
+    child = world.instance_worlds["spider"]
+    world.step(1.0 / 60.0)
+    assert world.snapshot()["monster_attacks"]
+    hero_hp = _actors(world)["hero"]["hp"]
+    world.set_actor_hp("spider", 0.0)
+    assert child._dead is True
+    assert "monster_attacks" not in world.snapshot()
+    pose = (child.x, child.z, child.yaw)
+    joints = list(child.joints)
+    for _ in range(90):
+        world.step(1.0 / 60.0)
+    assert _actors(world)["hero"]["hp"] == pytest.approx(hero_hp)
+    assert (child.x, child.z, child.yaw) == pytest.approx(pose, abs=1e-9)
+    assert child.joints == pytest.approx(joints)
+    assert child._motion_hold is None
+    assert agent.target == "" and agent.owns_hold is False
+    child.command_velocity(forward=1.0)
+    assert child._motion_hold is None
+
+
+def test_dead_npc_stops_moving_and_returns_gesture_to_rest():
+    rig = build_rig_from_spec(load_world_spec(DEMO / "queen_world.toml"))
+    world = rig.world
+    queen = next(agent for agent in world._npc_agents if agent.ident == "queen")
+    child = queen.world
+    for _ in range(180):
+        world.step(1.0 / 60.0)
+        if any(abs(value) > 1.0 for value in child.joints[8:13]):
+            break
+    else:
+        raise AssertionError("queen never started an attack gesture")
+    world.set_actor_hp("queen", 0.0)
+    assert child._dead is True
+    world.step(1.0 / 60.0)
+    pose = (child.x, child.z, child.yaw)
+    assert child.joints[8:13] == pytest.approx([0.0] * 5)
+    assert child._motion_hold is None
+    assert queen.target == "" and queen.owns_hold is False
+    joints = list(child.joints)
+    for _ in range(60):
+        world.step(1.0 / 60.0)
+    assert (child.x, child.z, child.yaw) == pytest.approx(pose, abs=1e-9)
+    assert child.joints == pytest.approx(joints)
+    child.face_camera(45.0)
+    assert child.yaw == pytest.approx(pose[2], abs=1e-9)
+
+
+def test_dead_primary_cannot_move_face_camera_or_strike():
+    scene = '''spec_version = 1
+name = "dead-primary"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+'''
+    rig = _build(scene)
+    world = rig.world
+    world.step(1.0 / 60.0)
+    world.set_actor_hp("hero", 0.0)
+    assert world._dead is True
+    world.step(1.0 / 60.0)
+    state = (world.x, world.z, world.yaw, list(world.targets), list(world.joints))
+    world.command_velocity(forward=2.0, right=1.0, yaw_rate=3.0)
+    world.face_camera(90.0)
+    world.set_joint(0, 123.0)
+    assert world._motion_hold is None
+    assert world._resolve_strike_hits() == []
+    for _ in range(30):
+        world.step(1.0 / 60.0)
+    assert (world.x, world.z, world.yaw) == pytest.approx(state[:3], abs=1e-9)
+    assert world.targets == pytest.approx(state[3])
+    assert world.joints == pytest.approx(state[4])
+    world.set_actor_hp("hero", 120.0)
+    world.command_velocity(forward=1.0)
+    assert world._motion_hold is not None
+
+
 def test_monster_grudges_last_attacker_over_nearer_target():
     scene = '''spec_version = 1
 name = "monster-grudge"

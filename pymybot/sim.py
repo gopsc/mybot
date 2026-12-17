@@ -563,6 +563,8 @@ class SimWorld:
     _joint_rate_overrides: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     # Driver threads write targets while the scene clock steps and snapshots.
     _lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
+    # A dead actor's world is frozen: no motion, joint animation or writes.
+    _dead: bool = field(default=False, init=False, repr=False, compare=False)
     # Visual-only auxiliary animation state (never affects body motion).
     _visual_attack_crouch: bool = field(default=False, init=False, repr=False, compare=False)
     _visual_attack_elapsed: float | None = field(default=None, init=False, repr=False, compare=False)
@@ -855,8 +857,28 @@ class SimWorld:
             for actor in self._actor_states:
                 if actor.ident == ident:
                     actor.hp = max(0.0, min(float(actor.stats.max_hp), value))
+                    self._sync_actor_vitality(actor)
                     return actor.hp
         raise KeyError(ident)
+
+    def _sync_actor_vitality(self, actor):
+        """Freeze or revive the actor's world when its HP reaches zero."""
+        if actor is None or actor.world is None:
+            return
+        actor.world._set_dead(actor.hp <= 0.0)
+
+    def _set_dead(self, dead):
+        with self._lock:
+            self._dead = bool(dead)
+            if self._dead:
+                self.vx = self.vz = self.vy = self.yaw_rate = 0.0
+                self._motion_hold = None
+                self._motion_distance_left = None
+                self._visual_attack_elapsed = None
+                self._visual_attack_crouch = False
+                self._strike_hit_done = False
+                for index in range(len(self._joint_velocities)):
+                    self._joint_velocities[index] = 0.0
 
     def _actor_state(self, ident):
         for actor in self._actor_states:
@@ -877,7 +899,7 @@ class SimWorld:
     def _resolve_strike_hits(self):
         """Hit up to attack.targets enemies inside the attacker's front cone."""
         attacker = next((actor for actor in self._actor_states if actor.primary), None)
-        if attacker is None:
+        if attacker is None or attacker.hp <= 0.0:
             return []
         if attacker.role == "monster":
             enemy_roles = ("human", "npc")
@@ -907,6 +929,8 @@ class SimWorld:
         hit = []
         for _distance, target in candidates[:spec.targets]:
             target.hp = max(0.0, float(target.hp) - max(0.0, damage))
+            if target.hp <= 0.0:
+                self._sync_actor_vitality(target)
             self._last_attackers[target.ident] = attacker.ident
             hit.append(target.ident)
         return hit
@@ -991,6 +1015,8 @@ class SimWorld:
         target.hp = max(0.0, target.hp - float(attacker.attack.damage
                                                if attacker.attack.damage is not None
                                                else attacker.stats.attack))
+        if target.hp <= 0.0:
+            self._sync_actor_vitality(target)
         self._last_attackers[target.ident] = attacker.ident
 
     def _actor_entries_locked(self):
@@ -1084,7 +1110,9 @@ class SimWorld:
                     x, z = collider.world.x, collider.world.z
             else:
                 x, z = float(collider.x), float(collider.z)
-            bodies.append([collider, x, z, radius, bool(collider.movable)])
+            movable = bool(collider.movable) and not (
+                collider.world is not None and collider.world._dead)
+            bodies.append([collider, x, z, radius, movable])
         for _ in range(4):
             moved = False
             for index, first in enumerate(bodies):
@@ -1159,6 +1187,8 @@ class SimWorld:
             return False
         damage = attacker.attack.damage if attacker.attack.damage is not None else attacker.stats.attack
         target.hp = max(0.0, float(target.hp) - max(0.0, float(damage)))
+        if target.hp <= 0.0:
+            self._sync_actor_vitality(target)
         self._last_attackers[target.ident] = attacker.ident
         return True
 
@@ -1169,6 +1199,9 @@ class SimWorld:
         duration = _MONSTER_ATTACK_DURATION_S
         for agent in self._monster_agents:
             if agent.attack_elapsed is None:
+                continue
+            state = self._actor_state(agent.ident)
+            if state is not None and state.hp <= 0.0:
                 continue
             progress = max(0.0, min(1.0, agent.attack_elapsed / duration))
             result.append({"id": agent.ident, "progress": round(progress, 4)})
@@ -1249,6 +1282,12 @@ class SimWorld:
         for agent in self._npc_agents:
             actor = self._actor_state(agent.ident)
             if actor is None or actor.hp <= 0.0:
+                agent.attack_elapsed = None
+                agent.target = ""
+                self._step_npc_gesture(agent, 0.0)
+                if agent.owns_hold:
+                    agent.motion.hold()
+                    agent.owns_hold = False
                 continue
             target = self._npc_targets_locked(agent.ident)
             if target is None:
@@ -1303,6 +1342,11 @@ class SimWorld:
         self._update_visual_aux(span)
         # Body motion comes only from a simulator-only MotionSim velocity
         # hold. Actions never move, tilt or accelerate the body.
+        if self._dead:
+            self.vx = self.vz = self.vy = self.yaw_rate = 0.0
+            self._motion_hold = None
+            self._motion_distance_left = None
+            return
         if self._motion_hold is None:
             self.vx = self.vz = self.yaw_rate = 0.0
             self._motion_distance_left = None
@@ -1367,6 +1411,11 @@ class SimWorld:
         remains). ``None`` or ``0`` keeps the linear hold continuous.
         """
         with self._lock:
+            if self._dead:
+                self.vx = self.vz = self.yaw_rate = 0.0
+                self._motion_hold = None
+                self._motion_distance_left = None
+                return
             heading = self.yaw
             cos_y, sin_y = math.cos(heading), math.sin(heading)
             if self._motion_hold is not None:
@@ -1418,6 +1467,8 @@ class SimWorld:
         """
         target = math.remainder(math.pi - math.radians(float(camera_yaw_deg)), math.tau)
         with self._lock:
+            if self._dead:
+                return
             delta = target - self.yaw
             self.yaw = target
             if self._motion_hold is not None:
@@ -1438,6 +1489,8 @@ class SimWorld:
         if index < 0:
             raise IndexError("joint index must be >= 0")
         with self._lock:
+            if self._dead:
+                return
             while len(self.targets) <= index:
                 self.targets.append(0.0)
             while len(self.joints) <= index:
@@ -1843,6 +1896,8 @@ class MotionSim:
     def i2c_write(self, address, data):
         data = list(data or [])
         if len(data) < 3:
+            return True
+        if self.world._dead:
             return True
         # The write frame is a register pointer followed by big-endian pairs.
         # Registers are addressed relative to the device base, so a driver can

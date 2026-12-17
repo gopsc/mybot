@@ -163,13 +163,15 @@ View3D {
         }
         return null
     }
-    readonly property bool primaryDeadMonster: view.primaryActor !== null
-        && view.primaryActor.role === "monster" && view.primaryActor.alive === false
+    readonly property bool primaryDead: view.primaryActor !== null
+        && view.primaryActor.alive === false
+    readonly property bool primaryDeadMonster: view.primaryDead
+        && view.primaryActor.role === "monster"
     readonly property var deadMonsters: {
         var map = ({})
         for (var i = 0; i < view.nameplates.length; ++i) {
             var actor = view.nameplates[i]
-            if (actor && actor.role === "monster" && actor.alive === false)
+            if (actor && actor.alive === false)
                 map[actor.id] = true
         }
         return map
@@ -361,6 +363,9 @@ View3D {
     property real gimbalY: 214
     property real gimbalZ: -55
     property real gimbalBaseY: 209
+    property real primaryPivotX: 0
+    property real primaryPivotY: 0
+    property real primaryPivotZ: 0
     property real bodyRoll: 0
     property real bodyPitch: 0
     property real bodyLift: 0
@@ -527,7 +532,7 @@ View3D {
         id: robot
         visible: view.sceneLegs.length > 0 && !view.articulatedPrimary
         objectName: "robotRoot"
-        readonly property bool deadMonster: view.primaryDeadMonster
+        readonly property bool deadMonster: view.primaryDead
         property SpiderFall fall: SpiderFall { dead: robot.deadMonster }
         readonly property real deathTilt: fall.tilt
         position: Qt.vector3d(view.bodyX,
@@ -976,26 +981,45 @@ View3D {
         delegate: ScenePart { auraId: view.primaryAuraId }
     }
 
-    Repeater3D {
-        model: view.articulatedModels
-        delegate: SurfaceModel {
-            required property var modelData
-            readonly property var partPose: Object.prototype.hasOwnProperty.call(view.articulatedTransforms, modelData.id)
-                                            ? view.articulatedTransforms[modelData.id] : null
-            objectName: "articulated-" + modelData.id
-            visible: !!partPose
-            shape: modelData.primitive
-            surface: modelData
-            position: partPose ? Qt.vector3d(partPose.position[0], partPose.position[1], partPose.position[2])
-                               : Qt.vector3d(0, 0, 0)
-            rotation: partPose ? view.worldRotation(partPose.quat) : Qt.quaternion(1, 0, 0, 0)
-            scale: Qt.vector3d(modelData.scale[0], modelData.scale[1], modelData.scale[2])
-            materials: PartMaterial {
-                surface: modelData
-                fallbackColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
-                roughness: 0.72
-                strikeWeight: modelData.id.indexOf("spear_") === 0 ? 1.0
-                              : ((modelData.id === "left_hand" || modelData.id === "right_hand") ? 0.3 : 0.0)
+    // Primary articulated characters share the instance death pose: rotating
+    // around their ground letter pivot lays them on their side without moving
+    // the simulated pose. The inner offset cancels the alive transform.
+    Node {
+        id: primaryFall
+        objectName: "primaryFall"
+        property real deathTilt: view.primaryDead && view.articulatedPrimary ? 88 : 0
+        Behavior on deathTilt {
+            NumberAnimation { duration: 420; easing.type: Easing.OutCubic }
+        }
+        position: Qt.vector3d(view.primaryPivotX,
+                              view.primaryPivotY
+                              + 173 * Math.sin(deathTilt * Math.PI / 180) * view.primaryScale,
+                              view.primaryPivotZ)
+        rotation: Quaternion.fromEulerAngles(0, 0, deathTilt)
+        Node {
+            position: Qt.vector3d(-view.primaryPivotX, -view.primaryPivotY, -view.primaryPivotZ)
+            Repeater3D {
+                model: view.articulatedModels
+                delegate: SurfaceModel {
+                    required property var modelData
+                    readonly property var partPose: Object.prototype.hasOwnProperty.call(view.articulatedTransforms, modelData.id)
+                                                    ? view.articulatedTransforms[modelData.id] : null
+                    objectName: "articulated-" + modelData.id
+                    visible: !!partPose
+                    shape: modelData.primitive
+                    surface: modelData
+                    position: partPose ? Qt.vector3d(partPose.position[0], partPose.position[1], partPose.position[2])
+                                       : Qt.vector3d(0, 0, 0)
+                    rotation: partPose ? view.worldRotation(partPose.quat) : Qt.quaternion(1, 0, 0, 0)
+                    scale: Qt.vector3d(modelData.scale[0], modelData.scale[1], modelData.scale[2])
+                    materials: PartMaterial {
+                        surface: modelData
+                        fallbackColor: modelData.color.startsWith("#") ? modelData.color : view.propColor(modelData.color)
+                        roughness: 0.72
+                        strikeWeight: modelData.id.indexOf("spear_") === 0 ? 1.0
+                                      : ((modelData.id === "left_hand" || modelData.id === "right_hand") ? 0.3 : 0.0)
+                    }
+                }
             }
         }
     }

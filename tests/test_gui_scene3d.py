@@ -1234,6 +1234,63 @@ def test_qml_hero_strike_effects_follow_the_attack_timeline(monkeypatch):
         root.deleteLater()
 
 
+def test_qml_dead_npc_and_primary_character_fall_down(monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtTest import QTest
+
+    from pymybot.gui.scene3d import _QML, RobotScene3D
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import parse_world_spec
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    root_dir = Path(__file__).resolve().parents[1]
+    scene = ('spec_version = 1\nname = "dead-humans"\nprimary = "hero"\n'
+             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
+             'position = [0.0, 0.0, 0.0]\n'
+             '[[instances]]\nid = "fuxi"\nmodel = "sim_fuxi/fuxi.toml"\n'
+             'position = [0.5, 0.0, 0.0]\n')
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (root_dir / "demos" / path).read_bytes(),
+        structure_resolver=lambda path: root_dir / "demos" / path)
+    rig = build_rig_from_spec(spec)
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    root.setProperty("width", 640)
+    root.setProperty("height", 480)
+    view = RobotScene3D()
+    monkeypatch.setattr(view, "_set", root.setProperty)
+    try:
+        assert view.set_scene(rig.snapshot())
+        QTest.qWait(30)
+        fuxi = root.findChild(QObject, "fuxi")
+        primary = root.findChild(QObject, "primaryFall")
+        assert fuxi is not None and primary is not None
+        assert fuxi.property("deadMonster") is False
+        assert fuxi.property("deathTilt") == pytest.approx(0.0)
+        assert primary.property("deathTilt") == pytest.approx(0.0)
+        before_pos = fuxi.property("position")
+
+        rig.world.set_actor_hp("fuxi", 0.0)
+        rig.world.set_actor_hp("hero", 0.0)
+        assert view.set_scene(rig.snapshot())
+        QTest.qWait(500)
+        assert fuxi.property("deadMonster") is True
+        assert fuxi.property("deathTilt") == pytest.approx(88.0)
+        assert fuxi.property("position").y() > before_pos.y() + 50.0
+        assert primary.property("deathTilt") == pytest.approx(88.0)
+        assert root.property("primaryDead") is True
+    finally:
+        view.close()
+        root.deleteLater()
+
+
 @pytest.mark.parametrize("structured", [False, True])
 def test_qml_dead_spider_monster_lies_down(monkeypatch, structured):
     from pathlib import Path

@@ -811,6 +811,13 @@ class RobotScene3D(QWidget):
                                         scene.get("scale", 1.0))
         ok = self._set("articulatedTransforms",
                        _articulated_transforms(parts, primary_state, offset=lunge_mm)) and ok
+        primary_pose = primary_state.get("pose") or {}
+        for axis, name in (("x", "primaryPivotX"), ("y", "primaryPivotY"), ("z", "primaryPivotZ")):
+            try:
+                value = float(primary_pose.get(axis, 0.0)) * 1000.0
+            except (TypeError, ValueError):
+                value = 0.0
+            ok = self._set(name, value) and ok
         angles = state.get("instance_joints") or {}
         transforms = {}
         for item in scene.get("instances", ()):
