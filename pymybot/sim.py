@@ -275,6 +275,9 @@ _KEYFRAME_WINDOW_S = 0.5
 # (between events and between flashes of the same event) is sampled from the
 # configured average thunder interval.
 _LIGHTNING_MAX_COUNT = 3
+# Presentation lunge timeline for a monster's bite; combat damage still lands
+# on the tick the attack starts.
+_MONSTER_ATTACK_DURATION_S = 0.45
 
 
 def _strike_phase(elapsed):
@@ -364,6 +367,7 @@ class _MonsterAgent:
     target: str = ""
     owns_hold: bool = False
     attack_cooldown: float = 0.0
+    attack_elapsed: float | None = None
 
 
 @dataclass
@@ -1148,14 +1152,27 @@ class SimWorld:
         attacker = self._actor_state(agent.ident)
         target = self._actor_state(target_id)
         if attacker is None or target is None or target.hp <= 0.0:
-            return
+            return False
         ax, _ay, az, _yaw = self._actor_world_pose(attacker)
         tx, _ty, tz, _ = self._actor_world_pose(target)
         if math.hypot(tx - ax, tz - az) > attacker.attack.range:
-            return
+            return False
         damage = attacker.attack.damage if attacker.attack.damage is not None else attacker.stats.attack
         target.hp = max(0.0, float(target.hp) - max(0.0, float(damage)))
         self._last_attackers[target.ident] = attacker.ident
+        return True
+
+    def _monster_attack_entries_locked(self):
+        if not self._monster_agents:
+            return []
+        result = []
+        duration = _MONSTER_ATTACK_DURATION_S
+        for agent in self._monster_agents:
+            if agent.attack_elapsed is None:
+                continue
+            progress = max(0.0, min(1.0, agent.attack_elapsed / duration))
+            result.append({"id": agent.ident, "progress": round(progress, 4)})
+        return result
 
     def _step_monsters(self, dt):
         if not self._monster_agents:
@@ -1168,10 +1185,15 @@ class SimWorld:
             agent_state = self._actor_state(agent.ident)
             if agent_state is not None and agent_state.hp <= 0.0:
                 agent.target = ""
+                agent.attack_elapsed = None
                 if agent.owns_hold:
                     motion.hold()
                     agent.owns_hold = False
                 continue
+            if agent.attack_elapsed is not None:
+                agent.attack_elapsed += dt
+                if agent.attack_elapsed >= _MONSTER_ATTACK_DURATION_S:
+                    agent.attack_elapsed = None
             agent.attack_cooldown = max(0.0, agent.attack_cooldown - dt)
             if not targets:
                 agent.target = ""
@@ -1212,8 +1234,9 @@ class SimWorld:
                         and distance <= float(agent_state.attack.range)
                         and abs(error) <= math.radians(12.0)):
                     if agent.attack_cooldown <= 0.0:
-                        self._monster_attack(agent, target_id)
-                        agent.attack_cooldown = 1.0
+                        if self._monster_attack(agent, target_id):
+                            agent.attack_cooldown = 1.0
+                            agent.attack_elapsed = 0.0
                 if speed <= 0.0 and turn == 0.0:
                     motion.hold()
                 else:
@@ -1657,6 +1680,8 @@ class SimWorld:
             "scene": self.scene(),
             **({"auras": auras} if (auras := self._active_auras()) else {}),
             **({"actors": actors} if (actors := self._actor_entries_locked()) else {}),
+            **({"monster_attacks": attacks}
+               if (attacks := self._monster_attack_entries_locked()) else {}),
             **({"strike": strike} if (strike := self._strike_state()) else {}),
             **({"instance_joints": self.instance_joints(),
                 "instance_world_poses": self._instance_world_poses()}

@@ -272,8 +272,18 @@ yaw_deg = 180
     assert actors["hero"]["hp"] == pytest.approx(8.0)
     assert actors["hero"]["alive"] is True
     assert world._last_attackers["hero"] == "spider"
+    timeline = world.snapshot()["monster_attacks"]
+    assert timeline == [{"id": "spider", "progress": 0.0}]
 
-    for _ in range(70):
+    for _ in range(9):
+        world.step(1.0 / 60.0)
+    progress = world.snapshot()["monster_attacks"][0]["progress"]
+    assert 0.0 < progress < 1.0
+    for _ in range(20):  # past the 0.45 s attack animation
+        world.step(1.0 / 60.0)
+    assert "monster_attacks" not in world.snapshot()
+
+    for _ in range(45):
         world.step(1.0 / 60.0)
     actors = _actors(world)
     assert actors["hero"]["hp"] == 0.0
@@ -281,6 +291,7 @@ yaw_deg = 180
     for _ in range(30):
         world.step(1.0 / 60.0)
     assert _actors(world)["hero"]["hp"] == 0.0
+    assert "monster_attacks" not in world.snapshot()
     assert agent.target == ""
     assert agent.owns_hold is False
 

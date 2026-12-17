@@ -272,6 +272,30 @@ def _smooth01(value):
     return value * value * (3.0 - 2.0 * value)
 
 
+def _monster_attack_pose(progress):
+    """Local model-space lunge (mm), hop (mm) and pitch (deg) for a monster bite.
+
+    Models face -Z, so a positive ``lunge`` moves forward when QML offsets the
+    rig along local -Z. Positive pitch lifts the front during the wind-up and
+    negative pitch drives it down through the strike.
+    """
+    p = max(0.0, min(1.0, float(progress)))
+    if p <= 0.0:
+        return {"lunge": 0.0, "lift": 0.0, "pitch": 0.0}
+    if p < 0.25:
+        s = _smooth01(p / 0.25)
+        return {"lunge": -28.0 * s, "lift": 7.0 * s, "pitch": 10.0 * s}
+    if p < 0.50:
+        s = _smooth01((p - 0.25) / 0.25)
+        return {"lunge": -28.0 + 122.0 * s, "lift": 7.0 + 11.0 * s,
+                "pitch": 10.0 - 28.0 * s}
+    if p < 0.62:
+        return {"lunge": 94.0, "lift": 18.0, "pitch": -18.0}
+    s = _smooth01((p - 0.62) / 0.38)
+    return {"lunge": 94.0 * (1.0 - s), "lift": 18.0 * (1.0 - s),
+            "pitch": -18.0 * (1.0 - s)}
+
+
 def _strike_lunge_distance(progress):
     """Forward lunge (metres at scale 1) for a 0..1 strike timeline."""
     p = max(0.0, min(1.0, float(progress)))
@@ -803,6 +827,16 @@ class RobotScene3D(QWidget):
         ok = self._set("nameplates", _scene_nameplates(
             state.get("actors"), primary_offset_m=(lunge_mm[0] / 1000.0,
                                                    lunge_mm[2] / 1000.0))) and ok
+        monster_attacks = {}
+        for entry in state.get("monster_attacks") or ():
+            if not isinstance(entry, dict) or not entry.get("id"):
+                continue
+            try:
+                progress = float(entry.get("progress", 0.0))
+            except (TypeError, ValueError):
+                continue
+            monster_attacks[str(entry["id"])] = _monster_attack_pose(progress)
+        ok = self._set("monsterAttacks", monster_attacks) and ok
         ok = self._set("strikeActive", bool(strike)) and ok
         ok = self._set("strikeProgress", strike_progress if strike else 0.0) and ok
         ok = self._set("strikePhase", str(strike.get("phase", "")) if strike else "") and ok

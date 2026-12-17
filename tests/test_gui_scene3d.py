@@ -87,6 +87,49 @@ def test_qml_instantiates_and_rotates_model_parts(monkeypatch):
     root.deleteLater()
 
 
+def test_qml_spider_attack_pose_lunges_instance_rig(monkeypatch):
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from pymybot.gui.scene3d import _QML, _monster_attack_pose, _scene_instances
+
+    assert _monster_attack_pose(0.0) == {"lunge": 0.0, "lift": 0.0, "pitch": 0.0}
+    assert _monster_attack_pose(0.5)["lunge"] == pytest.approx(94.0)
+    assert _monster_attack_pose(1.0) == {"lunge": 0.0, "lift": 0.0, "pitch": 0.0}
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    parts = {"body": {"primitive": "cube", "position": [0, 0, 0]},
+             "leg": {"primitive": "cylinder", "position": [0, 0, 0]}}
+    instances = _scene_instances([
+        {"id": "spider", "position": [0, 0, 0], "yawDeg": 0, "parts": parts},
+    ])
+    instances[0]["parts"][1]["folded"] = {"position": [0, 0, 0], "quat": [1, 0, 0, 0]}
+    assert root.setProperty("sceneInstances", instances)
+    app.processEvents()
+    spider = root.findChild(QObject, "spider")
+    assert spider is not None
+    part = spider.findChild(QObject, "leg")
+    before = part.property("scenePosition")
+    assert root.setProperty("monsterAttacks", {
+        "spider": {"lunge": 94.0, "lift": 18.0, "pitch": -18.0},
+    })
+    app.processEvents()
+    after = part.property("scenePosition")
+    assert (after.x(), after.y(), after.z()) == pytest.approx(
+        (before.x(), before.y() + 18.0, before.z() - 94.0), abs=0.05)
+    assert root.setProperty("monsterAttacks", {})
+    app.processEvents()
+    reset = part.property("scenePosition")
+    assert (reset.x(), reset.y(), reset.z()) == pytest.approx(
+        (before.x(), before.y(), before.z()), abs=0.05)
+    root.deleteLater()
+
+
 def test_qml_parts_bind_distinct_textures(monkeypatch, tmp_path):
     from PIL import Image
     from PySide6.QtCore import QObject, QUrl

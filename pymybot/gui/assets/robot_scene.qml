@@ -106,6 +106,7 @@ View3D {
     property bool articulatedPrimary: false
     property var articulatedTransforms: ({})
     property var instancePartTransforms: ({})
+    property var monsterAttacks: ({})
     property var sceneInstances: []
     property var instancePoses: ({})
     property var auras: []
@@ -1229,6 +1230,13 @@ View3D {
                                                                 Math.sin(modelData.yaw * Math.PI / 360), 0)
             readonly property bool deadMonster: !!view.deadMonsters[modelData.id]
             readonly property bool spiderRig: modelData.parts.some(part => !!part.folded)
+            readonly property var attackPose: view.monsterAttacks[modelData.id] || null
+            readonly property real attackLunge: spiderRig && !deadMonster && attackPose
+                                                ? Number(attackPose.lunge || 0) : 0
+            readonly property real attackLift: spiderRig && !deadMonster && attackPose
+                                               ? Number(attackPose.lift || 0) : 0
+            readonly property real attackPitch: spiderRig && !deadMonster && attackPose
+                                                ? Number(attackPose.pitch || 0) : 0
             property SpiderFall fall: SpiderFall { dead: instanceRoot.deadMonster && instanceRoot.spiderRig }
             property real deathTilt: spiderRig ? fall.tilt : (deadMonster ? 88 : 0)
             Behavior on deathTilt {
@@ -1241,15 +1249,20 @@ View3D {
                                     * modelData.scale,
                                   basePosition[2] * 1000)
             rotation: baseRotation.times(Quaternion.fromEulerAngles(0, 0, instanceRoot.deathTilt))
-            Repeater3D {
-                model: instanceRoot.modelData.parts
-                delegate: ScenePart {
-                    auraId: modelData.instanceId || ""
-                    foldProgress: {
-                        if (!modelData.folded || !view.deadMonsters[modelData.instanceId]) return 0
-                        if (modelData.ownerIndex >= instanceRepeater.count) return 0
-                        const owner = instanceRepeater.objectAt(modelData.ownerIndex)
-                        return owner ? owner.fall.curl : 0
+            Node {
+                id: attackRig
+                position: Qt.vector3d(0, instanceRoot.attackLift, -instanceRoot.attackLunge)
+                rotation: Quaternion.fromEulerAngles(instanceRoot.attackPitch, 0, 0)
+                Repeater3D {
+                    model: instanceRoot.modelData.parts
+                    delegate: ScenePart {
+                        auraId: modelData.instanceId || ""
+                        foldProgress: {
+                            if (!modelData.folded || !view.deadMonsters[modelData.instanceId]) return 0
+                            if (modelData.ownerIndex >= instanceRepeater.count) return 0
+                            const owner = instanceRepeater.objectAt(modelData.ownerIndex)
+                            return owner ? owner.fall.curl : 0
+                        }
                     }
                 }
             }
