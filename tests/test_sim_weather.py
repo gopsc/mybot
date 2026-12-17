@@ -51,12 +51,64 @@ def test_thunder_is_repeatable_independent_of_capture_and_step_size():
     assert a.snapshot()["weather"] == b.snapshot()["weather"]
     assert 3 <= a.snapshot()["weather"]["strike"] <= 10
     assert a._next_strike == b._next_strike
-    a.step(a._next_strike - a.t + 0.001)
-    assert a.snapshot()["weather"]["flash"] > 0.99
-    a.step(0.4)
-    assert a.snapshot()["weather"]["flash"] == pytest.approx(0.5, abs=0.002)
-    a.step(0.4)
-    assert a.snapshot()["weather"]["flash"] == 0
+    # The flash decays linearly over 0.8 s after the last strike.
+    decay = SimWorld(weather=WeatherSpec(0, 2, 17))
+    decay._last_strike = decay.t
+    assert decay.snapshot()["weather"]["flash"] == 1.0
+    decay.step(0.4)
+    assert decay.snapshot()["weather"]["flash"] == pytest.approx(0.5, abs=0.002)
+    decay.step(0.4)
+    assert decay.snapshot()["weather"]["flash"] == 0
+
+
+def test_each_thunder_event_flashes_zero_to_three_times_at_average_interval():
+    class Storm:
+        def __init__(self, counts):
+            self.counts = iter(counts)
+
+        def uniform(self, low, high):
+            assert (low, high) == (0.5, 1.5)
+            return 1.0  # every gap is 1.0 x 2 s = 2 s
+
+        def randint(self, low, high):
+            assert (low, high) == (0, 3)
+            return next(self.counts)
+
+    world = SimWorld(weather=WeatherSpec(0, 2, 0))
+    world._storm = Storm([0, 1, 2, 3])
+    world._next_strike = 2.0
+
+    world.step(2.0)  # 0 consecutive flashes: nothing happens
+    assert world.snapshot()["weather"] == {"rain_mm_h": 0, "strike": 0, "flash": 0}
+    assert world._next_strike == pytest.approx(4.0)
+
+    world.step(2.0)  # 1 flash, then the flash decays over 0.8 s
+    assert world.snapshot()["weather"]["strike"] == 1
+    assert world.snapshot()["weather"]["flash"] == pytest.approx(1.0)
+    world.step(0.4)
+    assert world.snapshot()["weather"]["flash"] == pytest.approx(0.5, abs=0.002)
+    world.step(0.4)
+    assert world.snapshot()["weather"]["flash"] == 0
+
+    world.step(6.0 - world.t + 0.001)  # 2 flashes, 2 s apart
+    assert world.snapshot()["weather"]["strike"] == 2
+    assert world.snapshot()["weather"]["flash"] > 0.99
+    world.step(0.2)  # the second flash is not immediate
+    assert world.snapshot()["weather"]["strike"] == 2
+    assert world.snapshot()["weather"]["flash"] == pytest.approx(0.75, abs=0.003)
+    world.step(8.0 - world.t + 0.001)
+    assert world.snapshot()["weather"]["strike"] == 3
+    assert world.snapshot()["weather"]["flash"] > 0.99
+
+    world.step(10.0 - world.t + 0.001)  # 3 flashes, 2 s apart
+    assert world.snapshot()["weather"]["strike"] == 4
+    assert world.snapshot()["weather"]["flash"] > 0.99
+    world.step(2.0)
+    assert world.snapshot()["weather"]["strike"] == 5
+    assert world.snapshot()["weather"]["flash"] > 0.99
+    world.step(2.0)
+    assert world.snapshot()["weather"]["strike"] == 6
+    assert world.snapshot()["weather"]["flash"] > 0.99
 
 
 def test_active_instances_share_storm():

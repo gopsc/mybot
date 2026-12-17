@@ -271,6 +271,10 @@ _STRIKE_HIT_TIME = 0.42
 # animation (smooth follow with a 4x transient rate budget); a single target
 # write keeps the classic max_rate linear slew.
 _KEYFRAME_WINDOW_S = 0.5
+# One scheduled thunder event produces 0..3 consecutive flashes. Every gap
+# (between events and between flashes of the same event) is sampled from the
+# configured average thunder interval.
+_LIGHTNING_MAX_COUNT = 3
 
 
 def _strike_phase(elapsed):
@@ -604,12 +608,41 @@ class SimWorld:
         self._strikes = 0
         self._last_strike = -math.inf
         self._next_strike = math.inf
+        # Individual flash times still waiting inside the current event's
+        # consecutive sequence.
+        self._pending_strikes = []
         if self.weather.thunder_mean_s:
             self._storm = random.Random(self.weather.seed)
             self._next_strike = self.t + self._strike_interval()
 
     def _strike_interval(self):
         return self.weather.thunder_mean_s * self._storm.uniform(0.5, 1.5)
+
+    def _advance_weather(self):
+        """Apply every thunder event and pending flash up to the current time.
+
+        Each event draws 0..3 consecutive flashes from the deterministic storm
+        RNG. Consecutive flashes are spaced by the same random average-interval
+        rule as whole events, and the next event is scheduled one such interval
+        after the last flash of the current sequence.
+        """
+        while True:
+            pending = self._pending_strikes[0] if self._pending_strikes else math.inf
+            if pending <= self.t and pending <= self._next_strike:
+                strike_time = self._pending_strikes.pop(0)
+                self._strikes += 1
+                self._last_strike = strike_time
+            elif self._next_strike <= self.t:
+                event_time = self._next_strike
+                count = self._storm.randint(0, _LIGHTNING_MAX_COUNT)
+                when = event_time
+                for index in range(count):
+                    self._pending_strikes.append(when)
+                    if index + 1 < count:
+                        when += self._strike_interval()
+                self._next_strike = when + self._strike_interval()
+            else:
+                break
 
     def _weather_locked(self):
         if not (self.weather.rain_mm_h or self.weather.thunder_mean_s):
@@ -1207,10 +1240,7 @@ class SimWorld:
             remaining -= span
         if clock:
             self.t += dt
-            while self.t >= self._next_strike:
-                self._strikes += 1
-                self._last_strike = self._next_strike
-                self._next_strike += self._strike_interval()
+            self._advance_weather()
 
     def _advance(self, span):
         self._advance_joints(span)
