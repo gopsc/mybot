@@ -277,6 +277,8 @@ def test_active_instance_moves_without_rebuilding_its_qml_nodes(monkeypatch):
         stationary = right.findChild(QObject, "left_hand")
         start = hand.property("scenePosition")
         fixed = stationary.property("scenePosition")
+        store = view._instance_transform_store
+        left_rev = store._items["fuxi-left"]._revision
         rig.world.instance_worlds["fuxi-left"].set_joint(0, 135)
         rig.world.step(0.5)
         after = rig.snapshot()
@@ -286,6 +288,8 @@ def test_active_instance_moves_without_rebuilding_its_qml_nodes(monkeypatch):
         assert left.findChild(QObject, "left_hand") is hand
         assert hand.property("scenePosition").z() > start.z() + 90
         assert stationary.property("scenePosition") == fixed
+        # The moving instance notifies its own part channel.
+        assert store._items["fuxi-left"]._revision > left_rev
     finally:
         view.close()
         root.deleteLater()
@@ -944,7 +948,7 @@ def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
 
         # 1) The body lights up softly while the ground ring grows rapidly;
         #    the actor is not yet a local light source.
-        snapshot = show(10.2)
+        snapshot = show(15.2)
         aura = snapshot["auras"][0]
         p = aura["progress"]
         assert p == pytest.approx(0.05)
@@ -956,14 +960,14 @@ def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
         assert not glow.property("visible")
         assert ring.property("visible")
         body = material_of(hand).property("emissiveFactor").x()
-        assert body == pytest.approx(aura["r"] * aura["intensity"] * body_amount(p), rel=1e-2)
+        assert body == pytest.approx(min(4.0, aura["intensity"]) * aura["r"] * body_amount(p), rel=1e-2)
         assert body > 0.5
         early_scale = pool.property("scale").x()
         assert early_scale == pytest.approx(
             20 * aura["radius"] * (0.08 + 0.92 * ring_grow(p)), rel=1e-3)
 
         # 2) The ring keeps growing quickly; the actor is not a light source yet.
-        snapshot = show(10.5)
+        snapshot = show(15.5)
         aura = snapshot["auras"][0]
         p = aura["progress"]
         assert p == pytest.approx(0.125)
@@ -981,7 +985,7 @@ def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
 
         # 3) Fully expanded ring and full-strength light source: body glow,
         #    point light and glow sphere are all at their peak.
-        snapshot = show(11.2)
+        snapshot = show(16.2)
         aura = snapshot["auras"][0]
         p = aura["progress"]
         assert p == pytest.approx(0.3)
@@ -1002,30 +1006,30 @@ def test_qml_aura_visuals_and_body_glow_follow_snapshot(monkeypatch):
         assert pool.property("scale").x() == pytest.approx(20 * aura["radius"], rel=1e-3)
         assert ring.property("visible")
         assert material_of(hand).property("emissiveFactor").x() == pytest.approx(
-            aura["r"] * aura["intensity"], rel=1e-3)
+            min(4.0, aura["intensity"]) * aura["r"], rel=1e-3)
 
         # 4) The ring disappears once expanded while Fuxi remains a light source.
-        snapshot = show(12.0)
+        snapshot = show(17.0)
         aura = snapshot["auras"][0]
         assert ring_level(aura["progress"]) == pytest.approx(0.0)
         assert not root.findChild(QObject, "auraRing-primary").property("visible")
         assert root.findChild(QObject, "auraLight-primary").property("brightness") == pytest.approx(
             aura["intensity"] * 3.0)
         assert material_of(hand).property("emissiveFactor").x() == pytest.approx(
-            aura["r"] * aura["intensity"], rel=1e-3)
+            min(4.0, aura["intensity"]) * aura["r"], rel=1e-3)
 
         # 5) Late fade lowers the light and body glow together.
-        snapshot = show(13.0)
+        snapshot = show(18.0)
         aura = snapshot["auras"][0]
         p = aura["progress"]
         assert p == pytest.approx(0.75)
         assert root.findChild(QObject, "auraLight-primary").property("brightness") == pytest.approx(
             aura["intensity"] * source_level(p) * 3.0, rel=1e-2)
         assert material_of(hand).property("emissiveFactor").x() == pytest.approx(
-            aura["r"] * aura["intensity"] * body_amount(p), rel=1e-2)
+            min(4.0, aura["intensity"]) * aura["r"] * body_amount(p), rel=1e-2)
 
         # 6) Expiry removes the effect and clears the body glow.
-        show(14.1)
+        show(19.1)
         expired = rig.snapshot()
         assert "auras" not in expired
         assert view.set_scene(expired)
@@ -1102,7 +1106,9 @@ def test_qml_nameplates_project_actor_heads_and_hp_bars(monkeypatch):
         assert items["nameplate-fuxi"].z() == items["nameplate-spider"].z()
 
         # Zooming changes the projected screen anchor on the next snapshot.
-        before = items["nameplate-hero"].property("anchor")
+        hero_plate = items["nameplate-hero"]
+        fuxi_plate = items["nameplate-fuxi"]
+        before = hero_plate.property("anchor")
         camera = root.findChild(object, "orbitCamera")
         assert camera is not None
         camera.setProperty("z", 1800.0)
@@ -1110,6 +1116,8 @@ def test_qml_nameplates_project_actor_heads_and_hp_bars(monkeypatch):
         QTest.qWait(30)
         after = named(root)["nameplate-hero"].property("anchor")
         assert (after.x(), after.y()) != pytest.approx((before.x(), before.y()))
+        # A fixed slot keeps the same 2-D item; frames never rebuild it.
+        assert named(root)["nameplate-hero"] is hero_plate
 
         # A dead actor's nameplate disappears; props never had one.
         rig.world.set_actor_hp("fuxi", 0.0)
@@ -1118,6 +1126,8 @@ def test_qml_nameplates_project_actor_heads_and_hp_bars(monkeypatch):
         items = named(root)
         assert not items["nameplate-fuxi"].isVisible()
         assert items["nameplate-hero"].isVisible()
+        assert items["nameplate-hero"] is hero_plate
+        assert items["nameplate-fuxi"] is fuxi_plate
     finally:
         view.close()
         root.deleteLater()
@@ -1365,3 +1375,59 @@ def test_qml_dead_spider_monster_lies_down(monkeypatch, structured):
     finally:
         view.close()
         root.deleteLater()
+
+
+def test_set_scene_skips_unchanged_property_writes(monkeypatch):
+    """An identical frame must not touch QML properties again."""
+    from types import SimpleNamespace
+
+    from pymybot.gui.scene3d import RobotScene3D
+
+    class Root:
+        def __init__(self):
+            self.calls = []
+
+        def setProperty(self, name, value):
+            self.calls.append(name)
+            return True
+
+    _app()
+    root = Root()
+    widget = RobotScene3D()
+    widget.canvas = SimpleNamespace(rootObject=lambda: root)
+    monkeypatch.setattr(widget, "_reset_view", lambda *a, **k: None)
+    try:
+        first = _scene_snapshot()
+        assert widget.set_scene(first)
+        assert "sceneLegs" in root.calls
+        count = len(root.calls)
+        assert widget.set_scene(_scene_snapshot())
+        assert len(root.calls) == count
+
+        moved = _scene_snapshot()
+        moved["pose"]["x"] = 0.25
+        moved["joints"][0] = 91.0
+        assert widget.set_scene(moved)
+        assert len(root.calls) > count
+        assert "primaryPivotX" in root.calls[count:]
+    finally:
+        widget.close()
+
+
+def test_instance_transform_channel_ignores_unchanged_parts():
+    """One instance channel emits only when its part transforms change."""
+    from pymybot.gui.scene3d import _InstanceTransformStore
+
+    _app()
+    store = _InstanceTransformStore()
+    item = store.ensure("fuxi")
+    seen = []
+    item.changed.connect(lambda: seen.append(True))
+    parts = {"left_hand": {"position": [1.0, 2.0, 3.0], "quat": [1.0, 0.0, 0.0, 0.0]}}
+    assert store.update("fuxi", parts) is True
+    assert item.property("revision") == 1
+    assert item.part("left_hand") == parts["left_hand"]
+    assert store.update("fuxi", dict(parts)) is False
+    assert item.property("revision") == 1
+    assert seen == [True]
+    item.deleteLater()

@@ -105,7 +105,7 @@ View3D {
     property var articulatedModels: []
     property bool articulatedPrimary: false
     property var articulatedTransforms: ({})
-    property var instancePartTransforms: ({})
+    property var instanceTransformStore: null
     property var monsterAttacks: ({})
     property var sceneInstances: []
     property var instancePoses: ({})
@@ -942,11 +942,18 @@ View3D {
     component ScenePart: SurfaceModel {
         required property var modelData
         property string auraId: ""
-        // Resolve the pose in one binding step. The old two-stage form
-        // (partPoses -> livePose) invalidated every instance part whenever any
-        // transform changed, costing ~20 ms per frame in QtQuick3D updates.
-        readonly property var livePose: view.instancePartTransforms[modelData.instanceId]
-                                        ? view.instancePartTransforms[modelData.instanceId][modelData.id] : null
+        // One per-instance channel: reading item.revision subscribes this part
+        // only to its own instance, so a moving rig never invalidates every
+        // other instance's parts. Only this part's small transform crosses
+        // into JS, not the whole instance map.
+        readonly property var livePose: {
+            const store = view.instanceTransformStore
+            if (!store || !modelData.instanceId) return null
+            const item = store.instance(modelData.instanceId)
+            if (!item) return null
+            const pose = item.revision >= 0 ? item.part(modelData.id) : null
+            return pose && pose.position ? pose : null
+        }
         objectName: modelData.id
         shape: modelData.primitive
         surface: modelData
@@ -1421,34 +1428,42 @@ View3D {
         width: view.width
         height: view.height
         z: 100
+        // Fixed slots keep the 2-D items and their text layout alive; only
+        // the slot data changes between frames, so moving actors no longer
+        // destroy and rebuild every nameplate delegate at 30 Hz.
         Repeater {
-            model: view.nameplates
+            model: 64
             delegate: Item {
                 id: nameplate
-                required property var modelData
-                readonly property vector3d anchor: view.nameplatePoint(modelData)
-                readonly property real ratio: view.nameplateHpRatio(modelData)
-                readonly property bool showName: modelData.role !== "monster"
-                objectName: "nameplate-" + modelData.id
+                required property int index
+                readonly property var modelData: index < view.nameplates.length
+                                                ? view.nameplates[index] : null
+                readonly property bool shown: modelData !== null
+                readonly property vector3d anchor: shown ? view.nameplatePoint(modelData)
+                                                         : Qt.vector3d(0, 0, 0)
+                readonly property real ratio: shown ? view.nameplateHpRatio(modelData) : 0
+                readonly property bool showName: shown && modelData.role !== "monster"
+                objectName: shown ? "nameplate-" + modelData.id : ""
                 // The player/main actor's nameplate always stays above the others.
-                z: modelData.primary ? 100 : 0
+                z: shown && modelData.primary ? 100 : 0
                 width: showName ? Math.max(64, nameplateName.implicitWidth + 18) : 60
                 height: showName ? 32 : 18
                 x: anchor.x - width / 2
                 y: anchor.y - height
-                visible: modelData.alive !== false && anchor.z > 0
+                visible: shown && modelData.alive !== false && anchor.z > 0
                          && anchor.x > -width && anchor.x < view.width + width
                          && anchor.y > -height && anchor.y < view.height + height
                 Rectangle {
                     anchors.fill: parent
                     radius: 5
                     color: "#cc0f172a"
-                    border.color: view.nameplateBorder(modelData.role)
+                    border.color: nameplate.shown
+                                  ? view.nameplateBorder(nameplate.modelData.role) : "transparent"
                     border.width: 1
                 }
                 Text {
                     id: nameplateName
-                    objectName: "nameplateName-" + nameplate.modelData.id
+                    objectName: nameplate.shown ? "nameplateName-" + nameplate.modelData.id : ""
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: 1
                     visible: nameplate.showName
@@ -1467,7 +1482,7 @@ View3D {
                     radius: 3
                     color: "#334155"
                     Rectangle {
-                        objectName: "nameplateHp-" + nameplate.modelData.id
+                        objectName: nameplate.shown ? "nameplateHp-" + nameplate.modelData.id : ""
                         width: parent.width * nameplate.ratio
                         height: parent.height
                         radius: parent.radius

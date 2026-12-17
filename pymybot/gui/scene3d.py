@@ -15,7 +15,7 @@ import math
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QMetaObject, QObject, Qt, QTimer, QUrl, Slot
+from PySide6.QtCore import Property, QMetaObject, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QQuaternion, QVector3D
 from PySide6.QtWidgets import QLabel, QStackedLayout, QVBoxLayout, QWidget
 
@@ -100,6 +100,55 @@ class _SurfaceFactory(QObject):
         return self.meshes[key]
 
 
+class _InstanceTransform(QObject):
+    """One instance's part transforms, notifying QML only when its pose moves."""
+
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._parts = {}
+        self._revision = 0
+
+    @Property("quint64", notify=changed)
+    def revision(self):
+        return self._revision
+
+    @Slot(str, result="QVariantMap")
+    def part(self, part_id):
+        return self._parts.get(part_id)
+
+    def update(self, parts):
+        if parts == self._parts:
+            return False
+        self._parts = parts
+        self._revision += 1
+        self.changed.emit()
+        return True
+
+
+class _InstanceTransformStore(QObject):
+    """Per-instance channels so one moving instance never invalidates the rest."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._items = {}
+
+    @Slot(str, result=QObject)
+    def instance(self, ident):
+        return self._items.get(ident)
+
+    def ensure(self, ident):
+        item = self._items.get(ident)
+        if item is None:
+            item = _InstanceTransform(self)
+            self._items[ident] = item
+        return item
+
+    def update(self, ident, parts):
+        return self.ensure(ident).update(parts)
+
+
 def _scene_parts(parts, *, has_legs=False, skip_floor=True):
     """Turn the scene's part table into the list the view draws.
 
@@ -150,6 +199,8 @@ _FOLLOW_ALPHA = 0.25
 _FOLLOW_SNAP_MM = 2000.0
 # Stop shaving sub-millimetre tails; rounding here keeps the pushed value stable.
 _FOLLOW_EPS_MM = 0.5
+# Cache key for instances whose part transforms depend on the simulation clock.
+_TIME_ANIMATED = object()
 
 
 def _articulated_transforms(parts, state, *, offset=(0.0, 0.0, 0.0)):
@@ -483,6 +534,11 @@ class RobotScene3D(QWidget):
         self._stand_height = 0.12
         self._pose_height = None
         self._scene_scale = 1.0
+        self._set_root = None
+        self._set_cache = {}
+        self._instance_transform_store = None
+        self._instance_transforms = {}
+        self._instance_transform_keys = {}
         if _use_3d():
             try:
                 from PySide6.QtQuickWidgets import QQuickWidget
@@ -522,13 +578,32 @@ class RobotScene3D(QWidget):
             self._activity_timer.start(duration_ms)
 
     # -- state feed API ----------------------------------------------------
+    @staticmethod
+    def _same_value(previous, value):
+        if previous is value:
+            return True
+        try:
+            return bool(previous == value)
+        except Exception:
+            return False
+
     def _set(self, name, value):
         if self.canvas is None:
             return False
         root = self.canvas.rootObject()
         if root is None:
             return False
+        if root is not self._set_root:
+            self._set_root = root
+            self._set_cache = {}
+        cache = self._set_cache
+        # Unchanged snapshots must not touch QML: every write re-evaluates
+        # bindings, and at 30 Hz over a whole scene that is the frame cost.
+        if (not isinstance(value, QObject) and name in cache
+                and self._same_value(cache[name], value)):
+            return True
         root.setProperty(name, value)
+        cache[name] = value
         return True
 
     def camera_direction(self):
@@ -819,13 +894,27 @@ class RobotScene3D(QWidget):
                 value = 0.0
             ok = self._set(name, value) and ok
         angles = state.get("instance_joints") or {}
-        transforms = {}
-        for item in scene.get("instances", ()):
-            nodes = item.get("articulatedParts") or item.get("restParts") or ()
-            if item.get("articulatedParts") or any(node.get("sway") for node in nodes):
-                transforms[item["id"]] = _articulated_transforms(
-                    nodes, {"joints": angles.get(item["id"]), "t": state.get("t", 0.0)})
-        ok = self._set("instancePartTransforms", transforms) and ok
+        store = self._instance_transform_store
+        if store is not None:
+            for item in scene.get("instances", ()):
+                nodes = item.get("articulatedParts") or item.get("restParts") or ()
+                animated = any(node.get("sway") for node in nodes)
+                if not (item.get("articulatedParts") or animated):
+                    continue
+                ident = item["id"]
+                joints = angles.get(ident)
+                key = _TIME_ANIMATED if animated else (
+                    tuple(joints) if isinstance(joints, (list, tuple)) else None)
+                # A static rig whose joints did not move needs neither a
+                # recompute nor a QML write; only the moving instance notifies.
+                if (not animated and ident in self._instance_transforms
+                        and self._instance_transform_keys.get(ident) == key):
+                    continue
+                parts = _articulated_transforms(
+                    nodes, {"joints": joints, "t": state.get("t", 0.0)})
+                self._instance_transform_keys[ident] = key
+                self._instance_transforms[ident] = parts
+                store.update(ident, parts)
         auras = list(state.get("auras") or [])
         ok = self._set("auras", auras) and ok
         primary_aura = next((aura.get("id", "") for aura in auras
@@ -880,6 +969,17 @@ class RobotScene3D(QWidget):
         ok = self._set("sceneProps", _scene_props(scene.get("props"))) and ok
         ok = self._set("sceneParts",
                            _scene_parts(scene.get("parts"), has_legs=bool(legs))) and ok
+        old_store = self._instance_transform_store
+        store = _InstanceTransformStore(self)
+        for item in scene.get("instances") or ():
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                store.ensure(item["id"])
+        self._instance_transform_store = store
+        self._instance_transforms = {}
+        self._instance_transform_keys = {}
+        ok = self._set("instanceTransformStore", store) and ok
+        if old_store is not None:
+            old_store.deleteLater()
         ok = self._set("sceneInstances", _scene_instances(scene.get("instances"))) and ok
         if scene.get("cameraDistance") is not None:
             ok = self._set("cameraDistance",

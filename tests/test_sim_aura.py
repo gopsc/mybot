@@ -42,9 +42,9 @@ def test_aura_spec_defaults_and_fuxi_model_config():
             defaults.color, defaults.intensity) == (10.0, 4.0, 0.8, "amber", 2.0)
     assert (defaults.interval, defaults.heal, defaults.damage) == (0.0, 0.0, 0.0)
     spec = load_world_spec(DEMO / "sim_fuxi" / "fuxi.toml")
-    assert spec.aura == AuraSpec(delay=10.0, duration=4.0, radius=1.4,
-                                 color="amber", intensity=3.2,
-                                 interval=10.0, heal=20.0, damage=10.0)
+    assert spec.aura == AuraSpec(delay=5.0, duration=4.0, radius=1.6,
+                                 color="amber", intensity=4.4,
+                                 interval=10.0, heal=40.0, damage=10.0)
 
 
 @pytest.mark.parametrize(("body", "field"), [
@@ -73,7 +73,7 @@ def test_aura_hex_color_is_normalised_and_partial_table_uses_defaults():
     assert spec.aura.radius == 0.8
 
 
-def test_scene_primary_fuxi_releases_aura_after_ten_seconds():
+def test_scene_primary_fuxi_releases_aura_after_its_delay():
     rig, _spec = _scene(_scene_text('''\
 [[instances]]
 id = "fuxi"
@@ -84,7 +84,7 @@ yaw_deg = 90
     world = rig.world
     assert "auras" not in world.snapshot()
 
-    world.step(9.99)
+    world.step(4.99)
     assert "auras" not in world.snapshot()
     world.step(0.02)
     active = world.snapshot()["auras"]
@@ -94,8 +94,8 @@ yaw_deg = 90
     assert aura["x"] == pytest.approx(1.2)
     assert aura["z"] == pytest.approx(-0.5)
     assert aura["y"] == pytest.approx(0.845, abs=0.05)
-    assert aura["radius"] == pytest.approx(1.4)
-    assert aura["intensity"] == pytest.approx(3.2)
+    assert aura["radius"] == pytest.approx(1.6)
+    assert aura["intensity"] == pytest.approx(4.4)
     assert aura["progress"] == pytest.approx(0.0025, abs=0.003)
     assert aura["color"] == "#ffbe5a"
     assert (aura["r"], aura["g"], aura["b"]) == pytest.approx(
@@ -104,7 +104,7 @@ yaw_deg = 90
     world.step(0.99)
     assert world.snapshot()["auras"][0]["progress"] == pytest.approx(0.25, abs=0.01)
     world.step(3.1)
-    assert world.t > 14.0
+    assert world.t > 9.0
     assert "auras" not in world.snapshot()
 
 
@@ -150,8 +150,8 @@ aura = { delay = 0.0, duration = 100.0, intensity = 0.0 }
     active = {item["id"]: item for item in world.snapshot()["auras"]}
     assert set(active) == {"fuxi-default", "fuxi-early"}
     default = active["fuxi-default"]
-    assert default["radius"] == pytest.approx(1.4)
-    assert default["intensity"] == pytest.approx(3.2)
+    assert default["radius"] == pytest.approx(1.6)
+    assert default["intensity"] == pytest.approx(4.4)
     assert default["color"] == "#ffbe5a"
     assert default["progress"] == pytest.approx(0.125)
     assert active["fuxi-early"]["progress"] == pytest.approx(0.17)
@@ -179,11 +179,11 @@ position = [1.0, 0.0, 0.0]
     ]
     for text in cases:
         first, spec = _scene(text)
-        first.world.step(10.1)
+        first.world.step(5.1)
         assert first.world.snapshot().get("auras")
         second = build_rig_from_spec(spec)
         assert "auras" not in second.world.snapshot()
-        second.world.step(9.99)
+        second.world.step(4.99)
         assert "auras" not in second.world.snapshot()
 
 
@@ -192,6 +192,8 @@ def test_standalone_model_aura_and_root_motion():
     world = rig.world
     world.command_velocity(forward=0.5, right=0.0, step_distance=None)
     world.step(10.2)
+    assert world.x == pytest.approx(5.1, abs=0.02)
+    world.t = 15.2
     active = world.snapshot().get("auras")
     assert active and len(active) == 1
     aura = active[0]
@@ -199,11 +201,10 @@ def test_standalone_model_aura_and_root_motion():
     assert aura["progress"] == pytest.approx(0.05, abs=0.001)
     assert aura["x"] == pytest.approx(world.x, abs=1e-4)
     assert aura["z"] == pytest.approx(world.z, abs=1e-4)
-    assert world.x == pytest.approx(5.1, abs=0.02)
-    # The model default is a one-shot trigger ending after its duration.
-    world.t = 11.0
+    # Periodic aura: each visible window lasts its duration.
+    world.t = 16.0
     assert world.snapshot()["auras"][0]["progress"] == pytest.approx(0.25)
-    world.t = 14.0
+    world.t = 19.0
     assert "auras" not in world.snapshot()
 
 
@@ -274,7 +275,7 @@ position = [0.0, 0.0, -1.2]
     assert hp() == {"hero": 50.0, "fuxi": 140.0,
                     "spider-in": 80.0, "spider-out": 80.0}
     world.step(0.02)  # first pulse at t=1.0
-    assert hp() == {"hero": 65.0, "fuxi": 150.0,
+    assert hp() == {"hero": 65.0, "fuxi": 155.0,
                     "spider-in": 70.0, "spider-out": 80.0}
     assert world._last_attackers["spider-in"] == "fuxi"
     active = world.snapshot()["auras"]
@@ -282,11 +283,11 @@ position = [0.0, 0.0, -1.2]
     assert active[0]["progress"] == pytest.approx(0.005, abs=0.01)
 
     world.step(3.49)  # t=4.5, between pulses and outside the 2 s halo
-    assert hp() == {"hero": 65.0, "fuxi": 150.0,
+    assert hp() == {"hero": 65.0, "fuxi": 155.0,
                     "spider-in": 70.0, "spider-out": 80.0}
     assert "auras" not in world.snapshot()
     world.step(0.51)  # t=5.01, second pulse
-    assert hp() == {"hero": 80.0, "fuxi": 150.0,
+    assert hp() == {"hero": 80.0, "fuxi": 170.0,
                     "spider-in": 60.0, "spider-out": 80.0}
 
     # A dead caster stops both the aura and its pulses.

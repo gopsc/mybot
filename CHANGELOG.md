@@ -160,6 +160,15 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **3D 场景每帧刷新优化（多物体卡顿）。** `scene3d.py` 与
+  `robot_scene.qml`：`_set()` 缓存上次写入值，未变化的快照属性不再反复
+  触碰 QML；实例部件变换改为每实例独立通道（`instanceTransformStore`，
+  按 `revision` 订阅并只传递单部件变换），移动的实例只通知自己的部件，
+  静态且无 `sway`、关节未变的实例跳过重算；铭牌层从每帧重建 `Repeater`
+  委托改为 64 个固定槽位复用 Item，仅更新槽位数据。离屏基准下当前
+  16 只蜘蛛与全队伍场景 `set_scene` 从约 46 ms/帧降到约 4–6 ms/帧。
+  同步更新光环测试中的伏羲新数值与周期，并补充属性去重、单实例通道与
+  铭牌复用回归测试。
 - **Portable `.mybot/dnfs.toml` discovery.** `dnfs.toml` is now also found in
   the `.mybot` runtime root beside the executable/script/checkout (not only as
   a bare file beside them or under `~/.mybot`). A configured `dnfs_config` path
