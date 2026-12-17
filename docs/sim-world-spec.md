@@ -200,7 +200,7 @@ stats = { max_hp = 50.0 }   # attack 仍继承模型的 14.0
   targets = 1      # 1–16，默认 1（只打最靠前/最近的敌人）
   damage = 18.0    # ≥0；省略时使用 [stats].attack
   ```
-  实例上同样可写 `attack = { range = 0.8 }` 局部合并。攻击时间线推进到命中时刻（约 0.42 s，突刺前冲顶点）时结算一次：以攻击者朝向（模型 +Z）为前方，筛出攻击者阵营的存活敌人（`human`/`npc` 的敌人是 `monster`，`monster` 的敌人是 `human`/`npc`），取水平距离不超过 `range` 且位于 `arc` 前方扇形内、按距离最近的前 `targets` 个目标，各自扣减 `damage`（生命钳制到 0，归零即 `alive = false`）。同一次突刺只结算一次；死亡怪物不再追击、不作为后续目标，3D 名牌随 `alive = false` 隐藏。伤害变化写入 `snapshot().actors`，并触发 `serve.py` 的 `sim.state` 推送更新血条。
+  实例上同样可写 `attack = { range = 0.8 }` 局部合并。攻击时间线推进到命中时刻（约 0.42 s，突刺前冲顶点）时结算一次：以攻击者朝向（模型 +Z）为前方，筛出攻击者阵营的存活敌人（`human`/`npc` 的敌人是 `monster`，`monster` 的敌人是 `human`/`npc`），取水平距离不超过 `range` 且位于 `arc` 前方扇形内、按距离最近的前 `targets` 个目标，各自扣减 `damage`（生命钳制到 0，归零即 `alive = false`）。同一次突刺只结算一次；死亡怪物不再追击、不作为后续目标，3D 名牌随 `alive = false` 隐藏，模型以纯视觉动画向侧面翻滚约 88° 倒下并抬升到贴地位置（实例与主实例蜘蛛均支持，非物理刚体效果）。伤害变化写入 `snapshot().actors`，并触发 `serve.py` 的 `sim.state` 推送更新血条。
 - 省略 `display_name` 时回退到内置中文映射（`wayfarer-hero` → 游侠、`fuxi` → 伏羲、`sim-spider` → 机关蛛），其余回退到模型 `name`（纯几何零件模型回退到实例 id），因此旧版 dnfs 缓存里的模型也能显示中文名；`[stats]` 省略时旧版缓存里的上述三个模型回退到演示数值（游侠 120/18、伏羲 150/14、机关蛛 80/8），其他模型为 `max_hp = 100.0`、`attack = 0.0`；`[attack]` 省略时使用默认 `range = 1.2`、`arc = 90`、`targets = 1`、`damage` 取 `stats.attack`。`role = "prop"` 的实例不会进入 `snapshot().actors`，也不显示头顶名牌。
 - 运行状态的当前生命归 `SimWorld` 所有（初始等于 `max_hp`），TOML 不保存可变状态。`SimWorld.set_actor_hp(ident, hp)` 将当前值钳制到 `[0, max_hp]`，`hp = 0` 即 `alive = false`；后续战斗/受击流程可在此基础上扣血。
 - 快照顶层在存在可见角色时追加 `actors` 数组（bounded，最多主实例 + 32 个实例）：每项含 `id`、`name`、`role`、`primary`、`position`（世界米，地面基准）、`height`（模型可见高度米，含缩放）、`max_hp`、`hp`、`attack`、`alive`。位置对结构化实例/主实例每 tick 从各自 `SimWorld` 读取，静态 NPC 使用实例摆放位置。`serve.py` 的 `sim.state` 变更检测 key 已纳入 `actors`，掉血/移动/改名都会触发推送。

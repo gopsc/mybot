@@ -161,6 +161,17 @@ View3D {
         }
         return null
     }
+    readonly property bool primaryDeadMonster: view.primaryActor !== null
+        && view.primaryActor.role === "monster" && view.primaryActor.alive === false
+    readonly property var deadMonsters: {
+        var map = ({})
+        for (var i = 0; i < view.nameplates.length; ++i) {
+            var actor = view.nameplates[i]
+            if (actor && actor.role === "monster" && actor.alive === false)
+                map[actor.id] = true
+        }
+        return map
+    }
     function nameplatePoint(actor) {
         // Touch the camera/scene properties so the projection binding updates
         // when the orbit, zoom, viewport or followed body moves.
@@ -438,8 +449,17 @@ View3D {
         id: robot
         visible: view.sceneLegs.length > 0 && !view.articulatedPrimary
         objectName: "robotRoot"
-        position: Qt.vector3d(view.bodyX, view.bodyLift, view.bodyZ)
+        readonly property bool deadMonster: view.primaryDeadMonster
+        property real deathTilt: deadMonster ? 88 : 0
+        Behavior on deathTilt {
+            NumberAnimation { duration: 420; easing.type: Easing.OutCubic }
+        }
+        position: Qt.vector3d(view.bodyX,
+                              view.bodyLift + Math.sin(deathTilt * Math.PI / 180)
+                                              * 173 * view.primaryScale,
+                              view.bodyZ)
         rotation: Quaternion.fromEulerAngles(view.bodyPitch, view.bodyYaw, view.bodyRoll)
+                  .times(Quaternion.fromEulerAngles(0, 0, robot.deathTilt))
         // The pod and gimbal are decorations relative to the chassis centre.
         readonly property real originY: 0
 
@@ -1111,11 +1131,25 @@ View3D {
             scale: Qt.vector3d(modelData.scale, modelData.scale, modelData.scale)
             readonly property var pose: Object.prototype.hasOwnProperty.call(view.instancePoses, modelData.id)
                                          ? view.instancePoses[modelData.id] : null
-            position: pose ? view.propPosition(pose.position[0], pose.position[1], pose.position[2])
-                           : view.propPosition(modelData.px, modelData.py, modelData.pz)
-            rotation: pose ? Qt.quaternion(pose.quat[0], pose.quat[1], pose.quat[2], pose.quat[3])
-                           : Qt.quaternion(Math.cos(modelData.yaw * Math.PI / 360), 0,
-                                           Math.sin(modelData.yaw * Math.PI / 360), 0)
+            readonly property var basePosition: pose
+                                                 ? pose.position
+                                                 : [modelData.px, modelData.py, modelData.pz]
+            readonly property var baseRotation: pose
+                                                ? Qt.quaternion(pose.quat[0], pose.quat[1],
+                                                                pose.quat[2], pose.quat[3])
+                                                : Qt.quaternion(Math.cos(modelData.yaw * Math.PI / 360), 0,
+                                                                Math.sin(modelData.yaw * Math.PI / 360), 0)
+            readonly property bool deadMonster: !!view.deadMonsters[modelData.id]
+            property real deathTilt: deadMonster ? 88 : 0
+            Behavior on deathTilt {
+                NumberAnimation { duration: 420; easing.type: Easing.OutCubic }
+            }
+            position: Qt.vector3d(basePosition[0] * 1000,
+                                  basePosition[1] * 1000
+                                  + Math.sin(deathTilt * Math.PI / 180)
+                                    * 173 * modelData.scale,
+                                  basePosition[2] * 1000)
+            rotation: baseRotation.times(Quaternion.fromEulerAngles(0, 0, instanceRoot.deathTilt))
             Repeater3D {
                 model: instanceRoot.modelData.parts
                 delegate: ScenePart { auraId: instanceRoot.modelData.id }

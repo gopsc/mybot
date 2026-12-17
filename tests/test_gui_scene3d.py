@@ -1181,3 +1181,61 @@ def test_qml_hero_strike_effects_follow_the_attack_timeline(monkeypatch):
     finally:
         view.close()
         root.deleteLater()
+
+
+def test_qml_dead_spider_monster_lies_down(monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtTest import QTest
+
+    from pymybot.gui.scene3d import _QML, RobotScene3D
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import parse_world_spec
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    root_dir = Path(__file__).resolve().parents[1]
+    scene = ('spec_version = 1\nname = "dead-spider"\nprimary = "hero"\n'
+             '[[instances]]\nid = "hero"\nmodel = "sim_hero/hero.toml"\n'
+             'position = [0.0, 0.0, 0.0]\nscale = 1.0\n'
+             '[[instances]]\nid = "target-front"\n'
+             'model = "sim_spider/spider_world.toml"\n'
+             'position = [0.0, 0.0, 0.9]\n')
+    spec = parse_world_spec(
+        scene, model_resolver=lambda path: (root_dir / "demos" / path).read_bytes())
+    rig = build_rig_from_spec(spec)
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    root.setProperty("width", 640)
+    root.setProperty("height", 480)
+    view = RobotScene3D()
+    monkeypatch.setattr(view, "_set", root.setProperty)
+    try:
+        assert view.set_scene(rig.snapshot())
+        QTest.qWait(30)
+        spider = root.findChild(QObject, "target-front")
+        assert spider is not None
+        assert spider.property("deadMonster") is False
+        assert spider.property("deathTilt") == pytest.approx(0.0)
+        before_pos = spider.property("position")
+        before_rot = spider.property("rotation")
+
+        rig.world.set_actor_hp("target-front", 0.0)
+        assert view.set_scene(rig.snapshot())
+        QTest.qWait(30)
+        assert spider.property("deadMonster") is True
+        QTest.qWait(600)
+        assert spider.property("deathTilt") == pytest.approx(88.0)
+        after_pos = spider.property("position")
+        assert after_pos.y() > before_pos.y() + 100.0
+        after_rot = spider.property("rotation")
+        assert abs(after_rot.z()) > 0.5
+        assert abs(after_rot.scalar() - before_rot.scalar()) > 0.1
+    finally:
+        view.close()
+        root.deleteLater()
