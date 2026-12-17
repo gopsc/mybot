@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import os
+import struct
 from pathlib import Path
 
 from PySide6.QtCore import Property, QMetaObject, QObject, Qt, QTimer, QUrl, Signal, Slot
@@ -205,6 +206,102 @@ _TIME_ANIMATED = object()
 # sampling. On a crowded scene, eyes, ornaments and tiny joint pieces are most
 # of the draw calls yet contribute nothing visible to the shadow map.
 _PART_SHADOW_MIN_M = 0.04
+
+# One QtQuick3D instance table entry: three affine rows (m00,m01,m02,tx;
+# m10,m11,m12,ty; m20,m21,m22,tz), an RGBA tint (white keeps the shared
+# material's own colour) and four custom floats the standard shader ignores.
+_INSTANCE_ENTRY = struct.Struct("<20f")
+_WHITE_TINT = (1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+
+_INSTANCING_CLASS = None
+
+
+def _instancing_class():
+    """Lazily import QQuick3DInstancing so headless installs stay importable."""
+    global _INSTANCING_CLASS
+    if _INSTANCING_CLASS is None:
+        try:
+            from PySide6.QtQuick3D import QQuick3DInstancing
+        except ImportError:  # pragma: no cover - QtQuick3D is a GUI dependency
+            return None
+
+        class _InstanceBatch(QQuick3DInstancing):
+            """One batch's instance buffer; rewritten only when its parts move."""
+
+            def __init__(self, parent=None):
+                super().__init__(parent)
+                self._buffer = b""
+                self._count = 0
+
+            def getInstanceBuffer(self):
+                return (self._buffer, self._count)
+
+            def set_buffer(self, data, count):
+                if data == self._buffer and count == self._count:
+                    return False
+                self._buffer = data
+                self._count = count
+                self.markDirty()
+                return True
+
+        _INSTANCING_CLASS = _InstanceBatch
+    return _INSTANCING_CLASS
+
+
+def _quat_rotation(q):
+    """3x3 rotation rows from a [w, x, y, z] quaternion, column-vector form."""
+    w, x, y, z = (float(v) for v in q)
+    xx, yy, zz = x * x, y * y, z * z
+    xy, xz, yz = x * y, x * z, y * z
+    wx, wy, wz = w * x, w * y, w * z
+    return ((1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)),
+            (2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)),
+            (2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)))
+
+
+def _affine_from_trs(pos, quat, scale):
+    """Row-major affine 3x4 ``(m00,m01,m02,tx, ...)`` from position/quat/scale."""
+    (r0, r1, r2) = _quat_rotation(quat)
+    sx, sy, sz = (float(v) for v in scale)
+    tx, ty, tz = (float(v) for v in pos)
+    return (r0[0] * sx, r0[1] * sy, r0[2] * sz, tx,
+            r1[0] * sx, r1[1] * sy, r1[2] * sz, ty,
+            r2[0] * sx, r2[1] * sy, r2[2] * sz, tz)
+
+
+def _affine_mul(a, b):
+    """Compose two affine 3x4 matrices: ``a`` applied after ``b`` in world."""
+    a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11 = a
+    b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11 = b
+    return (a0 * b0 + a1 * b4 + a2 * b8, a0 * b1 + a1 * b5 + a2 * b9,
+            a0 * b2 + a1 * b6 + a2 * b10, a0 * b3 + a1 * b7 + a2 * b11 + a3,
+            a4 * b0 + a5 * b4 + a6 * b8, a4 * b1 + a5 * b5 + a6 * b9,
+            a4 * b2 + a5 * b6 + a6 * b10, a4 * b3 + a5 * b7 + a6 * b11 + a7,
+            a8 * b0 + a9 * b4 + a10 * b8, a8 * b1 + a9 * b5 + a10 * b9,
+            a8 * b2 + a9 * b6 + a10 * b10, a8 * b3 + a9 * b7 + a10 * b11 + a11)
+
+
+def _instance_root_affine(px, py, pz, yaw_deg, scale, pose, attack):
+    """World affine for one instance root, including its attack lunge rig."""
+    if isinstance(pose, dict) and pose.get("position") is not None:
+        position = pose["position"]
+        quat = pose.get("quat") or (1.0, 0.0, 0.0, 0.0)
+    else:
+        position = (px, py, pz)
+        half = math.radians(float(yaw_deg)) / 2.0
+        quat = (math.cos(half), 0.0, math.sin(half), 0.0)
+    s = float(scale)
+    root = _affine_from_trs((float(position[0]) * 1000.0,
+                             float(position[1]) * 1000.0,
+                             float(position[2]) * 1000.0), quat, (s, s, s))
+    if attack:
+        pitch = math.radians(float(attack.get("pitch", 0.0))) / 2.0
+        lunge = float(attack.get("lunge", 0.0))
+        lift = float(attack.get("lift", 0.0))
+        root = _affine_mul(root, _affine_from_trs(
+            (0.0, lift, -lunge), (math.cos(pitch), math.sin(pitch), 0.0, 0.0),
+            (1.0, 1.0, 1.0)))
+    return root
 
 
 def _articulated_transforms(parts, state, *, offset=(0.0, 0.0, 0.0)):
@@ -547,6 +644,21 @@ class RobotScene3D(QWidget):
         self._instance_transform_store = None
         self._instance_transforms = {}
         self._instance_transform_keys = {}
+        # GPU instance batches for live non-emissive instances.
+        self._inst_part_defs = {}
+        self._inst_local = {}
+        self._inst_local_rev = {}
+        self._inst_world = {}
+        self._inst_frame = {}
+        self._inst_batch_indices = {}
+        self._inst_batches = []
+        self._inst_batch_objects = []
+        self._inst_scales = {}
+        self._inst_base = {}
+        self._inst_spider_rig = {}
+        self._instanced_ids = {}
+        self._inst_live = set()
+        self._inst_dirty_all = False
         if _use_3d():
             try:
                 from PySide6.QtQuickWidgets import QQuickWidget
@@ -923,6 +1035,7 @@ class RobotScene3D(QWidget):
                 self._instance_transform_keys[ident] = key
                 self._instance_transforms[ident] = parts
                 store.update(ident, parts)
+                self._update_instance_local(ident, parts)
         auras = list(state.get("auras") or [])
         ok = self._set("auras", auras) and ok
         primary_aura = next((aura.get("id", "") for aura in auras
@@ -941,6 +1054,7 @@ class RobotScene3D(QWidget):
                 continue
             monster_attacks[str(entry["id"])] = _monster_attack_pose(progress)
         ok = self._set("monsterAttacks", monster_attacks) and ok
+        ok = self._update_instance_batches(state, monster_attacks) and ok
         ok = self._set("strikeActive", bool(strike)) and ok
         ok = self._set("strikeProgress", strike_progress if strike else 0.0) and ok
         ok = self._set("strikePhase", str(strike.get("phase", "")) if strike else "") and ok
@@ -990,7 +1104,11 @@ class RobotScene3D(QWidget):
         ok = self._set("instanceTransformStore", store) and ok
         if old_store is not None:
             old_store.deleteLater()
-        ok = self._set("sceneInstances", _scene_instances(scene.get("instances"))) and ok
+        instances = _scene_instances(scene.get("instances"))
+        # Install the instanced-id map and batches before sceneInstances so
+        # the instance shells are born knowing not to build per-part nodes.
+        ok = self._build_instance_batches(instances) and ok
+        ok = self._set("sceneInstances", instances) and ok
         if scene.get("cameraDistance") is not None:
             ok = self._set("cameraDistance",
                            float(scene["cameraDistance"]) * 1000.0) and ok
@@ -1005,6 +1123,217 @@ class RobotScene3D(QWidget):
         # last dragged to, which belongs to the previous world's scale.
         self._reset_view()
         return self._set("sceneOrder", scene.get("order") or []) and ok
+
+    def _build_instance_batches(self, instances):
+        """Group live-able non-emissive instance parts into GPU instance tables.
+
+        Each batch shares one geometry + material + shadow flag, so a crowd of
+        identical rigs (sixteen spiders) draws in a handful of calls instead of
+        hundreds of Model nodes. Emissive actors keep their per-part nodes and
+        materials; dead rigs drop out of the batches so the view's own per-part
+        nodes can play their fall/fold animation.
+        """
+        for obj in self._inst_batch_objects:
+            obj.deleteLater()
+        self._inst_batch_objects = []
+        self._inst_part_defs = {}
+        self._inst_local = {}
+        self._inst_local_rev = {}
+        self._inst_world = {}
+        self._inst_frame = {}
+        self._inst_batch_indices = {}
+        self._inst_batches = []
+        self._inst_scales = {}
+        self._inst_base = {}
+        self._inst_spider_rig = {}
+        self._inst_live = set()
+        self._instanced_ids = {}
+        batches = []
+        by_key = {}
+        part_defs = {}
+        batch_indices = {}
+        scales = {}
+        base = {}
+        spider_rig = {}
+        cls = _instancing_class()
+        if cls is not None:
+            for item in instances:
+                ident = item["id"]
+                parts = item.get("parts") or ()
+                # An aura actor's parts keep per-part emissive materials.
+                if any(part.get("emissive") for part in parts):
+                    continue
+                inst_scale = float(item.get("scale", 1.0))
+                defs = []
+                for part in parts:
+                    if not part.get("primitive"):
+                        continue
+                    sx = float(part.get("sx", 1.0))
+                    sy = float(part.get("sy", 1.0))
+                    sz = float(part.get("sz", 1.0))
+                    shape = part["primitive"]
+                    color = str(part.get("color") or "")
+                    texture = part.get("texture") or ""
+                    tile_width = float(part.get("tileWidth") or 0.0)
+                    cast = bool(part.get("castsShadow", True))
+                    if texture:
+                        # Tiling (UV repeats) is baked into the shared geometry
+                        # from the instance-scaled dimensions.
+                        size = (round(sx * inst_scale, 6), round(sy * inst_scale, 6),
+                                round(sz * inst_scale, 6))
+                        key = ("tex", shape, color, texture, round(tile_width, 6), size, cast)
+                    else:
+                        key = ("prim", shape, color, "", 0.0, None, cast)
+                    batch = by_key.get(key)
+                    if batch is None:
+                        batch = {
+                            "key": key, "index": len(batches),
+                            "primitive": shape, "color": color, "texture": texture,
+                            "tileWidth": tile_width,
+                            "sx": sx * inst_scale, "sy": sy * inst_scale,
+                            "sz": sz * inst_scale,
+                            "castsShadow": cast, "entries": [], "instancing": None,
+                        }
+                        by_key[key] = batch
+                        batches.append(batch)
+                    batch["entries"].append((ident, part["id"]))
+                    indices = batch_indices.setdefault(ident, [])
+                    if batch["index"] not in indices:
+                        indices.append(batch["index"])
+                    node_driven = "quat" in part
+                    quat = part.get("quat")
+                    local = _affine_from_trs(
+                        (float(part["px"]) * 1000.0, float(part["py"]) * 1000.0,
+                         float(part["pz"]) * 1000.0),
+                        quat if quat else (1.0, 0.0, 0.0, 0.0), (sx, sy, sz))
+                    defs.append({"id": part["id"], "node": node_driven,
+                                 "local": local, "sx": sx, "sy": sy, "sz": sz})
+                if defs:
+                    part_defs[ident] = defs
+                    scales[ident] = inst_scale
+                    base[ident] = (float(item.get("px", 0.0)), float(item.get("py", 0.0)),
+                                   float(item.get("pz", 0.0)), float(item.get("yaw", 0.0)))
+                    spider_rig[ident] = any(part.get("folded") for part in parts)
+        meta = []
+        for batch in batches:
+            # QQuick3DInstancing takes a QQuick3DObject parent or none; keep
+            # the Python reference so the buffer object outlives the call.
+            obj = cls()
+            batch["instancing"] = obj
+            self._inst_batch_objects.append(obj)
+            meta.append({
+                "id": str(batch["index"]), "primitive": batch["primitive"],
+                "color": batch["color"], "texture": batch["texture"],
+                "tileWidth": batch["tileWidth"], "sx": batch["sx"],
+                "sy": batch["sy"], "sz": batch["sz"],
+                "castsShadow": batch["castsShadow"], "instancing": obj,
+            })
+        self._inst_batches = batches
+        self._inst_part_defs = part_defs
+        self._inst_local = {ident: {part["id"]: part["local"] for part in defs}
+                            for ident, defs in part_defs.items()}
+        self._inst_local_rev = {ident: 0 for ident in part_defs}
+        self._inst_batch_indices = batch_indices
+        self._inst_scales = scales
+        self._inst_base = base
+        self._inst_spider_rig = spider_rig
+        # Optimistically treat every batched rig as live until the first
+        # update sees the actors; that keeps the instance shells from building
+        # QML part nodes for one frame and then tearing them down again.
+        self._inst_live = set(part_defs)
+        self._instanced_ids = {ident: True for ident in part_defs}
+        self._inst_dirty_all = True
+        ok = self._set("instancedIds", self._instanced_ids)
+        return self._set("instanceBatches", meta) and ok
+
+    def _update_instance_local(self, ident, transforms):
+        """Refresh one rig's per-part locals after its joints or sway changed."""
+        defs = self._inst_part_defs.get(ident)
+        if not defs:
+            return
+        local = self._inst_local.setdefault(ident, {})
+        for part in defs:
+            if not part["node"]:
+                continue
+            pose = transforms.get(part["id"])
+            if not pose:
+                continue
+            quat = pose.get("quat")
+            local[part["id"]] = _affine_from_trs(
+                pose["position"], quat if quat else (1.0, 0.0, 0.0, 0.0),
+                (part["sx"], part["sy"], part["sz"]))
+        self._inst_local_rev[ident] = self._inst_local_rev.get(ident, 0) + 1
+
+    def _update_instance_batches(self, state, monster_attacks):
+        """Rewrite only the instance buffers whose instances actually moved."""
+        if not self._inst_part_defs:
+            if self._instanced_ids:
+                self._instanced_ids = {}
+                return self._set("instancedIds", {})
+            return True
+        dead = set()
+        for actor in state.get("actors") or ():
+            if isinstance(actor, dict) and actor.get("alive") is False:
+                dead.add(str(actor.get("id") or ""))
+        live = {ident for ident in self._inst_part_defs if ident not in dead}
+        ok = True
+        dirty = set()
+        if self._inst_dirty_all:
+            self._inst_dirty_all = False
+            dirty.update(range(len(self._inst_batches)))
+        if live != self._inst_live:
+            for ident in live ^ self._inst_live:
+                dirty.update(self._inst_batch_indices.get(ident, ()))
+            self._inst_live = live
+            self._instanced_ids = {ident: True for ident in live}
+            ok = self._set("instancedIds", self._instanced_ids) and ok
+        poses = state.get("instance_world_poses") or {}
+        frame_cache = self._inst_frame
+        for ident in live:
+            px, py, pz, yaw = self._inst_base[ident]
+            pose = poses.get(ident)
+            attack = (monster_attacks.get(ident)
+                      if self._inst_spider_rig.get(ident) else None)
+            root = _instance_root_affine(px, py, pz, yaw, self._inst_scales[ident],
+                                         pose, attack)
+            frame_key = (root, self._inst_local_rev.get(ident, 0))
+            if frame_cache.get(ident) == frame_key:
+                continue
+            frame_cache[ident] = frame_key
+            local = self._inst_local.get(ident) or {}
+            world = {}
+            for part in self._inst_part_defs[ident]:
+                local_affine = local.get(part["id"])
+                if local_affine is not None:
+                    world[part["id"]] = _affine_mul(root, local_affine)
+            self._inst_world[ident] = world
+            dirty.update(self._inst_batch_indices.get(ident, ()))
+        for index in sorted(dirty):
+            ok = self._rebuild_instance_batch(self._inst_batches[index]) and ok
+        return ok
+
+    def _rebuild_instance_batch(self, batch):
+        live = self._inst_live
+        world = self._inst_world
+        pack = _INSTANCE_ENTRY.pack
+        chunks = []
+        count = 0
+        for ident, part_id in batch["entries"]:
+            if ident not in live:
+                continue
+            matrices = world.get(ident)
+            if matrices is None:
+                continue
+            matrix = matrices.get(part_id)
+            if matrix is None:
+                continue
+            chunks.append(pack(matrix[0], matrix[1], matrix[2], matrix[3],
+                               matrix[4], matrix[5], matrix[6], matrix[7],
+                               matrix[8], matrix[9], matrix[10], matrix[11],
+                               *_WHITE_TINT))
+            count += 1
+        batch["instancing"].set_buffer(b"".join(chunks), count)
+        return True
 
     def _apply_scene_pose(self, state, values, ok):
         # The gimbal rides the same state feed as the legs: a snapshot that

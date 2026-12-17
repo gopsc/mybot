@@ -1345,9 +1345,10 @@ def test_qml_dead_spider_monster_lies_down(monkeypatch, structured):
         assert spider is not None
         assert spider.property("deadMonster") is False
         assert spider.property("deathTilt") == pytest.approx(0.0)
-        palm = spider.findChild(QObject, "rest:rb.palm")
-        before_palm = palm.property("position")
-        before_orientation = palm.property("rotation")
+        # The live rig is GPU-instanced: no per-part QML model exists until it dies.
+        assert spider.property("useQmlParts") is False
+        assert "target-front" in view._instanced_ids
+        assert spider.findChild(QObject, "rest:rb.palm") is None
         before_pos = spider.property("position")
         before_rot = spider.property("rotation")
 
@@ -1355,6 +1356,14 @@ def test_qml_dead_spider_monster_lies_down(monkeypatch, structured):
         assert view.set_scene(rig.snapshot())
         QTest.qWait(30)
         assert spider.property("deadMonster") is True
+        assert spider.property("useQmlParts") is True
+        assert "target-front" not in view._instanced_ids
+        # The dead rig falls back to the view's part nodes so the fold/fall
+        # timeline can animate; capture its unfolded pose before it curls.
+        palm = spider.findChild(QObject, "rest:rb.palm")
+        assert palm is not None
+        before_palm = palm.property("position")
+        before_orientation = palm.property("rotation")
         QTest.qWait(200)
         assert 0 < palm.property("curl") < 1
         assert view.set_scene(rig.snapshot())
@@ -1370,8 +1379,13 @@ def test_qml_dead_spider_monster_lies_down(monkeypatch, structured):
         assert abs(after_rot.scalar() - before_rot.scalar()) > 0.1
         rig.world.set_actor_hp("target-front", 1.0)
         assert view.set_scene(rig.snapshot())
+        QTest.qWait(30)
+        spider = root.findChild(QObject, "target-front")
+        assert spider.property("deadMonster") is False
         assert spider.property("deathTilt") == pytest.approx(0.0)
-        assert palm.property("position") == before_palm
+        assert spider.property("useQmlParts") is False
+        assert "target-front" in view._instanced_ids
+        assert spider.findChild(QObject, "rest:rb.palm") is None
     finally:
         view.close()
         root.deleteLater()
@@ -1465,10 +1479,24 @@ def test_qml_instance_materials_share_and_small_parts_skip_shadows(monkeypatch):
         flags = {part["id"]: part["castsShadow"] for part in items["planter-a"]["parts"]}
         assert flags["pot"] and flags["leaf_a"]
         assert not flags["sensor_bme"] and not flags["sensor_bh1750"]
+        # The live planter is drawn from GPU instance batches, not QML nodes.
         planter = root.findChild(QObject, "planter-a")
-        assert planter.findChild(QObject, "pot").property("castsShadows")
-        assert not planter.findChild(QObject, "sensor_bme").property("castsShadows")
-        assert not planter.findChild(QObject, "sensor_bme").property("receivesShadows")
+        assert planter.property("useQmlParts") is False
+        assert planter.findChild(QObject, "pot") is None
+        batches = [batch for batch in view._inst_batches
+                   if any(ident == "planter-a" for ident, _ in batch["entries"])]
+        assert batches
+        by_part = {part_id: batch for batch in batches
+                   for ident, part_id in batch["entries"] if ident == "planter-a"}
+        assert by_part["pot"]["castsShadow"]
+        assert by_part["leaf_a"]["castsShadow"]
+        assert not by_part["sensor_bme"]["castsShadow"]
+        assert not by_part["sensor_bh1750"]["castsShadow"]
+        for batch in batches:
+            model = root.findChild(QObject, "instanceBatch-%d" % batch["index"])
+            assert model is not None
+            assert bool(model.property("castsShadows")) is batch["castsShadow"]
+            assert bool(model.property("receivesShadows")) is batch["castsShadow"]
         # Shared materials are cached once per colour/texture rather than
         # created per part; the aura actor keeps per-part emissive materials.
         shared = root.property("sharedMaterials").toVariant()
@@ -1478,6 +1506,92 @@ def test_qml_instance_materials_share_and_small_parts_skip_shadows(monkeypatch):
         fuxi = root.findChild(QObject, "fuxi")
         assert [child for child in fuxi.findChildren(QObject)
                 if "Material" in child.metaObject().className()]
+    finally:
+        view.close()
+        root.deleteLater()
+
+
+def test_instance_affine_matches_qt_table_rows():
+    """The Python world matrix must pack exactly like Qt's instance table."""
+    from PySide6.QtGui import QQuaternion, QVector3D
+    from PySide6.QtQuick3D import QQuick3DInstancing
+
+    from pymybot.gui.scene3d import _affine_from_trs, _affine_mul
+
+    _app()
+    rot = QQuaternion.fromEulerAngles(12.0, 95.0, -31.0)
+    pos = (120.0, -45.0, 310.0)
+    scale = (1.5, 2.0, 0.75)
+    entry = QQuick3DInstancing.calculateTableEntryFromQuaternion(
+        QVector3D(*pos), QVector3D(*scale), rot, "#ffffff")
+    expected = [value for row in (entry.row0, entry.row1, entry.row2)
+                for value in row.toTuple()]
+    local = _affine_from_trs(pos, (rot.scalar(), rot.x(), rot.y(), rot.z()), scale)
+    assert local == pytest.approx(expected, abs=1e-4)
+    parent = _affine_from_trs((10.0, 20.0, 30.0), (1.0, 0.0, 0.0, 0.0),
+                              (2.0, 2.0, 2.0))
+    composed = _affine_mul(parent, local)
+    assert composed[3] == pytest.approx(10.0 + 2.0 * 120.0)
+    assert composed[7] == pytest.approx(20.0 - 2.0 * 45.0)
+    assert composed[11] == pytest.approx(30.0 + 2.0 * 310.0)
+
+
+def test_gpu_instance_batches_merge_instances_and_skip_unchanged_uploads(monkeypatch):
+    """Identical rigs share one instance table; a still frame rewrites nothing."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    from pymybot.gui.scene3d import _QML, RobotScene3D
+    from pymybot.sim import build_rig_from_spec
+    from pymybot.world_spec import load_world_spec
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = _app()
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(_QML)))
+    assert component.isReady(), component.errorString()
+    root = component.create()
+    assert root is not None, component.errorString()
+    demo = Path(__file__).resolve().parents[1] / "demos"
+    rig = build_rig_from_spec(load_world_spec(demo / "multi_model_world.toml"))
+    view = RobotScene3D()
+    monkeypatch.setattr(view, "_set", root.setProperty)
+    try:
+        snapshot = rig.snapshot()
+        assert view.set_scene(snapshot)
+        app.processEvents()
+        # Two planters with the same parts land in shared batches.
+        merged = [batch for batch in view._inst_batches
+                  if {"planter-a", "planter-b"} <= {ident for ident, _ in batch["entries"]}]
+        assert merged
+        # Parts of one rig split across batches by geometry/colour, so each
+        # merged batch holds the matching part of both planters.
+        for batch in merged:
+            older = [ident for ident, _ in batch["entries"] if ident == "planter-a"]
+            newer = [ident for ident, _ in batch["entries"] if ident == "planter-b"]
+            assert older and len(older) == len(newer)
+        shared_parts = [ident for batch in merged for ident, _ in batch["entries"]
+                        if ident == "planter-a"]
+        assert len(shared_parts) == len(view._inst_part_defs["planter-a"]) == 7
+        # Every live non-emissive part appears in exactly one instance row.
+        expected = sum(len(parts) for ident, parts in view._inst_part_defs.items()
+                       if ident in view._inst_live)
+        rows = sum(batch["instancing"].getInstanceBuffer()[1]
+                   for batch in view._inst_batches)
+        assert rows == expected
+        assert "fuxi" not in view._instanced_ids
+        assert "planter-a" in view._instanced_ids
+        assert len([child for child in root.findChildren(QObject)
+                    if child.objectName().startswith("instanceBatch-")]) == len(view._inst_batches)
+        # An identical frame leaves every instance buffer untouched.
+        before = [batch["instancing"]._buffer for batch in view._inst_batches]
+        assert view.set_scene(snapshot)
+        app.processEvents()
+        assert [batch["instancing"]._buffer for batch in view._inst_batches] == before
+        for batch, old in zip(view._inst_batches, before):
+            assert batch["instancing"]._buffer is old
     finally:
         view.close()
         root.deleteLater()

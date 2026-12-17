@@ -160,6 +160,16 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **3D 场景 GPU 实例化合批。** `scene3d.py` 与 `robot_scene.qml`：普通实例
+  部件改由 `QQuick3DInstancing` 实例表绘制，按「图元/颜色/贴图（含平铺宽度与
+  实例缩放后的尺寸）/是否投射阴影」分组，每组共享一个 `geometry`、材质和
+  一个 `Model`（`instanceBatch-*`）；实例外壳不再为其创建每部件 QML 节点。
+  每帧只对位置、关节或 `sway` 发生变化的实例重算 `world` 矩阵，并仅重写
+  受影响的实例缓冲（内容未变时保留原缓冲对象）；带 `aura` 的实例与死亡后
+  需要播放倒地/蜷缩动画的实例仍回退到 QML 每部件节点。当前 16 只蜘蛛与
+  全队伍场景中，104 个批次 `Model` 替代约 687 个部件节点，QObject 总数由
+  4475 降到 2741，离屏 `set_scene` 约 5.4 ms/帧；补充矩阵打包、跨实例合批
+  与静止帧不重传缓冲等回归测试。
 - **3D 场景每帧刷新优化（多物体卡顿）。** `scene3d.py` 与
   `robot_scene.qml`：`_set()` 缓存上次写入值，未变化的快照属性不再反复
   触碰 QML；实例部件变换改为每实例独立通道（`instanceTransformStore`，

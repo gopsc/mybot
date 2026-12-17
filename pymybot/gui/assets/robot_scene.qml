@@ -151,6 +151,12 @@ View3D {
     property var instanceTransformStore: null
     property var monsterAttacks: ({})
     property var sceneInstances: []
+    // GPU instance batches for live non-emissive instances (one draw call per
+    // geometry+material) and the ids currently covered by them. Instances not
+    // listed here fall back to the per-part nodes below (aura actors, or a dead
+    // rig playing its fall/fold animation).
+    property var instanceBatches: []
+    property var instancedIds: ({})
     property var instancePoses: ({})
     property var auras: []
     property string primaryAuraId: ""
@@ -1326,6 +1332,8 @@ View3D {
                                                ? Number(attackPose.lift || 0) : 0
             readonly property real attackPitch: spiderRig && !deadMonster && attackPose
                                                 ? Number(attackPose.pitch || 0) : 0
+            // One per-instance boolean; batched instances draw no QML Models.
+            readonly property bool useQmlParts: !view.instancedIds[modelData.id]
             property SpiderFall fall: SpiderFall { dead: instanceRoot.deadMonster && instanceRoot.spiderRig }
             property real deathTilt: spiderRig ? fall.tilt : (deadMonster ? 88 : 0)
             Behavior on deathTilt {
@@ -1343,7 +1351,8 @@ View3D {
                 position: Qt.vector3d(0, instanceRoot.attackLift, -instanceRoot.attackLunge)
                 rotation: Quaternion.fromEulerAngles(instanceRoot.attackPitch, 0, 0)
                 Repeater3D {
-                    model: instanceRoot.modelData.parts.filter(part => !part.emissive)
+                    model: instanceRoot.useQmlParts
+                           ? instanceRoot.modelData.parts.filter(part => !part.emissive) : []
                     delegate: SharedScenePart {
                         foldProgress: {
                             if (!modelData.folded || !view.deadMonsters[modelData.instanceId]) return 0
@@ -1354,7 +1363,8 @@ View3D {
                     }
                 }
                 Repeater3D {
-                    model: instanceRoot.modelData.parts.filter(part => !!part.emissive)
+                    model: instanceRoot.useQmlParts
+                           ? instanceRoot.modelData.parts.filter(part => !!part.emissive) : []
                     delegate: ScenePart {
                         auraId: modelData.instanceId || ""
                         foldProgress: {
@@ -1366,6 +1376,30 @@ View3D {
                     }
                 }
             }
+        }
+    }
+
+    // Batched instance parts: each Model draws every live instance in its
+    // batch from a GPU instance table, carrying the world transform that
+    // instanceBatches' owner (scene3d.py) composes each snapshot.
+    Repeater3D {
+        id: instanceBatchRepeater
+        model: view.instanceBatches
+        delegate: Model {
+            required property var modelData
+            readonly property color lookColor: modelData.color.startsWith("#")
+                                                ? modelData.color : view.propColor(modelData.color)
+            objectName: "instanceBatch-" + modelData.id
+            source: modelData.texture ? "" : view.propSource(modelData.primitive)
+            geometry: modelData.texture && view.surfaceFactory && modelData.sx
+                      ? view.surfaceFactory.mesh(modelData.texture, modelData.primitive,
+                                                 Qt.vector3d(modelData.sx, modelData.sy, modelData.sz),
+                                                 modelData.tileWidth)
+                      : null
+            instancing: modelData.instancing
+            castsShadows: modelData.castsShadow !== false
+            receivesShadows: modelData.castsShadow !== false
+            materials: view.sharedPartMaterial(modelData, lookColor)
         }
     }
 
