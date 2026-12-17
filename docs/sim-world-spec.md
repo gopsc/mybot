@@ -194,7 +194,7 @@ stats = { max_hp = 50.0 }   # attack 仍继承模型的 14.0
 - 省略 `display_name` 时回退到内置中文映射（`wayfarer-hero` → 游侠、`fuxi` → 伏羲、`sim-spider` → 机关蛛），其余回退到模型 `name`（纯几何零件模型回退到实例 id），因此旧版 dnfs 缓存里的模型也能显示中文名；`[stats]` 省略时为 `max_hp = 100.0`、`attack = 0.0`。`role = "prop"` 的实例不会进入 `snapshot().actors`，也不显示头顶名牌。
 - 运行状态的当前生命归 `SimWorld` 所有（初始等于 `max_hp`），TOML 不保存可变状态。`SimWorld.set_actor_hp(ident, hp)` 将当前值钳制到 `[0, max_hp]`，`hp = 0` 即 `alive = false`；后续战斗/受击流程可在此基础上扣血。
 - 快照顶层在存在可见角色时追加 `actors` 数组（bounded，最多主实例 + 32 个实例）：每项含 `id`、`name`、`role`、`primary`、`position`（世界米，地面基准）、`height`（模型可见高度米，含缩放）、`max_hp`、`hp`、`attack`、`alive`。位置对结构化实例/主实例每 tick 从各自 `SimWorld` 读取，静态 NPC 使用实例摆放位置。`serve.py` 的 `sim.state` 变更检测 key 已纳入 `actors`，掉血/移动/改名都会触发推送。
-- 3D GUI 在 Qt 第三人称画面叠加 2D 名牌层：按 `role` 区分边框（`human` 天蓝、`npc` 琥珀、`monster` 红），显示 `display_name` 与按 `hp / max_hp` 缩放的绿色/橙色/红色血条；主实例（`primary = true`）的名牌层级最高，始终覆盖在其他角色名牌之上；锚点取 `(position.x, position.y + height + 0.08, position.z)` 并用 `View3D.mapFrom3DScene` 投影，随镜头环绕/缩放、跟随目标和实例移动刷新；`alive = false` 或移出视野时隐藏。Pillow 第一人称抓图不绘制名牌。
+- 3D GUI 在 Qt 第三人称画面叠加 2D 名牌层：按 `role` 区分边框（`human` 天蓝、`npc` 琥珀、`monster` 红），`human`/`npc` 显示 `display_name` 与按 `hp / max_hp` 缩放的绿色/橙色/红色血条，`monster` 只显示紧凑的红色血条、不显示名字；主实例（`primary = true`）的名牌层级最高，始终覆盖在其他角色名牌之上；锚点取 `(position.x, position.y + height + 0.08, position.z)` 并用 `View3D.mapFrom3DScene` 投影，随镜头环绕/缩放、跟随目标和实例移动刷新；`alive = false` 或移出视野时隐藏。Pillow 第一人称抓图不绘制名牌。
 
 ### 4.3 `[[joints]]`
 

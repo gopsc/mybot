@@ -1258,11 +1258,12 @@ View3D {
                 required property var modelData
                 readonly property vector3d anchor: view.nameplatePoint(modelData)
                 readonly property real ratio: view.nameplateHpRatio(modelData)
+                readonly property bool showName: modelData.role !== "monster"
                 objectName: "nameplate-" + modelData.id
                 // The player/main actor's nameplate always stays above the others.
                 z: modelData.primary ? 100 : 0
-                width: Math.max(64, nameplateName.implicitWidth + 18)
-                height: 32
+                width: showName ? Math.max(64, nameplateName.implicitWidth + 18) : 60
+                height: showName ? 32 : 18
                 x: anchor.x - width / 2
                 y: anchor.y - height
                 visible: modelData.alive !== false && anchor.z > 0
@@ -1280,7 +1281,8 @@ View3D {
                     objectName: "nameplateName-" + nameplate.modelData.id
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: 1
-                    text: nameplate.modelData.name
+                    visible: nameplate.showName
+                    text: nameplate.showName ? nameplate.modelData.name : ""
                     color: "#f8fafc"
                     font.pixelSize: 12
                     font.bold: true
@@ -1289,7 +1291,7 @@ View3D {
                 }
                 Rectangle {
                     x: 7
-                    y: 21
+                    y: nameplate.showName ? 21 : 6
                     width: parent.width - 14
                     height: 6
                     radius: 3

@@ -1031,7 +1031,16 @@ def test_qml_nameplates_project_actor_heads_and_hp_bars(monkeypatch):
             expected = 0.25 if ident == "spider" else 1.0
             assert plate.property("ratio") == pytest.approx(expected)
             assert 0 <= plate.x() <= 640 and 0 <= plate.y() <= 480
-            assert items["nameplateName-" + ident].property("text") == label
+            name = items["nameplateName-" + ident]
+            if ident == "spider":
+                # Monsters show only a compact health bar, no name text.
+                assert not name.isVisible()
+                assert name.property("text") == ""
+                assert plate.height() == pytest.approx(18)
+            else:
+                assert name.isVisible()
+                assert name.property("text") == label
+                assert plate.height() == pytest.approx(32)
         spider_hp = items["nameplateHp-spider"]
         assert spider_hp.width() == pytest.approx(
             (items["nameplate-spider"].width() - 14) * 0.25, abs=0.01)
