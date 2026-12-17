@@ -14,10 +14,10 @@ import time
 from dataclasses import dataclass, field, replace
 
 from .security import SecurityError, read_file
-from .world_spec import (ACTOR_DISPLAY_ROLES, MONSTER_TARGET_ROLES, AuraSpec, BindingSpec,
-                         BodyShape, CameraSpec, DeviceSpec, JointSpec, LegSpec, MonsterSpec,
-                         PhysicsSpec, PropSpec, StatsSpec, ViewSpec, WeatherSpec, WorldSpec,
-                         WorldSpecError, apply_structure, default_display_name,
+from .world_spec import (ACTOR_DISPLAY_ROLES, MONSTER_TARGET_ROLES, AttackSpec, AuraSpec,
+                         BindingSpec, BodyShape, CameraSpec, DeviceSpec, JointSpec, LegSpec,
+                         MonsterSpec, PhysicsSpec, PropSpec, StatsSpec, ViewSpec, WeatherSpec,
+                         WorldSpec, WorldSpecError, apply_structure, default_display_name,
                          validate_topology)
 
 MAX_JOINTS = 16
@@ -265,6 +265,10 @@ def _visual_attack_pose(t):
     return 0.0, 0.0, 0.0, 0.0, 0.0
 
 
+# Seconds into the strike timeline when the forward lunge lands its hit.
+_STRIKE_HIT_TIME = 0.42
+
+
 def _strike_phase(elapsed):
     if elapsed < 0.22:
         return "windup"
@@ -372,6 +376,7 @@ class _ActorState:
     name: str
     role: str
     stats: StatsSpec
+    attack: AttackSpec = field(default_factory=AttackSpec)
     world: "SimWorld | None" = None
     x: float = 0.0
     y: float = 0.0
@@ -525,6 +530,7 @@ class SimWorld:
     # Visual-only auxiliary animation state (never affects body motion).
     _visual_attack_crouch: bool = field(default=False, init=False, repr=False, compare=False)
     _visual_attack_elapsed: float | None = field(default=None, init=False, repr=False, compare=False)
+    _strike_hit_done: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         self._init_weather()
@@ -602,11 +608,16 @@ class SimWorld:
             crouch = min(left_knee, right_knee) > 0.08
             if crouch and not self._visual_attack_crouch:
                 self._visual_attack_elapsed = 0.0
+                self._strike_hit_done = False
             elif self._visual_attack_elapsed is not None:
                 if not crouch:
                     self._visual_attack_elapsed = None
                 else:
                     self._visual_attack_elapsed += span
+                    if (not self._strike_hit_done
+                            and self._visual_attack_elapsed >= _STRIKE_HIT_TIME):
+                        self._strike_hit_done = True
+                        self._resolve_strike_hits()
                     if self._visual_attack_elapsed >= _VISUAL_ATTACK_KEYS[-1][0]:
                         self._visual_attack_elapsed = None
             self._visual_attack_crouch = crouch
@@ -699,6 +710,58 @@ class SimWorld:
                     actor.hp = max(0.0, min(float(actor.stats.max_hp), value))
                     return actor.hp
         raise KeyError(ident)
+
+    def _actor_state(self, ident):
+        for actor in self._actor_states:
+            if actor.ident == ident:
+                return actor
+        return None
+
+    def _actor_world_pose(self, actor):
+        if actor.world is not None:
+            world = actor.world
+            with world._lock:
+                x, z = world.x, world.z
+                y = (world.y - world.shape.physics.stand_height
+                     if world.shape.legs else world.y)
+                return x, y, z, world.yaw
+        return actor.x, actor.y, actor.z, 0.0
+
+    def _resolve_strike_hits(self):
+        """Hit up to attack.targets enemies inside the attacker's front cone."""
+        attacker = next((actor for actor in self._actor_states if actor.primary), None)
+        if attacker is None:
+            return []
+        if attacker.role == "monster":
+            enemy_roles = ("human", "npc")
+        elif attacker.role in ("human", "npc"):
+            enemy_roles = ("monster",)
+        else:
+            return []
+        ax, _ay, az, yaw = self._actor_world_pose(attacker)
+        fx, fz = -math.sin(yaw), math.cos(yaw)
+        spec = attacker.attack
+        damage = float(spec.damage if spec.damage is not None else attacker.stats.attack)
+        candidates = []
+        for target in self._actor_states:
+            if target is attacker or target.role not in enemy_roles or target.hp <= 0.0:
+                continue
+            tx, _ty, tz, _tyaw = self._actor_world_pose(target)
+            dx, dz = tx - ax, tz - az
+            distance = math.hypot(dx, dz)
+            if distance > spec.range:
+                continue
+            if spec.arc < 360.0 and distance > 1e-9:
+                dot = (dx * fx + dz * fz) / distance
+                if dot + 1e-9 < math.cos(math.radians(spec.arc) * 0.5):
+                    continue
+            candidates.append((distance, target))
+        candidates.sort(key=lambda item: item[0])
+        hit = []
+        for _distance, target in candidates[:spec.targets]:
+            target.hp = max(0.0, float(target.hp) - max(0.0, damage))
+            hit.append(target.ident)
+        return hit
 
     def _actor_entries_locked(self):
         if not self._actor_states:
@@ -837,10 +900,15 @@ class SimWorld:
 
     def _monster_targets_locked(self):
         targets = []
-        if self.primary_id and self.primary_role in MONSTER_TARGET_ROLES:
+        state = self._actor_state(self.primary_id)
+        if (self.primary_id and self.primary_role in MONSTER_TARGET_ROLES
+                and (state is None or state.hp > 0.0)):
             targets.append((self.x, self.z))
         for item in self.instances:
             if item.role not in MONSTER_TARGET_ROLES:
+                continue
+            state = self._actor_state(item.id)
+            if state is not None and state.hp <= 0.0:
                 continue
             world = self.instance_worlds.get(item.id)
             if world is None:
@@ -857,6 +925,12 @@ class SimWorld:
         for agent in self._monster_agents:
             world, motion = agent.world, agent.motion
             if world is None or motion is None:
+                continue
+            agent_state = self._actor_state(agent.ident)
+            if agent_state is not None and agent_state.hp <= 0.0:
+                if agent.owns_hold:
+                    motion.hold()
+                    agent.owns_hold = False
                 continue
             with world._lock:
                 if not targets:
@@ -2112,7 +2186,8 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
         height = _view_height(view=spec.view) or float(spec.shape.physics.stand_height)
         actor_states.append(_ActorState(
             spec.primary or "primary", spec.display_name or default_display_name(spec.name),
-            spec.role, spec.stats, world=world, height=max(0.1, height), primary=True))
+            spec.role, spec.stats, attack=spec.attack, world=world,
+            height=max(0.1, height), primary=True))
     for item in spec.instances:
         if item.role not in ACTOR_DISPLAY_ROLES:
             continue
@@ -2123,13 +2198,13 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
                                               if item.source_spec is not None else None)
             height = _view_height(view=world_view)
             actor_states.append(_ActorState(
-                item.id, item.display_name, item.role, item.stats, world=child.world,
-                height=max(0.1, height * float(item.scale or 1.0))))
+                item.id, item.display_name, item.role, item.stats, attack=item.attack,
+                world=child.world, height=max(0.1, height * float(item.scale or 1.0))))
         else:
             height = (_view_height(view=item.source_spec.view)
                       if item.source_spec is not None else _view_height(parts=item.parts))
             actor_states.append(_ActorState(
-                item.id, item.display_name, item.role, item.stats,
+                item.id, item.display_name, item.role, item.stats, attack=item.attack,
                 x=float(item.position[0]), y=float(item.position[1]),
                 z=float(item.position[2]),
                 height=max(0.1, height * float(item.scale or 1.0))))
