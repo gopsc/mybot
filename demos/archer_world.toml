@@ -1,0 +1,87 @@
+# Showcase: Fuxi leads the formation; the archer stands a little behind him.
+spec_version = 1
+name = "fuxi-archer-companion"
+description = "Fuxi and a long-range archer companion against approaching monsters"
+primary = "hero"
+
+[view]
+background_color = "#302d35"
+camera_distance = 4.6
+camera_height = 0.72
+camera_pitch = -9.0
+
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.88, -0.05]
+yaw_deg = 180
+
+[[instances]]
+id = "fuxi"
+model = "sim_fuxi/fuxi.toml"
+position = [0.0, 0.0, 0.95]
+yaw_deg = 180
+scale = 0.25
+role = "npc"
+display_name = "伏羲"
+
+[[instances]]
+id = "archer"
+model = "sim_archer/archer.toml"
+structure = "sim_archer/archer_sim.sql"
+position = [-0.22, 0.0, 1.50]
+yaw_deg = 180
+scale = 0.25
+role = "npc"
+display_name = "弓手"
+collision_radius = 0.16
+stats = { max_hp = 100.0, attack = 18.0 }
+attack = { range = 8.0, arc = 150.0, targets = 1, damage = 18.0, accuracy = 0.95, min_accuracy = 0.20 }
+
+[[instances]]
+id = "archer-2"
+model = "sim_archer/archer.toml"
+structure = "sim_archer/archer_sim.sql"
+position = [0.22, 0.0, 1.50]
+yaw_deg = 180
+scale = 0.25
+role = "npc"
+display_name = "弓手"
+collision_radius = 0.16
+stats = { max_hp = 100.0, attack = 18.0 }
+attack = { range = 8.0, arc = 150.0, targets = 1, damage = 18.0, accuracy = 0.95, min_accuracy = 0.20 }
+
+[[instances]]
+id = "archer-3"
+model = "sim_archer/archer.toml"
+structure = "sim_archer/archer_sim.sql"
+position = [-0.55, 0.0, 1.18]
+yaw_deg = 180
+scale = 0.25
+role = "npc"
+display_name = "弓手"
+collision_radius = 0.16
+stats = { max_hp = 100.0, attack = 18.0 }
+attack = { range = 8.0, arc = 150.0, targets = 1, damage = 18.0, accuracy = 0.95, min_accuracy = 0.20 }
+
+[[instances]]
+id = "archer-4"
+model = "sim_archer/archer.toml"
+structure = "sim_archer/archer_sim.sql"
+position = [0.55, 0.0, 1.18]
+yaw_deg = 180
+scale = 0.25
+role = "npc"
+display_name = "弓手"
+collision_radius = 0.16
+stats = { max_hp = 100.0, attack = 18.0 }
+attack = { range = 8.0, arc = 150.0, targets = 1, damage = 18.0, accuracy = 0.95, min_accuracy = 0.20 }
+
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_sim.sql"
+position = [0.75, 0.12, -1.25]
+yaw_deg = 0
+role = "monster"
+collision_radius = 0.16

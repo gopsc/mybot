@@ -1,0 +1,167 @@
+# Archer companion. Model units are metres, Y up, +Z faces forward.
+# Primitive scale 1 = 0.1 m. Full neutral height ~1.58 m, matching the
+# Hero/Warrior proportions; scene scale is applied uniformly to this whole rig.
+spec_version = 1
+name = "archer-companion"
+display_name = "弓手"
+description = "A compact robed archer with a connected bow, quiver and articulated draw arm"
+role = "npc"
+
+[[joints]]
+id = "left_hip"
+index = 0
+neutral = 90.0
+role = "hip"
+[[joints]]
+id = "left_knee"
+index = 1
+neutral = 90.0
+role = "thigh"
+[[joints]]
+id = "left_foot"
+index = 2
+neutral = 90.0
+role = "claw"
+[[joints]]
+id = "right_hip"
+index = 3
+neutral = 90.0
+role = "hip"
+[[joints]]
+id = "right_knee"
+index = 4
+neutral = 90.0
+role = "thigh"
+[[joints]]
+id = "right_foot"
+index = 5
+neutral = 90.0
+role = "claw"
+[[joints]]
+id = "waist_roll"
+index = 6
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "waist_pitch"
+index = 7
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "archer_gesture"
+index = 8
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "left_hip_roll"
+index = 9
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "right_hip_roll"
+index = 10
+neutral = 0.0
+role = "aux"
+internal = true
+
+[[legs]]
+id = "left"
+yaw = -90.0
+hip_x = 0.105
+hip_z = -0.82
+joints = ["left_hip", "left_knee", "left_foot"]
+[[legs]]
+id = "right"
+yaw = -90.0
+hip_x = -0.105
+hip_z = -0.82
+joints = ["right_hip", "right_knee", "right_foot"]
+
+[state]
+y = 0.0
+yaw = 3.141592653589793
+
+[physics]
+model = "quadruped_kinematic"
+max_rate = 120.0
+hip_arm = 0.001
+limb = 0.82
+body_drop = 0.88
+splay = 90.0
+stand_height = 0.88
+ground_height = 0.0
+hip_radius = 0.032
+thigh_radius = 0.028
+
+[[devices]]
+id = "motion"
+type = "motion"
+bus = "i2c"
+path = "sim://archer"
+address = "0x30"
+base = "0x30"
+max_speed = 1.8
+max_yaw_rate = 120.0
+step_distance = 0.1
+heading_offset = 90.0
+yaw_invert = true
+
+[view]
+camera_distance = 3.55
+camera_height = 0.63
+camera_pitch = -5.0
+
+[view.articulated_parts]
+waist_pivot = { joint = "waist_roll", axis = "z", position = [0.0, 0.98, 0.0] }
+chest_pivot = { parent = "waist_pivot", joint = "waist_pitch", axis = "x" }
+torso = { parent = "chest_pivot", primitive = "sphere", position = [0.0, 0.145, 0.0], scale = [3.75, 5.2, 2.05], color = "#46504b" }
+robe_back = { parent = "chest_pivot", primitive = "cube", position = [0.0, -0.46, -0.07], scale = [3.2, 6.45, 0.32], color = "#252b2a" }
+robe_left = { parent = "chest_pivot", primitive = "cube", position = [0.09, -0.48, 0.06], rotation = [0, 0, 5], scale = [1.48, 5.7, 0.34], color = "#343b37" }
+robe_right = { parent = "chest_pivot", primitive = "cube", position = [-0.09, -0.50, 0.07], rotation = [0, 0, -4], scale = [1.46, 5.5, 0.34], color = "#292f2d" }
+waist_wrap = { parent = "chest_pivot", primitive = "cylinder", position = [0, -0.10, 0], scale = [3.55, 1.12, 2.0], color = "#594737" }
+belt = { parent = "chest_pivot", primitive = "cube", position = [0, -0.075, 0.105], scale = [3.05, 0.19, 0.20], color = "#80684d" }
+buckle = { parent = "belt", primitive = "cube", position = [0, 0.0, 0.07], scale = [0.40, 0.42, 0.16], color = "#c0a36b" }
+neck = { parent = "chest_pivot", primitive = "cylinder", position = [0, 0.43, 0.005], scale = [0.88, 1.42, 0.86], color = "#a77f65" }
+head = { parent = "chest_pivot", primitive = "sphere", position = [0, 0.585, 0.025], scale = [1.58, 2.18, 1.70], color = "#b88e72" }
+hood = { parent = "head", primitive = "sphere", position = [0, 0.12, -0.06], scale = [1.82, 1.30, 1.95], color = "#252c2b" }
+hood_cape = { parent = "head", primitive = "cube", position = [0, -0.26, -0.08], scale = [1.55, 2.8, 0.42], color = "#2d3431" }
+left_eye = { parent = "head", primitive = "sphere", position = [0.03, 0.005, 0.082], scale = [0.23, 0.075, 0.08], color = "#211e1c" }
+right_eye = { parent = "head", primitive = "sphere", position = [-0.03, 0.005, 0.082], scale = [0.23, 0.075, 0.08], color = "#211e1c" }
+nose = { parent = "head", primitive = "sphere", position = [0, -0.025, 0.09], scale = [0.16, 0.31, 0.19], color = "#a77f65" }
+
+left_side_pivot = { joint = "left_hip_roll", axis = "z", position = [0.105, 0.9, 0] }
+left_hip_pivot = { parent = "left_side_pivot", joint = "left_hip", axis = "x" }
+left_trouser = { parent = "left_hip_pivot", primitive = "sphere", position = [0, -0.35, 0], scale = [1.45, 6.75, 1.5], color = "#252a28" }
+left_knee_pivot = { parent = "left_hip_pivot", joint = "left_knee", axis = "x", position = [0, -0.55, 0] }
+left_ankle_pivot = { parent = "left_knee_pivot", joint = "left_foot", axis = "x", position = [0, -0.23, 0] }
+left_boot = { parent = "left_ankle_pivot", primitive = "sphere", position = [0, -0.02, 0.05], scale = [1.08, 0.60, 2.35], color = "#514b45" }
+right_side_pivot = { joint = "right_hip_roll", axis = "z", position = [-0.105, 0.9, 0] }
+right_hip_pivot = { parent = "right_side_pivot", joint = "right_hip", axis = "x" }
+right_trouser = { parent = "right_hip_pivot", primitive = "sphere", position = [0, -0.35, -0.016], scale = [1.45, 6.75, 1.5], color = "#252a28" }
+right_knee_pivot = { parent = "right_hip_pivot", joint = "right_knee", axis = "x", position = [0, -0.55, 0] }
+right_ankle_pivot = { parent = "right_knee_pivot", joint = "right_foot", axis = "x", position = [0, -0.23, 0] }
+right_boot = { parent = "right_ankle_pivot", primitive = "sphere", position = [0, -0.02, 0.03], scale = [1.08, 0.60, 2.35], color = "#514b45" }
+
+archer_pose = { parent = "chest_pivot", joint = "archer_gesture", axis = "y" }
+left_arm = { parent = "archer_pose", position = [0.17, 0.25, 0.0], rotation = [0, 0, 78] }
+left_sleeve = { parent = "left_arm", primitive = "sphere", position = [0, -0.12, 0], scale = [1.65, 2.8, 1.7], color = "#39413d" }
+left_hand = { parent = "left_arm", primitive = "sphere", position = [0, -0.30, 0.02], scale = [0.66, 0.92, 0.68], color = "#a77f65" }
+right_arm = { parent = "archer_pose", position = [-0.17, 0.25, 0.0], rotation = [0, 0, -72] }
+right_sleeve = { parent = "right_arm", primitive = "sphere", position = [0, -0.12, 0], scale = [1.65, 2.8, 1.7], color = "#333a37" }
+right_hand = { parent = "right_arm", primitive = "sphere", position = [0, -0.30, 0.02], scale = [0.66, 0.92, 0.68], color = "#a77f65" }
+
+# Bow, string, arrow and quiver all inherit one connected carrier; no loose
+# geometry can drift away from the hands during the draw gesture.
+bow_holder = { parent = "archer_pose", position = [0.0, 0.27, 0.19], rotation = [0, 0, -5] }
+bow_grip = { parent = "bow_holder", primitive = "cylinder", position = [-0.24, -0.02, 0], rotation = [0, 0, 90], scale = [0.14, 4.5, 0.14], color = "#71553a" }
+bow_upper = { parent = "bow_holder", primitive = "sphere", position = [-0.23, 0.25, 0], rotation = [0, 0, -12], scale = [0.20, 3.5, 0.24], color = "#9b774b" }
+bow_lower = { parent = "bow_holder", primitive = "sphere", position = [-0.23, -0.29, 0], rotation = [0, 0, 12], scale = [0.20, 3.5, 0.24], color = "#9b774b" }
+bow_string = { parent = "bow_holder", primitive = "cylinder", position = [-0.23, 0.0, 0.04], scale = [0.035, 6.5, 0.035], color = "#d7c7a7" }
+arrow = { parent = "bow_holder", primitive = "cylinder", position = [0.05, 0.02, 0.07], rotation = [0, 0, 90], scale = [0.045, 5.2, 0.045], color = "#d4c29d" }
+arrow_head = { parent = "arrow", primitive = "sphere", position = [0.28, 0, 0], scale = [0.12, 0.36, 0.12], color = "#aeb3ae" }
+quiver = { parent = "chest_pivot", primitive = "cylinder", position = [-0.20, -0.20, -0.19], rotation = [0, 0, -8], scale = [0.48, 3.0, 0.52], color = "#57432f" }
+quiver_rim = { parent = "quiver", primitive = "cylinder", position = [0, 0.14, 0], scale = [0.53, 0.18, 0.55], color = "#9b774b" }

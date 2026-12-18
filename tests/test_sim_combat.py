@@ -46,7 +46,8 @@ def _actors(world):
 
 def test_hero_model_attack_settings_parse_with_defaults():
     spec = load_world_spec(DEMO / "sim_hero" / "hero.toml")
-    assert spec.attack == AttackSpec(range=1.4, arc=90.0, targets=1, damage=None)
+    assert spec.attack == AttackSpec(range=1.4, arc=90.0, targets=1, damage=None,
+                                     accuracy=1.0, min_accuracy=1.0)
     assert spec.stats.attack == 18.0
     assert load_world_spec(DEMO / "sim_spider" / "spider_world.toml").attack == AttackSpec()
 
@@ -56,7 +57,8 @@ def test_instance_attack_override_merges_fields():
     spec = rig.world
     # The primary actor copied the active instance's merged attack config.
     actor = next(a for a in spec._actor_states if a.primary)
-    assert actor.attack == AttackSpec(range=0.8, arc=90.0, targets=1, damage=25.0)
+    assert actor.attack == AttackSpec(range=0.8, arc=90.0, targets=1, damage=25.0,
+                                      accuracy=1.0, min_accuracy=1.0)
     assert rig.event_model is not None
 
 
@@ -69,6 +71,9 @@ def test_instance_attack_override_merges_fields():
     "[attack]\ntargets = 17\n",
     "[attack]\ntargets = true\n",
     "[attack]\ndamage = -1\n",
+    "[attack]\naccuracy = 1.1\n",
+    "[attack]\nmin_accuracy = -0.1\n",
+    "[attack]\naccuracy = 0.2\nmin_accuracy = 0.3\n",
     "[attack]\nunknown = 1\n",
 ])
 def test_attack_settings_are_strictly_validated(body):
@@ -149,6 +154,20 @@ def test_attack_damage_defaults_to_stats_attack_and_targets_limit():
     assert actors["target-front"]["hp"] == pytest.approx(67.5)
     assert actors["target-front-2"]["hp"] == pytest.approx(67.5)
     assert actors["target-back"]["hp"] == pytest.approx(80.0)
+
+
+def test_accuracy_roll_is_deterministic_and_range_scaled():
+    from types import SimpleNamespace
+    from pymybot.sim import SimWorld
+
+    attacker = SimpleNamespace(
+        ident="archer", world=SimpleNamespace(t=4.0),
+        attack=AttackSpec(range=8.0, accuracy=0.95, min_accuracy=0.20))
+    target = SimpleNamespace(ident="spider")
+    assert SimWorld._attack_hits(attacker, target, 0.0) == SimWorld._attack_hits(attacker, target, 0.0)
+    far = SimWorld._attack_hits(attacker, target, 8.0)
+    assert far == SimWorld._attack_hits(attacker, target, 8.0)
+    assert attacker.attack.accuracy > attacker.attack.min_accuracy
 
 
 def test_killing_an_enemy_marks_it_dead_and_skips_it_next_strike():

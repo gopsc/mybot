@@ -1003,7 +1003,10 @@ class SimWorld:
             candidates.append((distance, target))
         candidates.sort(key=lambda item: item[0])
         hit = []
-        for _distance, target in candidates[:spec.targets]:
+        for distance, target in candidates[:spec.targets]:
+            if not self._attack_hits(attacker, target, distance):
+                continue
+            self._last_attackers[target.ident] = attacker.ident
             target.hp = max(0.0, float(target.hp) - max(0.0, damage))
             if target.hp <= 0.0:
                 self._sync_actor_vitality(target)
@@ -1030,20 +1033,21 @@ class SimWorld:
         """Animate an NPC's visual gesture joint during a short strike cycle."""
         shape = agent.world.shape
         joints = {item.id: item for item in shape.joints}
-        gesture = joints.get("queen_gesture")
+        gesture = joints.get("queen_gesture") or joints.get("archer_gesture")
         if gesture is None:
             return
+        gesture_name = gesture.id
         actor = self._actor_state(agent.ident)
         arm_joints = ("left_shoulder", "right_shoulder", "left_elbow", "right_elbow")
         if actor is None or actor.hp <= 0.0:
             agent.attack_elapsed = None
-            for name in ("queen_gesture", *arm_joints):
+            for name in (gesture_name, *arm_joints):
                 joint = joints.get(name)
                 if joint is not None:
                     agent.world.joints[joint.index] = 0.0
             return
         if agent.attack_elapsed is None:
-            for name in ("queen_gesture", *arm_joints):
+            for name in (gesture_name, *arm_joints):
                 joint = joints.get(name)
                 if joint is not None:
                     agent.world.joints[joint.index] = 0.0
@@ -1085,9 +1089,13 @@ class SimWorld:
             return
         ax, _ay, az, _yaw = self._actor_world_pose(attacker)
         tx, _ty, tz, _ = self._actor_world_pose(target)
-        if math.hypot(tx - ax, tz - az) > attacker.attack.range:
+        distance = math.hypot(tx - ax, tz - az)
+        if distance > attacker.attack.range:
             return
         agent.attack_elapsed = 0.0
+        if not self._attack_hits(attacker, target, distance):
+            self._last_attackers[target.ident] = attacker.ident
+            return
         target.hp = max(0.0, target.hp - float(attacker.attack.damage
                                                if attacker.attack.damage is not None
                                                else attacker.stats.attack))
@@ -1343,14 +1351,35 @@ class SimWorld:
             return False
         ax, _ay, az, _yaw = self._actor_world_pose(attacker)
         tx, _ty, tz, _ = self._actor_world_pose(target)
-        if math.hypot(tx - ax, tz - az) > attacker.attack.range:
+        distance = math.hypot(tx - ax, tz - az)
+        if distance > attacker.attack.range:
             return False
+        if not self._attack_hits(attacker, target, distance):
+            self._last_attackers[target.ident] = attacker.ident
+            return True
         damage = attacker.attack.damage if attacker.attack.damage is not None else attacker.stats.attack
         target.hp = max(0.0, float(target.hp) - max(0.0, float(damage)))
         if target.hp <= 0.0:
             self._sync_actor_vitality(target)
         self._last_attackers[target.ident] = attacker.ident
         return True
+
+    @staticmethod
+    def _attack_hits(attacker, target, distance):
+        """Resolve a deterministic accuracy roll for repeatable simulations."""
+        spec = attacker.attack
+        probability = float(spec.accuracy)
+        if probability > spec.min_accuracy:
+            fraction = max(0.0, min(1.0, distance / float(spec.range)))
+            probability = float(spec.accuracy) + fraction * (
+                float(spec.min_accuracy) - float(spec.accuracy))
+        if probability >= 1.0:
+            return True
+        if probability <= 0.0:
+            return False
+        seed = (f"{attacker.ident}:{target.ident}:{attacker.world.t:.6f}:"
+                f"{distance:.6f}:{spec.accuracy:.4f}:{spec.min_accuracy:.4f}")
+        return random.Random(seed).random() < probability
 
     def _monster_attack_entries_locked(self):
         if not self._monster_agents:

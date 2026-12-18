@@ -384,12 +384,14 @@ def default_stats(name):
 
 @dataclass(frozen=True)
 class AttackSpec:
-    """Presentation/combat parameters for the front-cone strike action."""
+    """Combat parameters for a front-cone attack."""
 
     range: float = 1.2
     arc: float = 90.0
     targets: int = 1
     damage: float | None = None
+    accuracy: float = 1.0
+    min_accuracy: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -486,7 +488,8 @@ def _parse_stats(raw, where, *, base=None):
 
 def _parse_attack(raw, where, *, base=None):
     table = _require_table(raw, where)
-    _reject_unknown(table, ("range", "arc", "targets", "damage"), where)
+    _reject_unknown(table, ("range", "arc", "targets", "damage", "accuracy",
+                            "min_accuracy"), where)
     base = AttackSpec() if base is None else base
     changes = {}
     if "range" in table:
@@ -501,7 +504,19 @@ def _parse_attack(raw, where, *, base=None):
     if "damage" in table:
         changes["damage"] = _number(table["damage"], f"{where}.damage",
                                     minimum=0.0, maximum=1_000_000.0)
-    return replace(base, **changes)
+    for key in ("accuracy", "min_accuracy"):
+        if key in table:
+            changes[key] = _number(table[key], f"{where}.{key}",
+                                   minimum=0.0, maximum=1.0)
+    if "accuracy" in changes and "min_accuracy" not in changes:
+        changes["min_accuracy"] = changes["accuracy"]
+    if "min_accuracy" in changes and "accuracy" not in changes:
+        if changes["min_accuracy"] > base.accuracy:
+            raise WorldSpecError(f"{where}.min_accuracy must be <= accuracy")
+    result = replace(base, **changes)
+    if result.min_accuracy > result.accuracy:
+        raise WorldSpecError(f"{where}.min_accuracy must be <= accuracy")
+    return result
 
 
 def _parse_aura(raw, where, *, base=None):
