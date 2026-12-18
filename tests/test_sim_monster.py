@@ -290,7 +290,7 @@ def test_archer_idle_breathing_and_walk_gait_animate_at_rest_and_while_moving():
     world = rig.world
     for actor in world._actor_states:
         if actor.ident.startswith("archer"):
-            actor.attack = AttackSpec(range=0.8, arc=150.0, targets=1, damage=18.0,
+            actor.attack = AttackSpec(range=0.8, arc=150.0, targets=1, damage=9.0,
                                       accuracy=0.95, min_accuracy=0.20)
     agent = next(item for item in world._npc_agents if item.ident == "archer")
     joints = {joint.id: joint.index for joint in agent.world.shape.joints}
@@ -366,7 +366,7 @@ primary = "hero"
 id = "hero"
 model = "sim_hero/hero.toml"
 position = [0.0, 0.0, 0.0]
-stats = { max_hp = 16.0 }
+stats = { max_hp = 8.0 }
 [[instances]]
 id = "spider"
 model = "sim_spider/spider_world.toml"
@@ -380,7 +380,7 @@ yaw_deg = 180
     world.step(1.0 / 60.0)
     assert agent.target == "hero"
     actors = _actors(world)
-    assert actors["hero"]["hp"] == pytest.approx(8.0)
+    assert actors["hero"]["hp"] == pytest.approx(4.0)
     assert actors["hero"]["alive"] is True
     assert world._last_attackers["hero"] == "spider"
     timeline = world.snapshot()["monster_attacks"]
@@ -539,7 +539,7 @@ yaw_deg = 0
     assert world._last_attackers["spider"] == "hero"
     world.step(1.0 / 60.0)
     assert agent.target == "hero"
-    assert _actors(world)["spider"]["hp"] == pytest.approx(62.0)
+    assert _actors(world)["spider"]["hp"] == pytest.approx(71.0)
 
     # Grudge persists even when the attacker moves far away.
     with world._lock:

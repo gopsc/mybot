@@ -25,7 +25,7 @@ position = [0.78, 0.0, 0.18]
 yaw_deg = 180
 scale = 0.92
 role = "npc"
-attack = { range = 0.55, arc = 100.0, targets = 1, damage = 14.0 }
+attack = { range = 0.55, arc = 100.0, targets = 1, damage = 7.0 }
 display_name = "Queen"
 
 [[instances]]

@@ -29,6 +29,7 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed (game branch: presentation-only simulator)
 
+- **全体角色攻击力与恢复力减半。** 主角、伏羲、弓手、Queen、战士与机关蛛模型的 `[stats].attack`、`[attack].damage` 以及伏羲光环的 `heal` / `damage` 全部减半；同步更新演示场景、运行时 `.mybot` 缓存场景与旧版缓存回退默认值，生命上限、射程、扇形角度与命中率保持不变。
 - **大量怪物场景性能优化。** 有腿怪物的 AI 步态改由 `SimWorld` 表现层直接驱动，不再为每只怪物创建独立 MT 脚本线程和 Lua 驱动调用；`SimWorld.scene()` 缓存静态场景描述，`serve` 高频快照不再重复构建整棵实例树；GUI 分层部件变换改用编译后的纯 Python 矩阵求解（`_ArticulatedPlan`），并停用了蜘蛛怪物实例里无用的每 100 ms 仿真相机/视频推流 Daemon。32 只蜘蛛 + 全队伍场景下 serve 进程 CPU 由约 1.2 个核心降到约 0.1 个核心，`set_scene` 变换计算耗时约降到原来的 2/5。
 - **尸体可被推动与地面边界约束。** 已死亡的怪物/NPC/主角世界保持冻结（不再自己移动、转向或出招），但其碰撞体仍保留可移动性，可被其他物体推动并传递连锁推动。所有可移动体（主实例、结构化子世界、被推动的尸体及 `motion` 驱动）都受视图地面范围约束：地面为以原点为中心的正方形，半边长取 `[view.floor].extent / 2`，未声明时按 3D 地面网格 `(grid_lines - 1) × grid_step`（默认 21 × 0.2 m，即 4 m 见方）计算；物体按各自碰撞半径内缩，无法走出或被推出地图。碰撞求解迭代上限提高到 64–128 轮，使贴边推动时另一方可移动体充分吸收剩余分离量；同步更新规格文档与回归测试。
 - **碰撞质量、伏羲可被推动与连锁推动。** 模型/实例新增可选 `pushable`（默认 `false`，允许无 `motion` 的结构化实例被碰撞推动）与 `collision_mass`（默认取碰撞半径平方），`[[instances]]` 均可覆盖。`sim_fuxi/fuxi.toml` 设置 `pushable = true`、`collision_mass = 0.08`：伏羲可被持续推动但位移远小于普通角色。`SimWorld._resolve_collisions` 改为按 `1 / collision_mass` 分担重叠并迭代求解至接触收敛（不再固定 4 轮），被推动的物体可继续推动其接触的其他可推动物体，形成质量加权的连锁推动；静态实例与道具仍不可移动。同步更新规格文档与碰撞回归测试（伏羲推动、连锁推动、质量继承/覆盖及非法值校验）。

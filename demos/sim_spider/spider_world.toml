@@ -335,4 +335,4 @@ final = "scripts/stand.mt"
 move = { forward = -0.12, right = 0.06 }
 [stats]
 max_hp = 80.0
-attack = 8.0
+attack = 4.0

@@ -48,7 +48,7 @@ def test_hero_model_attack_settings_parse_with_defaults():
     spec = load_world_spec(DEMO / "sim_hero" / "hero.toml")
     assert spec.attack == AttackSpec(range=1.4, arc=90.0, targets=1, damage=None,
                                      accuracy=1.0, min_accuracy=1.0)
-    assert spec.stats.attack == 18.0
+    assert spec.stats.attack == 9.0
     assert load_world_spec(DEMO / "sim_spider" / "spider_world.toml").attack == AttackSpec()
 
 
@@ -97,7 +97,7 @@ def test_legacy_shipped_model_without_stats_uses_builtin_combat_defaults():
     minimal = ('spec_version = 1\nname = "wayfarer-hero"\n'
                '[[joints]]\nid = "a"\nindex = 0\nneutral = 0.0\nrole = "aux"\n')
     spec = parse_world_spec(minimal)
-    assert (spec.stats.max_hp, spec.stats.attack) == (120.0, 18.0)
+    assert (spec.stats.max_hp, spec.stats.attack) == (120.0, 9.0)
     assert spec.attack == AttackSpec()
 
 
@@ -134,14 +134,14 @@ def test_attack_damage_defaults_to_stats_attack_and_targets_limit():
         'position = [-0.1, 0.0, 1.0]\n'
     )
     # No [attack] override on the instance: model uses range 1.4 / arc 90 /
-    # targets 1, and damage falls back to [stats].attack = 18.
+    # targets 1, and damage falls back to [stats].attack = 9.
     rig = _scene("", extra)
     world = rig.world
     _crouch(world)
     for _ in range(45):
         world.step(1.0 / 60.0)
     actors = _actors(world)
-    assert actors["target-front"]["hp"] == pytest.approx(62.0)
+    assert actors["target-front"]["hp"] == pytest.approx(71.0)
     assert actors["target-front-2"]["hp"] == pytest.approx(80.0)
 
     # targets = 2 hits both enemies in the cone, each for the configured damage.

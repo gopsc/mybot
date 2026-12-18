@@ -226,4 +226,4 @@ right_hand = { parent = "right_elbow_pivot", primitive = "sphere", position = [0
 
 [stats]
 max_hp = 105.0
-attack = 14.0
+attack = 7.0

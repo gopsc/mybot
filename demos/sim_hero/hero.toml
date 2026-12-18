@@ -369,7 +369,7 @@ throttle_ms = 40
 deadzone_deg = 0.5
 [stats]
 max_hp = 120.0
-attack = 18.0
+attack = 9.0
 
 # Front-cone strike: hit up to `targets` enemies within `range` metres and
 # `arc` degrees total in front of the hero for `damage` (defaults to
@@ -378,4 +378,4 @@ attack = 18.0
 range = 1.4
 arc = 90.0
 targets = 1
-# damage = 18.0
+# damage = 9.0

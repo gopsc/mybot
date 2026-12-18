@@ -35,8 +35,8 @@ scale = 0.25
 role = "npc"
 display_name = "弓手"
 collision_radius = 0.16
-stats = { max_hp = 100.0, attack = 18.0 }
-attack = { range = 8.0, arc = 150.0, targets = 1, damage = 18.0, accuracy = 0.95, min_accuracy = 0.20 }
+stats = { max_hp = 100.0, attack = 9.0 }
+attack = { range = 8.0, arc = 150.0, targets = 1, damage = 9.0, accuracy = 0.95, min_accuracy = 0.20 }
 
 [[instances]]
 id = "archer-2"
@@ -48,8 +48,8 @@ scale = 0.25
 role = "npc"
 display_name = "弓手"
 collision_radius = 0.16
-stats = { max_hp = 100.0, attack = 18.0 }
-attack = { range = 8.0, arc = 150.0, targets = 1, damage = 18.0, accuracy = 0.95, min_accuracy = 0.20 }
+stats = { max_hp = 100.0, attack = 9.0 }
+attack = { range = 8.0, arc = 150.0, targets = 1, damage = 9.0, accuracy = 0.95, min_accuracy = 0.20 }
 
 [[instances]]
 id = "archer-3"
@@ -61,8 +61,8 @@ scale = 0.25
 role = "npc"
 display_name = "弓手"
 collision_radius = 0.16
-stats = { max_hp = 100.0, attack = 18.0 }
-attack = { range = 8.0, arc = 150.0, targets = 1, damage = 18.0, accuracy = 0.95, min_accuracy = 0.20 }
+stats = { max_hp = 100.0, attack = 9.0 }
+attack = { range = 8.0, arc = 150.0, targets = 1, damage = 9.0, accuracy = 0.95, min_accuracy = 0.20 }
 
 [[instances]]
 id = "archer-4"
@@ -74,8 +74,8 @@ scale = 0.25
 role = "npc"
 display_name = "弓手"
 collision_radius = 0.16
-stats = { max_hp = 100.0, attack = 18.0 }
-attack = { range = 8.0, arc = 150.0, targets = 1, damage = 18.0, accuracy = 0.95, min_accuracy = 0.20 }
+stats = { max_hp = 100.0, attack = 9.0 }
+attack = { range = 8.0, arc = 150.0, targets = 1, damage = 9.0, accuracy = 0.95, min_accuracy = 0.20 }
 
 [[instances]]
 id = "spider"

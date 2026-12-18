@@ -25,5 +25,5 @@ scale = 0.25
 role = "npc"
 display_name = "战士"
 collision_radius = 0.18
-stats = { max_hp = 120.0, attack = 12.0 }
-attack = { range = 0.6, arc = 100.0, targets = 1, damage = 12.0 }
+stats = { max_hp = 120.0, attack = 6.0 }
+attack = { range = 0.6, arc = 100.0, targets = 1, damage = 6.0 }

@@ -44,7 +44,7 @@ def test_aura_spec_defaults_and_fuxi_model_config():
     spec = load_world_spec(DEMO / "sim_fuxi" / "fuxi.toml")
     assert spec.aura == AuraSpec(delay=5.0, duration=4.0, radius=1.6,
                                  color="amber", intensity=4.4,
-                                 interval=10.0, heal=40.0, damage=10.0)
+                                 interval=10.0, heal=20.0, damage=5.0)
 
 
 @pytest.mark.parametrize(("body", "field"), [

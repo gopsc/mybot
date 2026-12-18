@@ -372,9 +372,9 @@ class StatsSpec:
 # Chinese/legacy dnfs caches of the shipped characters may predate [stats];
 # give them the same defaults as the local demo models.
 BUILTIN_STATS = {
-    "wayfarer-hero": StatsSpec(max_hp=120.0, attack=18.0),
-    "fuxi": StatsSpec(max_hp=150.0, attack=14.0),
-    "sim-spider": StatsSpec(max_hp=80.0, attack=8.0),
+    "wayfarer-hero": StatsSpec(max_hp=120.0, attack=9.0),
+    "fuxi": StatsSpec(max_hp=150.0, attack=7.0),
+    "sim-spider": StatsSpec(max_hp=80.0, attack=4.0),
 }
 
 
