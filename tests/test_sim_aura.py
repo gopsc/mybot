@@ -190,9 +190,10 @@ position = [1.0, 0.0, 0.0]
 def test_standalone_model_aura_and_root_motion():
     rig = build_rig_from_spec(load_world_spec(DEMO / "sim_fuxi" / "fuxi.toml"))
     world = rig.world
-    world.command_velocity(forward=0.5, right=0.0, step_distance=None)
+    world.command_velocity(forward=0.1, right=0.0, step_distance=None)
     world.step(10.2)
-    assert world.x == pytest.approx(5.1, abs=0.02)
+    # The standalone model stays inside its 4 m floor (half extent 2.0).
+    assert world.x == pytest.approx(1.02, abs=0.02)
     world.t = 15.2
     active = world.snapshot().get("auras")
     assert active and len(active) == 1

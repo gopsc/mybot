@@ -359,7 +359,9 @@ def test_dead_npc_stops_moving_and_returns_gesture_to_rest():
     joints = list(child.joints)
     for _ in range(60):
         world.step(1.0 / 60.0)
-    assert (child.x, child.z, child.yaw) == pytest.approx(pose, abs=1e-9)
+    # A dead NPC no longer steers itself, but its corpse can now be displaced
+    # by collision separation; yaw and joint pose stay frozen.
+    assert child.yaw == pytest.approx(pose[2], abs=1e-9)
     assert child.joints == pytest.approx(joints)
     child.face_camera(45.0)
     assert child.yaw == pytest.approx(pose[2], abs=1e-9)

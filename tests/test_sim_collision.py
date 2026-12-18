@@ -397,6 +397,136 @@ color = "slate_500"
             parse_world_spec(broken)
 
 
+@pytest.mark.parametrize("ident,model,structure,role", [
+    ("spider", "sim_spider/spider_world.toml", "sim_spider/spider_sim.sql", "monster"),
+    ("queen", "sim_queen/queen.toml", "sim_queen/queen_sim.sql", "npc"),
+])
+def test_dead_monster_and_npc_corpses_remain_pushable(ident, model, structure, role):
+    rig, world = _build(f'''spec_version = 1
+name = "dead-corpses"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.0, 0.0, 0.0]
+scale = 0.25
+[[instances]]
+id = "{ident}"
+model = "{model}"
+structure = "{structure}"
+role = "{role}"
+position = [0.05, 0.0, 0.0]
+scale = 0.25
+''')
+    owned = _colliders(world)
+    child = world.instance_worlds[ident]
+    world.set_actor_hp(ident, 0.0)
+    assert child._dead is True
+    joints = list(child.joints)
+    before = child.x
+    world.step(1.0 / 60.0)
+    # Separation shoves the corpse; the hero gets the counter-push.
+    assert child.x > before
+    assert world.x < 0.0
+    assert child._dead is True
+    assert child.joints == pytest.approx(joints)
+    assert math.hypot(world.x - child.x, world.z - child.z) >= (
+        owned["hero"].radius + owned[ident].radius - 1e-4)
+    # Once no longer overlapped a corpse stays put; it cannot move itself.
+    settled = (child.x, child.z, child.yaw)
+    for _ in range(30):
+        world.step(1.0 / 60.0)
+    assert (child.x, child.z, child.yaw) == pytest.approx(settled, abs=1e-9)
+    assert child._motion_hold is None
+
+
+def test_floor_bounds_limit_motion_of_every_body():
+    model = '''spec_version = 1
+name = "floor-box"
+collision_radius = 0.2
+joints = []
+[view.body]
+primitive = "cube"
+position = [0.0, 0.05, 0.0]
+scale = [1.0, 1.0, 1.0]
+color = "slate_500"
+[view.floor]
+extent = 2.0
+grid_lines = 11
+grid_step = 0.2
+'''
+    scene = '''spec_version = 1
+name = "floor-bounds"
+primary = "blob"
+[[instances]]
+id = "blob"
+model = "model.toml"
+position = [0.0, 0.0, 0.0]
+'''
+    spec = parse_world_spec(scene, model_resolver=lambda _: model.encode("utf-8"))
+    world = build_rig_from_spec(spec).world
+    assert world._floor_half == pytest.approx(1.0)
+    world.command_velocity(forward=1.0, right=1.0, step_distance=None)
+    for _ in range(180):
+        world.step(1.0 / 60.0)
+    limit = 1.0 - 0.2
+    assert world.x == pytest.approx(limit, abs=0.01)
+    assert world.z == pytest.approx(limit, abs=0.01)
+    assert world.x <= limit + 1e-9 and world.z <= limit + 1e-9
+    world.command_velocity(forward=-1.0, right=-1.0)
+    for _ in range(360):
+        world.step(1.0 / 60.0)
+    assert world.x == pytest.approx(-limit, abs=0.01)
+    assert world.z == pytest.approx(-limit, abs=0.01)
+    assert world.x >= -limit - 1e-9 and world.z >= -limit - 1e-9
+
+
+def test_walking_and_pushing_cannot_leave_the_floor():
+    rig, world = _build('''spec_version = 1
+name = "bounded-push"
+primary = "hero"
+[[instances]]
+id = "hero"
+model = "sim_hero/hero.toml"
+position = [0.4, 0.0, 0.0]
+yaw_deg = 0
+scale = 0.25
+[[instances]]
+id = "spider"
+model = "sim_spider/spider_world.toml"
+structure = "sim_spider/spider_sim.sql"
+role = "prop"
+position = [0.7, 0.12, 0.0]
+yaw_deg = 0
+scale = 0.25
+''')
+    owned = _colliders(world)
+    hero_radius = owned["hero"].radius
+    spider_radius = owned["spider"].radius
+    half = world._floor_half
+    assert half == pytest.approx(2.0)
+    world.command_velocity(forward=0.5, right=0.0, step_distance=None)
+    for _ in range(300):
+        world.step(1.0 / 60.0)
+    spider = world.instance_worlds["spider"]
+    # The hero walks the spider to the edge; both stop with their footprints
+    # still on the floor and remain separated.
+    assert spider.x > 0.7
+    assert world.x + hero_radius <= half + 1e-6
+    assert spider.x + spider_radius <= half + 1e-6
+    assert world.x == pytest.approx(half - 2 * spider_radius - hero_radius, abs=0.01)
+    assert math.hypot(spider.x - world.x, spider.z - world.z) >= (
+        hero_radius + spider_radius - 1e-4)
+
+    # A structured child pushing itself toward the same wall is bounded too.
+    world.command_velocity(forward=0.0, right=0.0, yaw_rate=0.0)
+    spider.command_velocity(forward=1.0, right=0.0, step_distance=None)
+    for _ in range(240):
+        world.step(1.0 / 60.0)
+    assert spider.x + spider_radius <= half + 1e-6
+    assert spider.x == pytest.approx(half - spider_radius, abs=0.01)
+
+
 def test_monster_crowd_does_not_overlap_near_targets():
     text = '''spec_version = 1
 name = "monster-crowd"

@@ -474,6 +474,48 @@ def _instance_collision_radius(item):
     return base * float(item.scale or 1.0)
 
 
+# The 3D floor defaults mirror scene3d._push_floor: 21 grid lines spaced
+# 0.2 m apart, centred on the world origin, so an unspecified floor is 4 m wide.
+_FLOOR_DEFAULT_LINES = 21
+_FLOOR_DEFAULT_STEP = 0.2
+
+
+def _floor_half_extent(view):
+    """Half-width in metres of the square ground the view draws around the origin.
+
+    ``[view.floor].extent`` is the explicit total span. When a world only sets
+    the grid (or only a texture, as scene entries do) the span is the rendered
+    grid: ``(grid_lines - 1) * grid_step`` with the 3D view's defaults.
+    """
+    floor = {}
+    if view is not None and isinstance(getattr(view, "parts", None), dict):
+        floor = view.parts.get("floor") or {}
+    if not isinstance(floor, dict):
+        floor = {}
+    extent = floor.get("extent")
+    if extent is not None:
+        try:
+            value = float(extent)
+        except (TypeError, ValueError):
+            value = 0.0
+        if math.isfinite(value) and value > 0.0:
+            return value / 2.0
+    try:
+        lines = int(floor.get("grid_lines", _FLOOR_DEFAULT_LINES))
+    except (TypeError, ValueError):
+        lines = _FLOOR_DEFAULT_LINES
+    try:
+        step = float(floor.get("grid_step", _FLOOR_DEFAULT_STEP))
+    except (TypeError, ValueError):
+        step = _FLOOR_DEFAULT_STEP
+    if not math.isfinite(step) or step <= 0.0:
+        step = _FLOOR_DEFAULT_STEP
+    span = max(1, lines - 1) * step
+    if not math.isfinite(span) or span <= 0.0:
+        span = (max(1, _FLOOR_DEFAULT_LINES - 1) * _FLOOR_DEFAULT_STEP)
+    return span / 2.0
+
+
 def _view_height(view=None, parts=None):
     """Approximate visible model height in metres from primitive bounds.
 
@@ -582,8 +624,15 @@ class SimWorld:
     _joint_changed_at: list = field(default_factory=list, init=False, repr=False, compare=False)
     _joint_velocities: list = field(default_factory=list, init=False, repr=False, compare=False)
     _joint_smooth: list = field(default_factory=list, init=False, repr=False, compare=False)
+    # Square ground bounds centred on the origin, derived from the world's
+    # rendered floor. ``_floor_radius`` keeps the collider footprint inside the
+    # floor when the world advances or collision separation pushes it.
+    _floor_half: float = field(default=2.0, init=False, repr=False, compare=False)
+    _floor_radius: float = field(default=0.0, init=False, repr=False, compare=False)
 
     def __post_init__(self):
+        self._floor_half = _floor_half_extent(self.view)
+        self._floor_radius = _footprint_radius(view=self.view)
         self._init_weather()
         if self.shape is None:
             self.shape = SPIDER_SHAPE
@@ -748,6 +797,23 @@ class SimWorld:
     def joint_max_rate(self, index):
         """Angular speed limit (deg/s) for a joint: its own override or the world default."""
         return self._joint_rate_overrides.get(int(index), self.max_rate)
+
+    def _clamp_floor_point(self, x, z, radius=0.0):
+        """Keep a circle's centre inside the square floor, footprint included."""
+        half = float(self._floor_half)
+        if not math.isfinite(half) or half <= 0.0:
+            return 0.0, 0.0
+        margin = float(radius or 0.0)
+        if not math.isfinite(margin) or margin < 0.0:
+            margin = 0.0
+        limit = max(0.0, half - margin)
+        x = float(x)
+        z = float(z)
+        if not math.isfinite(x):
+            x = 0.0
+        if not math.isfinite(z):
+            z = 0.0
+        return min(limit, max(-limit, x)), min(limit, max(-limit, z))
 
     def _advance_joints(self, span):
         target_count = max(len(self.joints), len(self.targets))
@@ -1181,8 +1247,10 @@ class SimWorld:
                     x, z = collider.world.x, collider.world.z
             else:
                 x, z = float(collider.x), float(collider.z)
-            movable = bool(collider.movable) and not (
-                collider.world is not None and collider.world._dead)
+            # Corpses keep their collider's pushability: a dead actor's own
+            # world stays frozen (no motion/actions), but other bodies can
+            # still shove the body aside.
+            movable = bool(collider.movable)
             mass = float(collider.mass)
             if not math.isfinite(mass) or mass <= 0.0:
                 mass = radius * radius
@@ -1190,7 +1258,9 @@ class SimWorld:
         # Iterate until contacts settle: a body displaced in one pair must be
         # able to pass that push on to whatever it then touches, so static
         # placement order cannot stop a chain of pushed objects.
-        max_iterations = min(64, max(8, len(bodies) * 2))
+        # Boundary clamps can absorb one body's share of a separation, so
+        # leave enough passes for the other body to take up the slack.
+        max_iterations = min(128, max(64, len(bodies) * 4))
         for _ in range(max_iterations):
             moved = False
             for index, first in enumerate(bodies):
@@ -1221,17 +1291,27 @@ class SimWorld:
                         push_first, push_second = overlap, 0.0
                     else:
                         push_first, push_second = 0.0, overlap
+                    before_first = (first[1], first[2])
+                    before_second = (second[1], second[2])
                     first[1] -= nx * push_first
                     first[2] -= nz * push_first
                     second[1] += nx * push_second
                     second[2] += nz * push_second
-                    moved = moved or push_first > 1e-9 or push_second > 1e-9
+                    if first_movable:
+                        first[1], first[2] = self._clamp_floor_point(
+                            first[1], first[2], first[3])
+                    if second_movable:
+                        second[1], second[2] = self._clamp_floor_point(
+                            second[1], second[2], second[3])
+                    moved = (moved or (first[1], first[2]) != before_first
+                             or (second[1], second[2]) != before_second)
             if not moved:
                 break
-        for collider, x, z, _radius, movable, _mass in bodies:
+        for collider, x, z, radius, movable, _mass in bodies:
             world = collider.world
             if world is None or not movable:
                 continue
+            x, z = self._clamp_floor_point(x, z, radius)
             with world._lock:
                 if world.x != x or world.z != z:
                     world.x, world.z = x, z
@@ -1441,6 +1521,8 @@ class SimWorld:
                 ratio = (self._motion_distance_left / travel) if travel > 1e-15 else 0.0
                 self.x += vx * span * ratio
                 self.z += vz * span * ratio
+                self.x, self.z = self._clamp_floor_point(
+                    self.x, self.z, self._floor_radius)
                 self.yaw += yaw_rate * span
                 self._motion_distance_left = None
                 if abs(yaw_rate) > 1e-12:
@@ -1454,6 +1536,8 @@ class SimWorld:
             self._motion_distance_left -= travel
         self.x += vx * span
         self.z += vz * span
+        self.x, self.z = self._clamp_floor_point(
+            self.x, self.z, self._floor_radius)
         self.yaw += yaw_rate * span
         self.vy = 0.0
 
@@ -2525,6 +2609,8 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
                 compatible = False
             if not compatible:
                 raise WorldSpecError(f"injected world has incompatible joint {joint_id!r}")
+    world._floor_half = _floor_half_extent(spec.view)
+    world._floor_radius = _footprint_radius(view=spec.view)
     rig = SimRig(world, camera=spec.camera, module_resolver=module_resolver)
     rig.primary, rig.event_model, rig.event_rules = spec.primary, spec.model_path, spec.events
     for device in spec.devices:
@@ -2575,6 +2661,20 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
         rig.instances[item.id] = (item.structure, text, child, modules)
     world.instance_worlds.update({ident: child.world
                                   for ident, (_path, _text, child, _modules) in rig.instances.items()})
+    # Structured instances move in the scene's floor bounds, not their own
+    # model view's default floor.
+    for item in spec.instances:
+        entry = rig.instances.get(item.id)
+        if entry is None:
+            continue
+        child_world = entry[2].world
+        child_world._floor_half = world._floor_half
+        radius = _instance_collision_radius(item)
+        if radius > 0.0:
+            child_world._floor_radius = radius
+        else:
+            child_world._floor_radius = (
+                _footprint_radius(view=child_world.view) * float(item.scale or 1.0))
     agents = []
     npc_agents = []
     if spec.primary and spec.role == "npc":
@@ -2618,6 +2718,7 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
             colliders.append(_SceneCollider(spec.primary, radius, world=world,
                                             movable=rig.motion() is not None or spec.pushable,
                                             mass=mass))
+            world._floor_radius = radius
     for item in spec.instances:
         radius = _instance_collision_radius(item)
         if radius <= 0.0:
