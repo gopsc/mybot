@@ -67,6 +67,18 @@ index = 10
 neutral = 0.0
 role = "aux"
 internal = true
+[[joints]]
+id = "archer_bow_arm"
+index = 11
+neutral = 0.0
+role = "aux"
+internal = true
+[[joints]]
+id = "archer_draw_arm"
+index = 12
+neutral = 0.0
+role = "aux"
+internal = true
 
 [[legs]]
 id = "left"
@@ -147,21 +159,23 @@ right_ankle_pivot = { parent = "right_knee_pivot", joint = "right_foot", axis = 
 right_boot = { parent = "right_ankle_pivot", primitive = "sphere", position = [0, -0.02, 0.03], scale = [1.08, 0.60, 2.35], color = "#514b45" }
 
 archer_pose = { parent = "chest_pivot", joint = "archer_gesture", axis = "y" }
-left_arm = { parent = "archer_pose", position = [0.17, 0.25, 0.0], rotation = [0, 0, 78] }
+# The bow arm reaches across the torso; both hands meet the grip/string at
+# chest height. Coordinates are model-local and inherit the same pose pivot.
+left_arm = { parent = "archer_pose", joint = "archer_bow_arm", axis = "z", position = [0.17, 0.25, 0.0], rotation = [0, 0, 78], joint_scale = 0.35 }
 left_sleeve = { parent = "left_arm", primitive = "sphere", position = [0, -0.12, 0], scale = [1.65, 2.8, 1.7], color = "#39413d" }
 left_hand = { parent = "left_arm", primitive = "sphere", position = [0, -0.30, 0.02], scale = [0.66, 0.92, 0.68], color = "#a77f65" }
-right_arm = { parent = "archer_pose", position = [-0.17, 0.25, 0.0], rotation = [0, 0, -72] }
+right_arm = { parent = "archer_pose", joint = "archer_draw_arm", axis = "z", position = [0.43, 0.12, 0.22], rotation = [0, 0, 90], joint_scale = 0.45 }
 right_sleeve = { parent = "right_arm", primitive = "sphere", position = [0, -0.12, 0], scale = [1.65, 2.8, 1.7], color = "#333a37" }
 right_hand = { parent = "right_arm", primitive = "sphere", position = [0, -0.30, 0.02], scale = [0.66, 0.92, 0.68], color = "#a77f65" }
 
-# Bow, string, arrow and quiver all inherit one connected carrier; no loose
-# geometry can drift away from the hands during the draw gesture.
-bow_holder = { parent = "archer_pose", position = [0.0, 0.27, 0.19], rotation = [0, 0, -5] }
-bow_grip = { parent = "bow_holder", primitive = "cylinder", position = [-0.24, -0.02, 0], rotation = [0, 0, 90], scale = [0.14, 4.5, 0.14], color = "#71553a" }
-bow_upper = { parent = "bow_holder", primitive = "sphere", position = [-0.23, 0.25, 0], rotation = [0, 0, -12], scale = [0.20, 3.5, 0.24], color = "#9b774b" }
-bow_lower = { parent = "bow_holder", primitive = "sphere", position = [-0.23, -0.29, 0], rotation = [0, 0, 12], scale = [0.20, 3.5, 0.24], color = "#9b774b" }
-bow_string = { parent = "bow_holder", primitive = "cylinder", position = [-0.23, 0.0, 0.04], scale = [0.035, 6.5, 0.035], color = "#d7c7a7" }
-arrow = { parent = "bow_holder", primitive = "cylinder", position = [0.05, 0.02, 0.07], rotation = [0, 0, 90], scale = [0.045, 5.2, 0.045], color = "#d4c29d" }
+# Bow, string, arrow and quiver all inherit one connected carrier; the grip is
+# placed at the bow hand and the string/arrow on the draw hand's reach line.
+bow_holder = { parent = "left_arm", position = [0.0, 0.0, 0.0], rotation = [0, 0, -5] }
+bow_grip = { parent = "bow_holder", primitive = "cylinder", position = [-0.47, -0.02, 0], rotation = [0, 0, 90], scale = [0.14, 4.5, 0.14], color = "#71553a" }
+bow_upper = { parent = "bow_holder", primitive = "sphere", position = [-0.46, 0.25, 0], rotation = [0, 0, -12], scale = [0.20, 3.5, 0.24], color = "#9b774b" }
+bow_lower = { parent = "bow_holder", primitive = "sphere", position = [-0.46, -0.29, 0], rotation = [0, 0, 12], scale = [0.20, 3.5, 0.24], color = "#9b774b" }
+bow_string = { parent = "bow_holder", primitive = "cylinder", position = [-0.46, 0.0, 0.04], scale = [0.035, 6.5, 0.035], color = "#d7c7a7" }
+arrow = { parent = "bow_holder", primitive = "cylinder", position = [-0.18, 0.02, 0.07], rotation = [0, 0, 90], scale = [0.045, 5.2, 0.045], color = "#d4c29d" }
 arrow_head = { parent = "arrow", primitive = "sphere", position = [0.28, 0, 0], scale = [0.12, 0.36, 0.12], color = "#aeb3ae" }
 quiver = { parent = "chest_pivot", primitive = "cylinder", position = [-0.20, -0.20, -0.19], rotation = [0, 0, -8], scale = [0.48, 3.0, 0.52], color = "#57432f" }
 quiver_rim = { parent = "quiver", primitive = "cylinder", position = [0, 0.14, 0], scale = [0.53, 0.18, 0.55], color = "#9b774b" }

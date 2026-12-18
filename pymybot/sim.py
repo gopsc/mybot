@@ -1038,7 +1038,9 @@ class SimWorld:
             return
         gesture_name = gesture.id
         actor = self._actor_state(agent.ident)
-        arm_joints = ("left_shoulder", "right_shoulder", "left_elbow", "right_elbow")
+        archer_pose = gesture_name == "archer_gesture"
+        arm_joints = (("archer_bow_arm", "archer_draw_arm") if archer_pose else
+                      ("left_shoulder", "right_shoulder", "left_elbow", "right_elbow"))
         if actor is None or actor.hp <= 0.0:
             agent.attack_elapsed = None
             for name in (gesture_name, *arm_joints):
@@ -1056,31 +1058,38 @@ class SimWorld:
         t = agent.attack_elapsed
         if t < 0.18:
             amount = t / 0.18
-            gesture_value = 42.0 * amount
-            arm_value = -24.0 * amount
-            elbow_value = 8.0 * amount
+            gesture_value = 8.0 * amount if archer_pose else 42.0 * amount
+            arm_value = (-8.0 if archer_pose else -24.0) * amount
+            elbow_value = (0.0 if archer_pose else 8.0) * amount
         elif t < 0.34:
             amount = (t - 0.18) / 0.16
-            gesture_value = 42.0 - 94.0 * amount
-            arm_value = -24.0 + 88.0 * amount
-            elbow_value = 8.0 - 42.0 * amount
+            gesture_value = (8.0 - 18.0 * amount) if archer_pose else (42.0 - 94.0 * amount)
+            arm_value = (-8.0 + 20.0 * amount) if archer_pose else (-24.0 + 88.0 * amount)
+            elbow_value = (0.0 - 10.0 * amount) if archer_pose else (8.0 - 42.0 * amount)
         elif t < 0.72:
             amount = 1.0 - (t - 0.34) / 0.38
-            gesture_value = -52.0 * amount
-            arm_value = 64.0 * amount
-            elbow_value = -34.0 * amount
+            gesture_value = -10.0 * amount if archer_pose else -52.0 * amount
+            arm_value = 12.0 * amount if archer_pose else 64.0 * amount
+            elbow_value = -10.0 * amount if archer_pose else -34.0 * amount
         else:
             gesture_value = arm_value = elbow_value = 0.0
             agent.attack_elapsed = None
         agent.world.joints[gesture.index] = gesture_value
-        for name, sign in (("left_shoulder", 1.0), ("right_shoulder", -1.0)):
-            joint = joints.get(name)
-            if joint is not None:
-                agent.world.joints[joint.index] = sign * arm_value
-        for name, sign in (("left_elbow", -1.0), ("right_elbow", 1.0)):
-            joint = joints.get(name)
-            if joint is not None:
-                agent.world.joints[joint.index] = sign * elbow_value
+        if archer_pose:
+            for name, value in (("archer_bow_arm", arm_value),
+                                ("archer_draw_arm", elbow_value)):
+                joint = joints.get(name)
+                if joint is not None:
+                    agent.world.joints[joint.index] = value
+        else:
+            for name, sign in (("left_shoulder", 1.0), ("right_shoulder", -1.0)):
+                joint = joints.get(name)
+                if joint is not None:
+                    agent.world.joints[joint.index] = sign * arm_value
+            for name, sign in (("left_elbow", -1.0), ("right_elbow", 1.0)):
+                joint = joints.get(name)
+                if joint is not None:
+                    agent.world.joints[joint.index] = sign * elbow_value
 
     def _npc_attack(self, agent, target_id):
         attacker = self._actor_state(agent.ident)

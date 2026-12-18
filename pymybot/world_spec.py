@@ -1002,7 +1002,7 @@ def _parse_articulated_parts(raw, joints, where):
         label = f"{where}.{name}"
         _name(name, label)
         part = _require_table(value, label)
-        _reject_unknown(part, (*_VIEW_PART_KEYS, "parent", "rotation", "joint", "axis", "slide", "sway"), label)
+        _reject_unknown(part, (*_VIEW_PART_KEYS, "parent", "rotation", "joint", "axis", "slide", "sway", "joint_scale"), label)
         motion = {}
         if "sway" in part:
             key = f"{label}.sway"
@@ -1038,6 +1038,8 @@ def _parse_articulated_parts(raw, joints, where):
         color = part.get("color", "slate")
         if not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
             color = _enum(color, COLOR_NAMES, f"{label}.color")
+        joint_scale = _number(part.get("joint_scale", 1.0), f"{label}.joint_scale",
+                              minimum=-100.0, maximum=100.0)
         node = {
             **motion,
             "parent": parent, "joint": joint, "primitive": primitive,
@@ -1052,6 +1054,8 @@ def _parse_articulated_parts(raw, joints, where):
         # local metres per joint unit (degrees), added before the rest rotation.
         if slide is not None:
             node["slide"] = slide
+        if joint_scale != 1.0:
+            node["jointScale"] = joint_scale
         parts[name] = node
     return parts
 

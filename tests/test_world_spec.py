@@ -146,6 +146,19 @@ def test_a_minimal_spec_parses():
     assert spec.shape.neutrals == [0.0]
 
 
+def test_articulated_part_joint_scale_is_parsed_and_bounded():
+    text = MINIMAL.replace(
+        'name = "unit"\n',
+        'name = "unit"\n[view.articulated_parts]\n'
+        'pivot = { joint = "a", axis = "z", joint_scale = 0.5 }\n')
+    part = parse_world_spec(text).view.articulated_parts["pivot"]
+    assert part["jointScale"] == pytest.approx(0.5)
+
+    bad = text.replace("joint_scale = 0.5", "joint_scale = 101")
+    with pytest.raises(WorldSpecError, match="joint_scale"):
+        parse_world_spec(bad)
+
+
 def test_a_joint_can_override_the_world_rate_limit():
     spec = parse_world_spec(MINIMAL.replace('role = "hip"',
                                              'role = "hip"\nmax_rate = 45.5'))
