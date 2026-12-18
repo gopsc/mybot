@@ -265,6 +265,33 @@ def _visual_attack_pose(t):
     return 0.0, 0.0, 0.0, 0.0, 0.0
 
 
+# Archer draw: windup -> full draw -> short hold -> release snap -> recoil ->
+# recovery. Columns: lean, gesture (chest yaw), bow arm, draw arm, draw elbow,
+# string pull, crouch (0..1 leg bend). The timeline is presentation-only.
+_ARCHER_ATTACK_DURATION_S = 0.85
+_ARCHER_ATTACK_KEYS = (
+    (0.00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+    (0.16, -4.0, -11.0, -7.0, 16.0, 24.0, 18.0, 0.55),
+    (0.36, -5.5, -14.0, -8.0, 59.0, 105.0, 80.0, 1.0),
+    (0.50, -5.5, -14.0, -8.0, 59.0, 105.0, 80.0, 1.0),
+    (0.56, 0.5, -10.0, -5.0, 66.0, 112.0, 0.0, 0.70),
+    (0.68, 7.0, -4.0, -3.0, 48.0, 76.0, 0.0, 0.25),
+    (0.85, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+)
+
+
+def _archer_attack_pose(t):
+    keys = _ARCHER_ATTACK_KEYS
+    if t <= keys[0][0] or t >= keys[-1][0]:
+        return (0.0,) * 7
+    for start, end in zip(keys, keys[1:]):
+        if start[0] <= t <= end[0]:
+            u = (t - start[0]) / (end[0] - start[0])
+            u = u * u * (3.0 - 2.0 * u)
+            return tuple(start[i] + (end[i] - start[i]) * u for i in range(1, 8))
+    return (0.0,) * 7
+
+
 # Seconds into the strike timeline when the forward lunge lands its hit.
 _STRIKE_HIT_TIME = 0.42
 # A joint retargeted within this window is treated as script keyframe
@@ -381,6 +408,8 @@ class _NpcAgent:
     attack_elapsed: float | None = None
     attack_cooldown: float = 0.0
     owns_hold: bool = False
+    gait_phase: float = 0.0
+    move_blend: float = 0.0
 
 
 @dataclass
@@ -752,21 +781,30 @@ class SimWorld:
             if "waist_roll" in joints:
                 self.joints[joints["waist_roll"].index] = math.degrees(sway)
             crouch = min(left_knee, right_knee) > 0.08
-            if crouch and not self._visual_attack_crouch:
-                self._visual_attack_elapsed = 0.0
-                self._strike_hit_done = False
-            elif self._visual_attack_elapsed is not None:
-                if not crouch:
-                    self._visual_attack_elapsed = None
-                else:
-                    self._visual_attack_elapsed += span
-                    if (not self._strike_hit_done
-                            and self._visual_attack_elapsed >= _STRIKE_HIT_TIME):
-                        self._strike_hit_done = True
-                        self._resolve_strike_hits()
-                    if self._visual_attack_elapsed >= _VISUAL_ATTACK_KEYS[-1][0]:
+            # Only bodies that actually carry the hero's spear-strike aux
+            # joints run that timeline; other legged characters (archer,
+            # queen, warrior) bend their legs for their own gestures.
+            strike_model = "attack_yaw" in joints or "attack_pitch" in joints
+            if strike_model:
+                if crouch and not self._visual_attack_crouch:
+                    self._visual_attack_elapsed = 0.0
+                    self._strike_hit_done = False
+                elif self._visual_attack_elapsed is not None:
+                    if not crouch:
                         self._visual_attack_elapsed = None
-            self._visual_attack_crouch = crouch
+                    else:
+                        self._visual_attack_elapsed += span
+                        if (not self._strike_hit_done
+                                and self._visual_attack_elapsed >= _STRIKE_HIT_TIME):
+                            self._strike_hit_done = True
+                            self._resolve_strike_hits()
+                        if self._visual_attack_elapsed >= _VISUAL_ATTACK_KEYS[-1][0]:
+                            self._visual_attack_elapsed = None
+            else:
+                self._visual_attack_elapsed = None
+                self._visual_attack_crouch = False
+                self._strike_hit_done = False
+            self._visual_attack_crouch = crouch if strike_model else False
             if self._visual_attack_elapsed is None:
                 yaw = pitch = stance = side = lean = 0.0
             else:
@@ -1030,66 +1068,155 @@ class SimWorld:
         return min(pool, key=lambda item: (item[1] - nx) ** 2 + (item[2] - nz) ** 2)
 
     def _step_npc_gesture(self, agent, dt):
-        """Animate an NPC's visual gesture joint during a short strike cycle."""
+        """Animate an NPC's visual gesture/pose layer."""
         shape = agent.world.shape
         joints = {item.id: item for item in shape.joints}
-        gesture = joints.get("queen_gesture") or joints.get("archer_gesture")
+        if "archer_gesture" in joints:
+            self._animate_archer(agent, joints, dt)
+            return
+        gesture = joints.get("queen_gesture")
         if gesture is None:
             return
-        gesture_name = gesture.id
+        arm_joints = ("left_shoulder", "right_shoulder", "left_elbow", "right_elbow")
         actor = self._actor_state(agent.ident)
-        archer_pose = gesture_name == "archer_gesture"
-        arm_joints = (("archer_bow_arm", "archer_draw_arm") if archer_pose else
-                      ("left_shoulder", "right_shoulder", "left_elbow", "right_elbow"))
         if actor is None or actor.hp <= 0.0:
             agent.attack_elapsed = None
-            for name in (gesture_name, *arm_joints):
+            for name in ("queen_gesture", *arm_joints):
                 joint = joints.get(name)
                 if joint is not None:
                     agent.world.joints[joint.index] = 0.0
+                    agent.world.targets[joint.index] = 0.0
             return
         if agent.attack_elapsed is None:
-            for name in (gesture_name, *arm_joints):
+            for name in ("queen_gesture", *arm_joints):
                 joint = joints.get(name)
                 if joint is not None:
                     agent.world.joints[joint.index] = 0.0
+                    agent.world.targets[joint.index] = 0.0
             return
         agent.attack_elapsed += max(0.0, dt)
         t = agent.attack_elapsed
         if t < 0.18:
             amount = t / 0.18
-            gesture_value = 2.0 * amount if archer_pose else 42.0 * amount
-            arm_value = 4.0 * amount if archer_pose else -24.0 * amount
-            elbow_value = -2.0 * amount if archer_pose else 8.0 * amount
+            gesture_value = 42.0 * amount
+            arm_value = -24.0 * amount
+            elbow_value = 8.0 * amount
         elif t < 0.34:
             amount = (t - 0.18) / 0.16
-            gesture_value = (2.0 - 5.0 * amount) if archer_pose else (42.0 - 94.0 * amount)
-            arm_value = (4.0 - 8.0 * amount) if archer_pose else (-24.0 + 88.0 * amount)
-            elbow_value = (-2.0 + 5.0 * amount) if archer_pose else (8.0 - 42.0 * amount)
+            gesture_value = 42.0 - 94.0 * amount
+            arm_value = -24.0 + 88.0 * amount
+            elbow_value = 8.0 - 42.0 * amount
         elif t < 0.72:
             amount = 1.0 - (t - 0.34) / 0.38
-            gesture_value = -3.0 * amount if archer_pose else -52.0 * amount
-            arm_value = -4.0 * amount if archer_pose else 64.0 * amount
-            elbow_value = 3.0 * amount if archer_pose else -34.0 * amount
+            gesture_value = -52.0 * amount
+            arm_value = 64.0 * amount
+            elbow_value = -34.0 * amount
         else:
             gesture_value = arm_value = elbow_value = 0.0
             agent.attack_elapsed = None
         agent.world.joints[gesture.index] = gesture_value
-        if archer_pose:
-            for name, value in (("archer_bow_arm", arm_value),
-                                ("archer_draw_arm", elbow_value)):
-                joint = joints.get(name)
-                if joint is not None:
-                    agent.world.joints[joint.index] = value
+        agent.world.targets[gesture.index] = gesture_value
+        for name, sign in (("left_shoulder", 1.0), ("right_shoulder", -1.0)):
+            joint = joints.get(name)
+            if joint is not None:
+                agent.world.joints[joint.index] = sign * arm_value
+                agent.world.targets[joint.index] = sign * arm_value
+        for name, sign in (("left_elbow", -1.0), ("right_elbow", 1.0)):
+            joint = joints.get(name)
+            if joint is not None:
+                agent.world.joints[joint.index] = sign * elbow_value
+                agent.world.targets[joint.index] = sign * elbow_value
+
+    def _animate_archer(self, agent, joints, dt):
+        """Drive an archer's shared visual pose as pure presentation.
+
+        Idle breathing and weight shifts keep the stance alive; the walk cycle
+        follows the NPC motion hold; the shot plays a windup, full draw, short
+        hold, string release snap and recovery. Legs use ``targets`` so the
+        normal ``max_rate`` follows them smoothly; the internal bow/body joints
+        are written directly to stay crisp against ``_advance_joints``.
+        """
+        world = agent.world
+        actor = self._actor_state(agent.ident)
+        aux_names = ("archer_lean", "archer_gesture", "archer_bow_arm",
+                     "archer_draw_arm", "archer_draw_elbow", "archer_string")
+        if actor is None or actor.hp <= 0.0:
+            agent.attack_elapsed = None
+            agent.move_blend = 0.0
+            with world._lock:
+                for name in aux_names:
+                    joint = joints.get(name)
+                    if joint is not None:
+                        world.joints[joint.index] = 0.0
+                        world.targets[joint.index] = 0.0
+                for leg in world.shape.legs:
+                    for joint_id in leg.joints:
+                        joint = joints.get(joint_id)
+                        if joint is not None:
+                            world.targets[joint.index] = _driven(joint.neutral, joint)
+            return
+        if agent.attack_elapsed is not None:
+            agent.attack_elapsed += max(0.0, dt)
+            if agent.attack_elapsed >= _ARCHER_ATTACK_DURATION_S:
+                agent.attack_elapsed = None
+        span = max(0.0, float(dt))
+        with world._lock:
+            speed = math.hypot(world.vx, world.vz)
+            turn = abs(world.yaw_rate)
+            moving = speed > 0.02 or turn > 0.06
+            goal = 1.0 if moving else 0.0
+            if span > 0.0:
+                agent.move_blend += (goal - agent.move_blend) * (1.0 - math.exp(-9.0 * span))
+            if moving and span > 0.0:
+                agent.gait_phase += span * (5.5 + 3.5 * min(speed, 1.8) + 1.5 * min(turn, 2.0))
+        now = self.t
+        phase = (sum((i + 1) * ord(ch) for i, ch in enumerate(agent.ident)) % 628) / 100.0
+        breath = math.sin(now * 1.7 + phase)
+        sway = math.sin(now * 0.9 + phase * 1.3)
+        idle_lean = 2.0 + 1.3 * breath
+        idle_gesture = 4.5 * sway
+        idle_bow = 3.0 * math.sin(now * 1.25 + phase + 0.6)
+        idle_draw = 1.6 * math.sin(now * 1.05 + phase * 0.7)
+        idle_elbow = 2.2 * math.sin(now * 0.95 + phase * 1.1)
+        if agent.attack_elapsed is None:
+            attack = (0.0,) * 7
         else:
-            for name, sign in (("left_shoulder", 1.0), ("right_shoulder", -1.0)):
+            attack = _archer_attack_pose(agent.attack_elapsed)
+        a_lean, a_gesture, a_bow, a_draw, a_elbow, a_string, crouch = attack
+        values = {
+            "archer_lean": idle_lean + a_lean,
+            "archer_gesture": idle_gesture + a_gesture,
+            "archer_bow_arm": idle_bow + a_bow,
+            "archer_draw_arm": idle_draw + a_draw,
+            "archer_draw_elbow": idle_elbow + a_elbow,
+            "archer_string": a_string,
+        }
+        blend = max(0.0, min(1.0, agent.move_blend))
+        speed_norm = min(1.0, speed / 0.65)
+        turn_norm = min(1.0, turn / 1.5)
+        stride = blend * (16.0 * speed_norm + 9.0 * turn_norm)
+        lift = blend * (11.0 * speed_norm + 6.0 * turn_norm)
+        gait = math.sin(agent.gait_phase)
+        weight = 2.5 * math.sin(now * 0.75 + phase)
+        with world._lock:
+            for name, value in values.items():
                 joint = joints.get(name)
                 if joint is not None:
-                    agent.world.joints[joint.index] = sign * arm_value
-            for name, sign in (("left_elbow", -1.0), ("right_elbow", 1.0)):
-                joint = joints.get(name)
-                if joint is not None:
-                    agent.world.joints[joint.index] = sign * elbow_value
+                    world.targets[joint.index] = float(value)
+                    world.joints[joint.index] = float(value)
+            for side, sign in (("left", 1.0), ("right", -1.0)):
+                hip = joints.get(f"{side}_hip")
+                knee = joints.get(f"{side}_knee")
+                foot = joints.get(f"{side}_foot")
+                hip_delta = sign * stride * gait + sign * weight + 4.0 * crouch
+                knee_lift = lift * max(0.0, sign * gait) + 7.0 * crouch
+                if hip is not None:
+                    world.targets[hip.index] = _driven(hip.neutral + hip_delta, hip)
+                if knee is not None:
+                    world.targets[knee.index] = _driven(knee.neutral + knee_lift, knee)
+                if foot is not None:
+                    world.targets[foot.index] = _driven(
+                        foot.neutral - 0.45 * hip_delta - 4.0 * crouch, foot)
 
     def _npc_attack(self, agent, target_id):
         attacker = self._actor_state(agent.ident)
@@ -1490,7 +1617,7 @@ class SimWorld:
             target = self._npc_targets_locked(agent.ident)
             if target is None:
                 agent.attack_elapsed = None
-                self._step_npc_gesture(agent, 0.0)
+                self._step_npc_gesture(agent, dt)
                 if agent.owns_hold:
                     agent.motion.hold()
                     agent.owns_hold = False
@@ -1519,11 +1646,11 @@ class SimWorld:
                         agent.attack_cooldown = 1.0
                 else:
                     agent.attack_elapsed = None
-                    self._step_npc_gesture(agent, 0.0)
                     speed = min(0.65, float(agent.motion.max_speed))
                     agent.motion.hold(forward=speed,
                                       yaw_rate=-turn if agent.motion.yaw_invert else turn)
                     agent.owns_hold = True
+                    self._step_npc_gesture(agent, dt)
 
     def _step_locked(self, dt, *, clock=True):
         remaining = dt

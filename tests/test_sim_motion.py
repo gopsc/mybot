@@ -347,8 +347,9 @@ def test_motion_devices_are_shipped_by_character_and_spider_models():
         text = path.read_text(encoding="utf-8")
         if 'type = "motion"' in text or "type = 'motion'" in text:
             declared.append(path.relative_to(ROOT / "demos").as_posix())
-    assert declared == ["sim_hero/hero.toml", "sim_queen/queen.toml",
-                       "sim_spider/spider_world.toml", "sim_warrior/warrior.toml"]
+    assert declared == ["sim_archer/archer.toml", "sim_hero/hero.toml",
+                       "sim_queen/queen.toml", "sim_spider/spider_world.toml",
+                       "sim_warrior/warrior.toml"]
     for entry in ("multi_model_world.toml", "weather_world.toml"):
         spec = load_world_spec(ROOT / "demos" / entry)
         assert [(device.id, device.type, device.path) for device in spec.devices] == [

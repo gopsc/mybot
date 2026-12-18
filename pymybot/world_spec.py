@@ -600,7 +600,7 @@ _SCENE_KEYS = ("spec_version", "name", "description", "primary", "instances", "d
                "physics", "view", "props", "weather")
 _ENV_KEYS = ("backend", "gravity", "friction", "substep_hz")
 _BODY_SCALARS = ("hip_radius", "thigh_radius")
-_MAX_INSTANCES = 32
+_MAX_INSTANCES = 64
 _MAX_MODEL_PARTS = 64
 _MODEL_PRIMITIVES = ("cube", "cylinder", "sphere")
 # Primitives the active robot renderer draws but the passive scene renderer

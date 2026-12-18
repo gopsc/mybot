@@ -55,6 +55,7 @@ index = 8
 neutral = 0.0
 role = "aux"
 internal = true
+max_rate = 900.0
 [[joints]]
 id = "left_hip_roll"
 index = 9
@@ -73,12 +74,35 @@ index = 11
 neutral = 0.0
 role = "aux"
 internal = true
+max_rate = 900.0
 [[joints]]
 id = "archer_draw_arm"
 index = 12
 neutral = 0.0
 role = "aux"
 internal = true
+max_rate = 900.0
+[[joints]]
+id = "archer_draw_elbow"
+index = 13
+neutral = 0.0
+role = "aux"
+internal = true
+max_rate = 1200.0
+[[joints]]
+id = "archer_string"
+index = 14
+neutral = 0.0
+role = "aux"
+internal = true
+max_rate = 2000.0
+[[joints]]
+id = "archer_lean"
+index = 15
+neutral = 0.0
+role = "aux"
+internal = true
+max_rate = 900.0
 
 [[legs]]
 id = "left"
@@ -130,17 +154,20 @@ camera_pitch = -5.0
 [view.articulated_parts]
 waist_pivot = { joint = "waist_roll", axis = "z", position = [0.0, 0.98, 0.0] }
 chest_pivot = { parent = "waist_pivot", joint = "waist_pitch", axis = "x" }
-torso = { parent = "chest_pivot", primitive = "sphere", position = [0.0, 0.145, 0.0], scale = [3.75, 5.2, 2.05], color = "#46504b" }
-robe_back = { parent = "chest_pivot", primitive = "cube", position = [0.0, -0.46, -0.07], scale = [3.2, 6.45, 0.32], color = "#252b2a" }
-robe_left = { parent = "chest_pivot", primitive = "cube", position = [0.09, -0.48, 0.06], rotation = [0, 0, 5], scale = [1.48, 5.7, 0.34], color = "#343b37" }
-robe_right = { parent = "chest_pivot", primitive = "cube", position = [-0.09, -0.50, 0.07], rotation = [0, 0, -4], scale = [1.46, 5.5, 0.34], color = "#292f2d" }
-waist_wrap = { parent = "chest_pivot", primitive = "cylinder", position = [0, -0.10, 0], scale = [3.55, 1.12, 2.0], color = "#594737" }
-belt = { parent = "chest_pivot", primitive = "cube", position = [0, -0.075, 0.105], scale = [3.05, 0.19, 0.20], color = "#80684d" }
+# Upper-body lean and twist pivots shared by torso, head, arms, bow and quiver.
+archer_lean_pivot = { parent = "chest_pivot", joint = "archer_lean", axis = "x" }
+archer_pose = { parent = "archer_lean_pivot", joint = "archer_gesture", axis = "y" }
+torso = { parent = "archer_pose", primitive = "sphere", position = [0.0, 0.145, 0.0], scale = [3.75, 5.2, 2.05], color = "#46504b" }
+robe_back = { parent = "archer_pose", primitive = "cube", position = [0.0, -0.46, -0.07], scale = [3.2, 6.45, 0.32], color = "#252b2a" }
+robe_left = { parent = "archer_pose", primitive = "cube", position = [0.09, -0.48, 0.06], rotation = [0, 0, 5], scale = [1.48, 5.7, 0.34], color = "#343b37" }
+robe_right = { parent = "archer_pose", primitive = "cube", position = [-0.09, -0.50, 0.07], rotation = [0, 0, -4], scale = [1.46, 5.5, 0.34], color = "#292f2d" }
+waist_wrap = { parent = "archer_pose", primitive = "cylinder", position = [0, -0.10, 0], scale = [3.55, 1.12, 2.0], color = "#594737" }
+belt = { parent = "archer_pose", primitive = "cube", position = [0, -0.075, 0.105], scale = [3.05, 0.19, 0.20], color = "#80684d" }
 buckle = { parent = "belt", primitive = "cube", position = [0, 0.0, 0.07], scale = [0.40, 0.42, 0.16], color = "#c0a36b" }
-neck = { parent = "chest_pivot", primitive = "cylinder", position = [0, 0.43, 0.005], scale = [0.88, 1.42, 0.86], color = "#a77f65" }
-head = { parent = "chest_pivot", primitive = "sphere", position = [0, 0.585, 0.025], scale = [1.58, 2.18, 1.70], color = "#b88e72" }
+neck = { parent = "archer_pose", primitive = "cylinder", position = [0, 0.43, 0.005], scale = [0.88, 1.42, 0.86], color = "#a77f65" }
+head = { parent = "archer_pose", primitive = "sphere", position = [0, 0.585, 0.025], scale = [1.58, 2.18, 1.70], color = "#b88e72" }
 hood = { parent = "head", primitive = "sphere", position = [0, 0.12, -0.06], scale = [1.82, 1.30, 1.95], color = "#252c2b" }
-hood_cape = { parent = "head", primitive = "cube", position = [0, -0.26, -0.08], scale = [1.55, 2.8, 0.42], color = "#2d3431" }
+hood_cape = { parent = "head", primitive = "cube", position = [0, -0.26, -0.08], scale = [1.55, 2.8, 0.42], color = "#2d3431", sway = { amplitude = [1.2, 1.8, 0], period = 2.6, lag = 30 } }
 left_eye = { parent = "head", primitive = "sphere", position = [0.03, 0.005, 0.082], scale = [0.23, 0.075, 0.08], color = "#211e1c" }
 right_eye = { parent = "head", primitive = "sphere", position = [-0.03, 0.005, 0.082], scale = [0.23, 0.075, 0.08], color = "#211e1c" }
 nose = { parent = "head", primitive = "sphere", position = [0, -0.025, 0.09], scale = [0.16, 0.31, 0.19], color = "#a77f65" }
@@ -158,24 +185,29 @@ right_knee_pivot = { parent = "right_hip_pivot", joint = "right_knee", axis = "x
 right_ankle_pivot = { parent = "right_knee_pivot", joint = "right_foot", axis = "x", position = [0, -0.23, 0] }
 right_boot = { parent = "right_ankle_pivot", primitive = "sphere", position = [0, -0.02, 0.03], scale = [1.08, 0.60, 2.35], color = "#514b45" }
 
-archer_pose = { parent = "chest_pivot", joint = "archer_gesture", axis = "y" }
-# The bow arm reaches across the torso; both hands meet the grip/string at
-# chest height. Coordinates are model-local and inherit the same pose pivot.
-left_arm = { parent = "archer_pose", joint = "archer_bow_arm", axis = "z", position = [0.17, 0.25, 0.0], rotation = [0, 0, 78], joint_scale = 0.10 }
-left_sleeve = { parent = "left_arm", primitive = "sphere", position = [0, -0.12, 0], scale = [1.65, 2.8, 1.7], color = "#39413d" }
+# Bow arm: shoulders aim forward, bow rides the left hand.
+left_arm_mount = { parent = "archer_pose", position = [0.13, 0.27, 0.02], rotation = [0, -18, 0] }
+left_arm = { parent = "left_arm_mount", joint = "archer_bow_arm", axis = "x", position = [0, 0, 0], rotation = [-78, 0, 0] }
+left_sleeve = { parent = "left_arm", primitive = "sphere", position = [0, -0.12, 0], scale = [1.45, 2.5, 1.55], color = "#39413d" }
 left_hand = { parent = "left_arm", primitive = "sphere", position = [0, -0.30, 0.02], scale = [0.66, 0.92, 0.68], color = "#a77f65" }
-right_arm = { parent = "archer_pose", joint = "archer_draw_arm", axis = "z", position = [-0.17, 0.25, 0.08], rotation = [0, 0, -72], joint_scale = 0.10 }
-right_sleeve = { parent = "right_arm", primitive = "sphere", position = [0, -0.12, 0], scale = [1.65, 2.8, 1.7], color = "#333a37" }
-right_hand = { parent = "right_arm", primitive = "sphere", position = [0, -0.30, 0.02], scale = [0.66, 0.92, 0.68], color = "#a77f65" }
 
-# Bow, string, arrow and quiver all inherit one connected carrier; the grip is
-# placed at the bow hand and the string/arrow on the draw hand's reach line.
-bow_holder = { parent = "archer_pose", position = [0.0, 0.27, 0.08], rotation = [0, 0, -5] }
-bow_grip = { parent = "bow_holder", primitive = "cylinder", position = [-0.16, -0.02, 0], rotation = [0, 0, 90], scale = [0.14, 4.5, 0.14], color = "#71553a" }
-bow_upper = { parent = "bow_holder", primitive = "sphere", position = [-0.15, 0.25, 0], rotation = [0, 0, -12], scale = [0.20, 3.5, 0.24], color = "#9b774b" }
-bow_lower = { parent = "bow_holder", primitive = "sphere", position = [-0.15, -0.29, 0], rotation = [0, 0, 12], scale = [0.20, 3.5, 0.24], color = "#9b774b" }
-bow_string = { parent = "bow_holder", primitive = "cylinder", position = [-0.15, 0.0, 0.04], scale = [0.035, 6.5, 0.035], color = "#d7c7a7" }
-arrow = { parent = "bow_holder", primitive = "cylinder", position = [0.13, 0.02, 0.07], rotation = [0, 0, 90], scale = [0.045, 5.2, 0.045], color = "#d4c29d" }
-arrow_head = { parent = "arrow", primitive = "sphere", position = [0.28, 0, 0], scale = [0.12, 0.36, 0.12], color = "#aeb3ae" }
-quiver = { parent = "chest_pivot", primitive = "cylinder", position = [-0.20, -0.20, -0.19], rotation = [0, 0, -8], scale = [0.48, 3.0, 0.52], color = "#57432f" }
+# Draw arm: upper arm + elbow joint let the right hand pull the string back.
+right_arm_mount = { parent = "archer_pose", position = [-0.15, 0.27, 0.03], rotation = [0, 35, 0] }
+right_arm = { parent = "right_arm_mount", joint = "archer_draw_arm", axis = "x", position = [0, 0, 0], rotation = [-81, 0, 0] }
+right_sleeve = { parent = "right_arm", primitive = "sphere", position = [0, -0.085, 0], scale = [1.45, 2.2, 1.5], color = "#333a37" }
+right_elbow_pivot = { parent = "right_arm", joint = "archer_draw_elbow", axis = "-x", position = [0, -0.17, 0], rotation = [7, 0, 0] }
+right_cuff = { parent = "right_elbow_pivot", primitive = "cylinder", position = [0, -0.055, 0.005], scale = [1.30, 0.55, 1.35], color = "#4a4036" }
+right_forearm = { parent = "right_elbow_pivot", primitive = "sphere", position = [0, -0.085, 0], scale = [1.30, 2.3, 1.35], color = "#333a37" }
+right_hand = { parent = "right_elbow_pivot", primitive = "sphere", position = [0, -0.165, 0.02], scale = [0.66, 0.92, 0.68], color = "#a77f65" }
+
+# Bow, string and arrow ride the bow hand; the string/arrow slide back along
+# the draw joint so the right hand stays on the nock as it pulls.
+bow_holder = { parent = "left_arm", position = [0, -0.30, 0.02], rotation = [68.4775, 57.3854, 55.478] }
+bow_grip = { parent = "bow_holder", primitive = "cylinder", position = [0, 0, 0], scale = [0.16, 2.2, 0.16], color = "#71553a" }
+bow_upper = { parent = "bow_holder", primitive = "sphere", position = [0, 0.20, 0], rotation = [0, 0, -8], scale = [0.18, 3.8, 0.22], color = "#9b774b" }
+bow_lower = { parent = "bow_holder", primitive = "sphere", position = [0, -0.20, 0], rotation = [0, 0, 8], scale = [0.18, 3.8, 0.22], color = "#9b774b" }
+bow_string = { parent = "bow_holder", joint = "archer_string", axis = "none", slide = [-0.00095, -0.00065, -0.00159], primitive = "cylinder", position = [0, 0, 0.015], scale = [0.03, 7.0, 0.03], color = "#d7c7a7" }
+arrow = { parent = "bow_holder", joint = "archer_string", axis = "none", slide = [-0.00095, -0.00065, -0.00159], primitive = "cylinder", position = [0, 0, 0.26], rotation = [90, 0, 0], scale = [0.045, 5.0, 0.045], color = "#d4c29d" }
+arrow_head = { parent = "arrow", primitive = "sphere", position = [0, 0.26, 0], scale = [0.11, 0.32, 0.11], color = "#aeb3ae" }
+quiver = { parent = "archer_pose", primitive = "cylinder", position = [-0.20, -0.20, -0.19], rotation = [0, 0, -8], scale = [0.48, 3.0, 0.52], color = "#57432f", sway = { amplitude = [0, 1.5, 1.2], period = 3.0, lag = 60 } }
 quiver_rim = { parent = "quiver", primitive = "cylinder", position = [0, 0.14, 0], scale = [0.53, 0.18, 0.55], color = "#9b774b" }

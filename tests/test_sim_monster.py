@@ -197,25 +197,115 @@ def test_monster_without_targets_or_with_prop_role_stays_put():
     assert (multi.world.x, multi.world.z, multi.world.yaw) == pytest.approx(before, abs=1e-9)
 
 
-def test_archer_pose_keeps_both_arms_attached_and_moves_them_modestly():
-    rig = build_rig_from_spec(load_world_spec(DEMO / "archer_world.toml"))
+def test_archer_draw_release_is_visible_smooth_and_keeps_hands_on_bow():
+    import math
+
+    from pymybot.sim import articulated_part_transforms
+    from pymybot.world_spec import load_world_spec as _load
+
+    rig = build_rig_from_spec(_load(DEMO / "archer_world.toml"))
     world = rig.world
     archers = [agent for agent in world._npc_agents if agent.ident.startswith("archer")]
     assert len(archers) == 4
-    for agent in archers:
-        joints = {joint.id: joint.index for joint in agent.world.shape.joints}
-        assert {"archer_gesture", "archer_bow_arm", "archer_draw_arm"} <= set(joints)
+    agent = archers[0]
+    joints = {joint.id: joint.index for joint in agent.world.shape.joints}
+    assert {"archer_gesture", "archer_bow_arm", "archer_draw_arm",
+            "archer_draw_elbow", "archer_string", "archer_lean"} <= set(joints)
 
-    observed = {agent.ident: [] for agent in archers}
+    names = ("archer_lean", "archer_gesture", "archer_bow_arm", "archer_draw_arm",
+             "archer_draw_elbow", "archer_string")
+    low = {name: math.inf for name in names}
+    high = {name: -math.inf for name in names}
+    step = {name: 0.0 for name in names}
+    previous = {name: agent.world.joints[joints[name]] for name in names}
+    best_draw = None
+    best_string = -math.inf
+    for _ in range(180):
+        world.step(1.0 / 60.0)
+        for name in names:
+            value = agent.world.joints[joints[name]]
+            low[name] = min(low[name], value)
+            high[name] = max(high[name], value)
+            step[name] = max(step[name], abs(value - previous[name]))
+            previous[name] = value
+        if agent.world.joints[joints["archer_string"]] > best_string:
+            best_string = agent.world.joints[joints["archer_string"]]
+            best_draw = list(agent.world.joints)
+
+    # Full draw and release are clearly readable instead of a tiny twitch.
+    assert high["archer_draw_arm"] - low["archer_draw_arm"] > 45.0
+    assert high["archer_draw_elbow"] - low["archer_draw_elbow"] > 80.0
+    assert high["archer_string"] > 60.0
+    assert high["archer_lean"] - low["archer_lean"] > 8.0
+    assert high["archer_gesture"] - low["archer_gesture"] > 10.0
+    assert high["archer_bow_arm"] - low["archer_bow_arm"] > 6.0
+    # Joint targets advance continuously per frame; the release snap is short
+    # but never a single-frame teleport.
+    assert step["archer_draw_arm"] < 16.0
+    assert step["archer_draw_elbow"] < 20.0
+    assert step["archer_string"] < 45.0
+    assert step["archer_lean"] < 6.0
+
+    # At full draw the left hand still holds the bow grip and the right hand
+    # meets the pulled string.
+    assert best_draw is not None
+    parts = []
+    for name, part in agent.world.view.articulated_parts.items():
+        joint = part["joint"]
+        parts.append({**part, "id": name,
+                      "jointIndex": joints[joint] if joint else None, "zero": 0.0})
+    positions = {part["id"]: pos for part, pos, _rot in
+                 articulated_part_transforms(parts, best_draw, world.t)}
+    left = positions["left_hand"]
+    grip = positions["bow_grip"]
+    right = positions["right_hand"]
+    string = positions["bow_string"]
+    assert math.dist(left, grip) < 0.02
+    assert math.dist(right, string) < 0.06
+
+
+def test_archer_idle_breathing_and_walk_gait_animate_at_rest_and_while_moving():
+    from pymybot.world_spec import AttackSpec
+
+    rig = build_rig_from_spec(load_world_spec(DEMO / "archer_world.toml"))
+    world = rig.world
+    agent = next(item for item in world._npc_agents if item.ident == "archer")
+    joints = {joint.id: joint.index for joint in agent.world.shape.joints}
+
+    # Idle: with no live monster, the archer still breathes and shifts weight.
+    world.set_actor_hp("spider", 0.0)
+    lean = []
+    gesture = []
     for _ in range(120):
         world.step(1.0 / 60.0)
-        for agent in archers:
-            values = [agent.world.joints[joints[name]] for name in
-                      ("archer_gesture", "archer_bow_arm", "archer_draw_arm")]
-            observed[agent.ident].append(values)
-    for poses in observed.values():
-        assert max(abs(value) for pose in poses for value in pose) <= 5.1
-        assert any(any(abs(value) > 0.1 for value in pose) for pose in poses)
+        lean.append(agent.world.joints[joints["archer_lean"]])
+        gesture.append(agent.world.joints[joints["archer_gesture"]])
+    assert max(lean) - min(lean) > 1.5
+    assert max(gesture) - min(gesture) > 4.0
+    assert agent.world.joints[joints["archer_string"]] == pytest.approx(0.0, abs=0.1)
+
+    # Short range makes the archers walk toward the spider: legs alternate and
+    # the body actually approaches instead of sliding rigidly.
+    rig = build_rig_from_spec(load_world_spec(DEMO / "archer_world.toml"))
+    world = rig.world
+    for actor in world._actor_states:
+        if actor.ident.startswith("archer"):
+            actor.attack = AttackSpec(range=0.8, arc=150.0, targets=1, damage=18.0,
+                                      accuracy=0.95, min_accuracy=0.20)
+    agent = next(item for item in world._npc_agents if item.ident == "archer")
+    joints = {joint.id: joint.index for joint in agent.world.shape.joints}
+    start_z = agent.world.z
+    hips = []
+    knees = []
+    for _ in range(90):
+        world.step(1.0 / 60.0)
+        hips.append(agent.world.joints[joints["left_hip"]])
+        knees.append(agent.world.joints[joints["left_knee"]])
+    assert agent.target == "spider"
+    assert agent.world.z < start_z - 0.15
+    assert agent.move_blend > 0.8
+    assert max(hips) - min(hips) > 12.0
+    assert max(knees) - min(knees) > 3.0
 
 
 def test_queen_npc_drives_visible_attack_gesture_and_returns_to_rest():

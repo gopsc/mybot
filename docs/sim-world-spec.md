@@ -208,7 +208,7 @@ stats = { max_hp = 50.0 }   # attack 仍继承模型的 14.0
   实例上同样可写 `attack = { range = 0.8 }` 局部合并。攻击时间线推进到命中时刻（约 0.42 s，突刺前冲顶点）时结算一次：以攻击者朝向（模型 +Z）为前方，筛出攻击者阵营的存活敌人（`human`/`npc` 的敌人是 `monster`，`monster` 的敌人是 `human`/`npc`），取水平距离不超过 `range` 且位于 `arc` 前方扇形内、按距离最近的前 `targets` 个目标，各自扣减 `damage`（生命钳制到 0，归零即 `alive = false`）。同一次突刺只结算一次；任何角色（`human` / `npc` / `monster`，包括主角色、NPC 队友和实例）生命归零后都不再作为目标、不能主动移动或做出动作：其 `SimWorld` 冻结（速度与 `motion` 保持清零，关节目标/插值、动作时间线、怪物攻击前扑与 NPC 攻击手势均停止，`command_velocity`/`face_camera`/`set_joint`/`MotionSim` 写入被忽略），3D 名牌随 `alive = false` 隐藏，模型以纯视觉动画向侧面翻滚约 88° 倒下并抬升到贴地位置（主角色分层模型、实例蜘蛛、NPC 与静态角色均支持，非物理刚体效果）。死亡角色的碰撞体不会从碰撞求解中移除：怪物、NPC 与主角的尸体仍可被其他可移动体推动或连锁推动，并同样受视图地面边界限制。玩家控制的角色死亡后，GUI 的 `gui.move`、镜头跟随转向、事件动作与编辑器脚本运行也会被拒绝，已按住的移动在死亡时立即清零；通过 `set_actor_hp` 恢复正生命值可解除冻结。伤害变化写入 `snapshot().actors`，并触发 `serve.py` 的 `sim.state` 推送更新血条。
 - 省略 `display_name` 时回退到内置中文映射（`wayfarer-hero` → 游侠、`fuxi` → 伏羲、`sim-spider` → 机关蛛），其余回退到模型 `name`（纯几何零件模型回退到实例 id），因此旧版 dnfs 缓存里的模型也能显示中文名；`[stats]` 省略时旧版缓存里的上述三个模型回退到演示数值（游侠 120/18、伏羲 150/14、机关蛛 80/8），其他模型为 `max_hp = 100.0`、`attack = 0.0`；`[attack]` 省略时使用默认 `range = 1.2`、`arc = 90`、`targets = 1`、`damage` 取 `stats.attack`。`role = "prop"` 的实例不会进入 `snapshot().actors`，也不显示头顶名牌。
 - 运行状态的当前生命归 `SimWorld` 所有（初始等于 `max_hp`），TOML 不保存可变状态。`SimWorld.set_actor_hp(ident, hp)` 将当前值钳制到 `[0, max_hp]`，`hp = 0` 即 `alive = false` 并冻结该角色所在世界（恢复正生命值解除冻结）；后续战斗/受击流程可在此基础上扣血。
-- 快照顶层在存在可见角色时追加 `actors` 数组（bounded，最多主实例 + 32 个实例）：每项含 `id`、`name`、`role`、`primary`、`position`（世界米，地面基准）、`height`（模型可见高度米，含缩放）、`max_hp`、`hp`、`attack`、`alive`。位置对结构化实例/主实例每 tick 从各自 `SimWorld` 读取，静态 NPC 使用实例摆放位置。`serve.py` 的 `sim.state` 变更检测 key 已纳入 `actors`，掉血/移动/改名都会触发推送。
+- 快照顶层在存在可见角色时追加 `actors` 数组（bounded，最多主实例 + 64 个实例）：每项含 `id`、`name`、`role`、`primary`、`position`（世界米，地面基准）、`height`（模型可见高度米，含缩放）、`max_hp`、`hp`、`attack`、`alive`。位置对结构化实例/主实例每 tick 从各自 `SimWorld` 读取，静态 NPC 使用实例摆放位置。`serve.py` 的 `sim.state` 变更检测 key 已纳入 `actors`，掉血/移动/改名都会触发推送。
 - 3D GUI 在 Qt 第三人称画面叠加 2D 名牌层：按 `role` 区分边框（`human` 天蓝、`npc` 琥珀、`monster` 红），`human`/`npc` 显示 `display_name` 与按 `hp / max_hp` 缩放的绿色/橙色/红色血条，`monster` 只显示紧凑的红色血条、不显示名字；主实例（`primary = true`）的名牌层级最高，始终覆盖在其他角色名牌之上；锚点取 `(position.x, position.y + height + 0.08, position.z)` 并用 `View3D.mapFrom3DScene` 投影，随镜头环绕/缩放、跟随目标和实例移动刷新；`alive = false` 或移出视野时隐藏。Pillow 第一人称抓图不绘制名牌。
 
 ### 4.3 `[[joints]]`
@@ -366,7 +366,7 @@ tile_size = 0.5                # 一张图平铺的边长，单位米
 
 ### 4.7 `[[instances]]`：可复用的模型与碰撞体
 
-一个世界最多 32 个实例（含主实例）。`primary` 指定玩家默认控制的物体；本地世界中的非主实例可通过 `structure` 独立启动自己的设备和 Daemon。未挂载结构的实例仍是道具。
+一个世界最多 64 个实例（含主实例）。`primary` 指定玩家默认控制的物体；本地世界中的非主实例可通过 `structure` 独立启动自己的设备和 Daemon。未挂载结构的实例仍是道具。
 
 实例可选 `role` 覆盖模型默认角色（`prop` / `human` / `npc` / `monster`），并可写 `display_name = "小伏羲"`、`stats = { max_hp = 50.0, attack = 6.0 }` 覆盖模型的显示名称与局部战斗属性（未写的字段继承模型值），还可写 `monster = { speed = 0.4, turn_rate = 90.0, stop_distance = 0.45 }` 覆盖模型的怪物参数（未写的字段继承模型值）。`role = "monster"` 的可运行实例必须挂载 `structure` 且模型声明 `motion` 器件；没有结构的被动实例即使模型默认角色是 `monster` 也只作静态外观。显式给无结构实例写 `role = "monster"` 会在解析时被拒绝。实例还可写 `collision_radius` 覆盖模型默认值或自动几何半径（`0` 禁用该实例的碰撞）、`pushable` 覆盖是否可被推动、`collision_mass` 覆盖碰撞质量；模型顶层同名键声明模型默认值。实例还可写 `aura = { delay = 2.0, duration = 3.0, radius = 1.0, color = "#00ff80", intensity = 1.5 }` 局部覆盖模型的 `[aura]` 参数（未写字段继承模型；`intensity = 0` 关闭；同一模型的不同实例可配置不同延迟、颜色和亮度，同步后各自按 `SimWorld` 时间释放；见 §4.2 光环说明）。
 
