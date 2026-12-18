@@ -197,6 +197,27 @@ def test_monster_without_targets_or_with_prop_role_stays_put():
     assert (multi.world.x, multi.world.z, multi.world.yaw) == pytest.approx(before, abs=1e-9)
 
 
+def test_archer_pose_keeps_both_arms_attached_and_moves_them_modestly():
+    rig = build_rig_from_spec(load_world_spec(DEMO / "archer_world.toml"))
+    world = rig.world
+    archers = [agent for agent in world._npc_agents if agent.ident.startswith("archer")]
+    assert len(archers) == 4
+    for agent in archers:
+        joints = {joint.id: joint.index for joint in agent.world.shape.joints}
+        assert {"archer_gesture", "archer_bow_arm", "archer_draw_arm"} <= set(joints)
+
+    observed = {agent.ident: [] for agent in archers}
+    for _ in range(120):
+        world.step(1.0 / 60.0)
+        for agent in archers:
+            values = [agent.world.joints[joints[name]] for name in
+                      ("archer_gesture", "archer_bow_arm", "archer_draw_arm")]
+            observed[agent.ident].append(values)
+    for poses in observed.values():
+        assert max(abs(value) for pose in poses for value in pose) <= 5.1
+        assert any(any(abs(value) > 0.1 for value in pose) for pose in poses)
+
+
 def test_queen_npc_drives_visible_attack_gesture_and_returns_to_rest():
     rig = build_rig_from_spec(load_world_spec(DEMO / "queen_world.toml"))
     world = rig.world

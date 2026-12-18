@@ -1058,19 +1058,19 @@ class SimWorld:
         t = agent.attack_elapsed
         if t < 0.18:
             amount = t / 0.18
-            gesture_value = 8.0 * amount if archer_pose else 42.0 * amount
-            arm_value = (-8.0 if archer_pose else -24.0) * amount
-            elbow_value = (0.0 if archer_pose else 8.0) * amount
+            gesture_value = 2.0 * amount if archer_pose else 42.0 * amount
+            arm_value = 4.0 * amount if archer_pose else -24.0 * amount
+            elbow_value = -2.0 * amount if archer_pose else 8.0 * amount
         elif t < 0.34:
             amount = (t - 0.18) / 0.16
-            gesture_value = (8.0 - 18.0 * amount) if archer_pose else (42.0 - 94.0 * amount)
-            arm_value = (-8.0 + 20.0 * amount) if archer_pose else (-24.0 + 88.0 * amount)
-            elbow_value = (0.0 - 10.0 * amount) if archer_pose else (8.0 - 42.0 * amount)
+            gesture_value = (2.0 - 5.0 * amount) if archer_pose else (42.0 - 94.0 * amount)
+            arm_value = (4.0 - 8.0 * amount) if archer_pose else (-24.0 + 88.0 * amount)
+            elbow_value = (-2.0 + 5.0 * amount) if archer_pose else (8.0 - 42.0 * amount)
         elif t < 0.72:
             amount = 1.0 - (t - 0.34) / 0.38
-            gesture_value = -10.0 * amount if archer_pose else -52.0 * amount
-            arm_value = 12.0 * amount if archer_pose else 64.0 * amount
-            elbow_value = -10.0 * amount if archer_pose else -34.0 * amount
+            gesture_value = -3.0 * amount if archer_pose else -52.0 * amount
+            arm_value = -4.0 * amount if archer_pose else 64.0 * amount
+            elbow_value = 3.0 * amount if archer_pose else -34.0 * amount
         else:
             gesture_value = arm_value = elbow_value = 0.0
             agent.attack_elapsed = None
