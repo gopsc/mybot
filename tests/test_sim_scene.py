@@ -74,7 +74,14 @@ def test_structured_spider_instance_drives_pose_and_joints_in_both_views():
     from pymybot.gui.scene3d import _articulated_transforms
     from pymybot.sim import articulated_part_transforms as _part_transforms
 
+    from dataclasses import replace
+
     spec = load_world_spec(CALIBRATION.parent / "hero_world.toml")
+    # Use the structured spider as a non-AI prop so the manual joint targets
+    # below are not overwritten by monster gait animation.
+    spec = replace(spec, instances=tuple(
+        replace(item, role="prop") if item.id == "spider" else item
+        for item in spec.instances))
     rig = build_rig_from_spec(spec)
     world = rig.world
     child = world.instance_worlds["spider"]

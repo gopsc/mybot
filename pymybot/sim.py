@@ -395,6 +395,9 @@ class _MonsterAgent:
     owns_hold: bool = False
     attack_cooldown: float = 0.0
     attack_elapsed: float | None = None
+    gait_phase: float = 0.0
+    move_blend: float = 0.0
+    gait_driven: bool = False
 
 
 @dataclass
@@ -658,6 +661,7 @@ class SimWorld:
     # floor when the world advances or collision separation pushes it.
     _floor_half: float = field(default=2.0, init=False, repr=False, compare=False)
     _floor_radius: float = field(default=0.0, init=False, repr=False, compare=False)
+    _scene_cache: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         self._floor_half = _floor_half_extent(self.view)
@@ -993,6 +997,11 @@ class SimWorld:
                 self._strike_hit_done = False
                 for index in range(len(self._joint_velocities)):
                     self._joint_velocities[index] = 0.0
+                # Freeze the visual pose exactly where death caught it: no
+                # interpolation toward an older target after the actor dies.
+                for index, joint in enumerate(self.joints):
+                    if index < len(self.targets):
+                        self.targets[index] = joint
 
     def _actor_state(self, ident):
         for actor in self._actor_states:
@@ -1126,6 +1135,62 @@ class SimWorld:
             if joint is not None:
                 agent.world.joints[joint.index] = sign * elbow_value
                 agent.world.targets[joint.index] = sign * elbow_value
+
+    def _animate_monster_gait(self, agent, dt, speed=0.0, turn_rate=0.0):
+        """Drive a legged monster's walk cycle directly in the presentation layer.
+
+        Keeping the gait in ``SimWorld`` avoids one background MT script worker
+        (and its Lua driver traffic) per monster instance; the visual result is
+        the same four-leg walking cycle while the AI-owned motion hold moves
+        the body.
+        """
+        world = agent.world
+        legs = world.shape.legs
+        if not legs:
+            return
+        joints = {joint.id: joint for joint in world.shape.joints}
+        span = max(0.0, float(dt))
+        moving = speed > 0.02 or turn_rate > 1.0
+        goal = 1.0 if moving else 0.0
+        with world._lock:
+            if span > 0.0:
+                agent.move_blend += (goal - agent.move_blend) * (1.0 - math.exp(-10.0 * span))
+            if moving and span > 0.0:
+                agent.gait_phase += span * (
+                    6.5 + 4.0 * min(speed / 0.4, 1.5) + 0.03 * min(turn_rate, 120.0))
+            blend = max(0.0, min(1.0, agent.move_blend))
+            if blend <= 1e-4 and not moving:
+                if not agent.gait_driven:
+                    return
+                agent.gait_driven = False
+                targets = {}
+                for leg in legs:
+                    for joint_id in leg.joints:
+                        joint = joints.get(joint_id)
+                        if joint is not None:
+                            targets[joint.index] = _driven(joint.neutral, joint)
+                for index, value in targets.items():
+                    if abs(world.targets[index] - value) > 1e-6:
+                        world.targets[index] = value
+                return
+            agent.gait_driven = True
+            phase_step = math.tau / len(legs)
+            for leg_index, leg in enumerate(legs):
+                phi = agent.gait_phase + leg_index * phase_step
+                swing = math.sin(phi)
+                lift = max(0.0, math.cos(phi))
+                hip = joints.get(leg.joints[0])
+                thigh = joints.get(leg.joints[1])
+                claw = joints.get(leg.joints[2])
+                if hip is not None:
+                    world.targets[hip.index] = _driven(
+                        hip.neutral + blend * (-18.0 + 14.0 * swing), hip)
+                if thigh is not None:
+                    world.targets[thigh.index] = _driven(
+                        thigh.neutral + blend * (8.0 + 22.0 * lift), thigh)
+                if claw is not None:
+                    world.targets[claw.index] = _driven(
+                        claw.neutral + blend * 4.0 * lift, claw)
 
     def _animate_archer(self, agent, joints, dt):
         """Drive an archer's shared visual pose as pure presentation.
@@ -1558,6 +1623,7 @@ class SimWorld:
                 if agent.owns_hold:
                     motion.hold()
                     agent.owns_hold = False
+                self._animate_monster_gait(agent, dt, 0.0, 0.0)
                 continue
             # Grudge: a monster remembers whoever last damaged it and keeps
             # chasing that attacker while they are alive and still a valid
@@ -1597,9 +1663,11 @@ class SimWorld:
                             agent.attack_elapsed = 0.0
                 if speed <= 0.0 and turn == 0.0:
                     motion.hold()
+                    self._animate_monster_gait(agent, dt, 0.0, 0.0)
                 else:
                     logical_turn = -turn if motion.yaw_invert else turn
                     motion.hold(forward=speed, yaw_rate=logical_turn)
+                    self._animate_monster_gait(agent, dt, speed, abs(turn))
                 agent.owns_hold = True
 
     def _step_npcs(self, dt):
@@ -1870,7 +1938,13 @@ class SimWorld:
         separates a leg's resting angle from the commanded one, and the static
         props. A renderer that receives this needs to know nothing about the
         robot.
+
+        The scene description is static after the rig is assembled, so build it
+        once; snapshots taken at 30 Hz would otherwise rebuild the full instance
+        tree on every tick even when ``serve`` strips it from compact frames.
         """
+        if self._scene_cache is not None:
+            return self._scene_cache
         view = self.view or ViewSpec()
         physics = self.shape.physics
         scale = self.scale
@@ -1973,6 +2047,7 @@ class SimWorld:
         if any(node.get("sway") for group in (scene, *scene.get("instances", ()))
                for node in (group.get("articulatedParts") or group.get("restParts") or ())):
             scene["timeAnimated"] = True
+        self._scene_cache = scene
         return scene
 
     def articulated_parts(self):

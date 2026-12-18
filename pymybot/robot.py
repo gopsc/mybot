@@ -557,6 +557,19 @@ class Robot:
         agents = getattr(world, "_monster_agents", ())
         if not any(agent.ident == ident and agent.world is child.sim.world for agent in agents):
             return None
+        # Legged monsters get their walk cycle directly from SimWorld's
+        # presentation layer. Skipping the per-instance MT worker avoids a
+        # background thread and Lua driver traffic for every monster, which
+        # dominates CPU in crowded scenes. Non-legged monsters keep the script
+        # animation path as a fallback.
+        child_world = getattr(getattr(child, "sim", None), "world", None)
+        shape = getattr(child_world, "shape", None)
+        legs = getattr(shape, "legs", ())
+        joint_ids = {joint.id for joint in getattr(shape, "joints", ())}
+        if legs and all(len(leg.joints) >= 3 and all(joint_id in joint_ids
+                                                       for joint_id in leg.joints[:3])
+                        for leg in legs):
+            return None
         # A legacy structure with its own `.mt` Daemon already animates this
         # actor; running a second script would fight for the same bus.
         for _name, (table, row) in child._rows(child.tables).items():

@@ -12,13 +12,15 @@ DEMO = ROOT / "demos" / "sim_spider"
 BASIC = ROOT / "tests" / "fixtures" / "basic"
 
 
-def test_monster_ai_plays_walk_script_and_stops_with_stand_pose():
+def test_monster_ai_animates_walk_natively_and_stops_with_stand_pose():
     robot = Robot.from_file(
         ROOT / "demos" / "sim_hero" / "hero_sim.sql",
         module_paths=[DEMO / "modules", BASIC],
         world_spec=load_world_spec(ROOT / "demos" / "monster_world.toml"),
     )
-    assert [animation.ident for animation in robot._monster_animations] == ["spider"]
+    # Legged monsters are animated directly by SimWorld, so no per-monster MT
+    # script worker threads are spawned.
+    assert robot._monster_animations == []
     with robot:
         child = robot._instance_robots["spider"]
         rest = list(child.sim.world.joints)
@@ -31,7 +33,7 @@ def test_monster_ai_plays_walk_script_and_stops_with_stand_pose():
                 break
             time.sleep(0.02)
         assert walking, "monster AI did not start the walk animation"
-        # Once the monster reaches the target the final stand script restores
+        # Once the monster reaches its target the native gait blends back to
         # the neutral leg pose.
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:

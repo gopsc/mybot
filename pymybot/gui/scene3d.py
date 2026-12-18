@@ -17,7 +17,7 @@ import struct
 from pathlib import Path
 
 from PySide6.QtCore import Property, QMetaObject, QObject, Qt, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QColor, QQuaternion, QVector3D
+from PySide6.QtGui import QColor, QVector3D
 from PySide6.QtWidgets import QLabel, QStackedLayout, QVBoxLayout, QWidget
 
 from .jointmap import LEG_COUNT, scene_legs
@@ -189,6 +189,64 @@ def _scene_parts(parts, *, has_legs=False, skip_floor=True):
 
 
 _PART_AXES = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
+_IDENTITY3 = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+
+
+def _mat_mul(a, b):
+    return (a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
+            a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
+            a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
+            a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
+            a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
+            a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
+            a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
+            a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
+            a[6] * b[2] + a[7] * b[5] + a[8] * b[8])
+
+
+def _euler_matrix(pitch, yaw, roll):
+    """Row-major matrix for Qt's QQuaternion.fromEulerAngles(pitch, yaw, roll)."""
+    p, y, r = math.radians(pitch), math.radians(yaw), math.radians(roll)
+    cp, sp = math.cos(p), math.sin(p)
+    cy, sy = math.cos(y), math.sin(y)
+    cr, sr = math.cos(r), math.sin(r)
+    m00, m01 = cr, -sr
+    m10, m11, m12 = cp * sr, cp * cr, -sp
+    m20, m21, m22 = sp * sr, sp * cr, cp
+    return (cy * m00 + sy * m20, cy * m01 + sy * m21, sy * m22,
+            m10, m11, m12,
+            -sy * m00 + cy * m20, -sy * m01 + cy * m21, cy * m22)
+
+
+def _axis_matrix(axis, degrees):
+    r = math.radians(degrees)
+    c, s = math.cos(r), math.sin(r)
+    if axis == "x":
+        return (1.0, 0.0, 0.0, 0.0, c, -s, 0.0, s, c)
+    if axis == "y":
+        return (c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c)
+    return (c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0)
+
+
+def _quat_from_matrix(m):
+    """Return ``[w, x, y, z]`` matching the rotation matrix ``m``."""
+    m00, m01, m02, m10, m11, m12, m20, m21, m22 = m
+    trace = m00 + m11 + m22
+    if trace > 0.0:
+        s = math.sqrt(trace + 1.0) * 2.0
+        w, x, y, z = 0.25 * s, (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s
+    elif m00 > m11 and m00 > m22:
+        s = math.sqrt(1.0 + m00 - m11 - m22) * 2.0
+        w, x, y, z = (m21 - m12) / s, 0.25 * s, (m01 + m10) / s, (m02 + m20) / s
+    elif m11 > m22:
+        s = math.sqrt(1.0 + m11 - m00 - m22) * 2.0
+        w, x, y, z = (m02 - m20) / s, (m01 + m10) / s, 0.25 * s, (m12 + m21) / s
+    else:
+        s = math.sqrt(1.0 + m22 - m00 - m11) * 2.0
+        w, x, y, z = (m10 - m01) / s, (m02 + m20) / s, (m12 + m21) / s, 0.25 * s
+    if w < 0.0:
+        w, x, y, z = -w, -x, -y, -z
+    return [w, x, y, z]
 
 # The camera pivot eases toward the controlled robot instead of jumping to
 # every pose sample. sim.state arrives about every 33 ms, so a quarter of the
@@ -304,43 +362,118 @@ def _instance_root_affine(px, py, pz, yaw_deg, scale, pose, attack):
     return root
 
 
+class _ArticulatedPlan:
+    """Compiled rigid-parent solver; compile once, evaluate every frame.
+
+    The previous evaluator allocated a QVector3D and QQuaternion per node per
+    frame. With dozens of animated instances that dominated GUI CPU, so nodes
+    are compiled to plain tuples and evaluated with inline 3x3 matrix math.
+    """
+
+    def __init__(self, parts):
+        self.parent = []
+        self.position = []
+        self.rotation = []
+        self.base = []
+        self.sway = []
+        self.joint_index = []
+        self.zero = []
+        self.axis = []
+        self.sign = []
+        self.scale = []
+        self.slide = []
+        self.primitive = []
+        index = {}
+        for part in parts:
+            self.parent.append(index.get(part.get("parent"), -1))
+            self.position.append(tuple(float(v) * 1000.0 for v in part["position"]))
+            rotation = tuple(float(v) for v in part["rotation"])
+            self.rotation.append(rotation)
+            sway = part.get("sway")
+            self.sway.append(sway)
+            self.base.append(None if sway else _euler_matrix(*rotation))
+            self.joint_index.append(part.get("jointIndex"))
+            self.zero.append(float(part.get("zero", 0.0)))
+            axis = part.get("axis", "x")
+            self.axis.append(axis[-1] if axis != "none" else None)
+            self.sign.append(-1.0 if axis.startswith("-") else 1.0)
+            self.scale.append(float(part.get("jointScale", 1.0)))
+            slide = part.get("slide")
+            self.slide.append(tuple(float(v) * 1000.0 for v in slide) if slide else None)
+            self.primitive.append(part["id"] if part.get("primitive") else None)
+            index[part["id"]] = len(self.parent) - 1
+
+    def run(self, state, *, offset=(0.0, 0.0, 0.0)):
+        pose = state.get("pose") or {}
+        if pose:
+            root_pos = (1000.0 * pose.get("x", 0.0) + offset[0],
+                        1000.0 * pose.get("y", 0.0) + offset[1],
+                        1000.0 * pose.get("z", 0.0) + offset[2])
+            root_rot = _euler_matrix(math.degrees(pose.get("pitch", 0.0)),
+                                     -math.degrees(pose.get("yaw", 0.0)),
+                                     math.degrees(pose.get("roll", 0.0)))
+        else:
+            root_pos = offset
+            root_rot = _IDENTITY3
+        joints = state.get("joints") or ()
+        joint_count = len(joints)
+        t = state.get("t", 0.0)
+        count = len(self.parent)
+        positions = [None] * count
+        rotations = [None] * count
+        result = {}
+        for i in range(count):
+            parent = self.parent[i]
+            if parent >= 0:
+                parent_pos = positions[parent]
+                parent_rot = rotations[parent]
+            else:
+                parent_pos = root_pos
+                parent_rot = root_rot
+            lx, ly, lz = self.position[i]
+            delta = 0.0
+            has_joint = False
+            index = self.joint_index[i]
+            if index is not None and 0 <= index < joint_count:
+                delta = joints[index] - self.zero[i]
+                has_joint = True
+                slide = self.slide[i]
+                if slide is not None:
+                    lx += slide[0] * delta
+                    ly += slide[1] * delta
+                    lz += slide[2] * delta
+            sway = self.sway[i]
+            if sway is not None:
+                phase = math.tau * t / sway["period"] - math.radians(sway["lag"])
+                amp = sway["amplitude"]
+                base_rotation = self.rotation[i]
+                rest = _euler_matrix(
+                    base_rotation[0] + amp[0] * math.sin(phase),
+                    base_rotation[1] + amp[1] * math.sin(phase),
+                    base_rotation[2] + amp[2] * math.sin(phase))
+            else:
+                rest = self.base[i]
+            axis = self.axis[i]
+            if has_joint and axis is not None:
+                angle = delta * self.sign[i] * self.scale[i]
+                if angle:
+                    rest = _mat_mul(rest, _axis_matrix(axis, angle))
+            wx = parent_pos[0] + parent_rot[0] * lx + parent_rot[1] * ly + parent_rot[2] * lz
+            wy = parent_pos[1] + parent_rot[3] * lx + parent_rot[4] * ly + parent_rot[5] * lz
+            wz = parent_pos[2] + parent_rot[6] * lx + parent_rot[7] * ly + parent_rot[8] * lz
+            world_rot = _mat_mul(parent_rot, rest)
+            positions[i] = (wx, wy, wz)
+            rotations[i] = world_rot
+            primitive = self.primitive[i]
+            if primitive is not None:
+                result[primitive] = {"position": [wx, wy, wz],
+                                     "quat": _quat_from_matrix(world_rot)}
+        return result
+
+
 def _articulated_transforms(parts, state, *, offset=(0.0, 0.0, 0.0)):
     """Evaluate rigid parent transforms; visual scales never scale children."""
-    from ..world_spec import visual_rotation
-
-    pose = state.get("pose") or {}
-    root = (QVector3D(1000 * pose.get("x", 0) + offset[0],
-                      1000 * pose.get("y", 0) + offset[1],
-                      1000 * pose.get("z", 0) + offset[2]),
-            QQuaternion.fromEulerAngles(math.degrees(pose.get("pitch", 0)),
-                                        -math.degrees(pose.get("yaw", 0)),
-                                        math.degrees(pose.get("roll", 0))))
-    joints = state.get("joints") or ()
-    transforms = {}
-    for part in parts:
-        position, rotation = transforms.get(part["parent"], root)
-        local = QVector3D(*(1000 * value for value in part["position"]))
-        rest = QQuaternion.fromEulerAngles(*visual_rotation(part, state.get("t", 0.0)))
-        index = part["jointIndex"]
-        if index is not None and 0 <= index < len(joints):
-            delta_units = joints[index] - part["zero"]
-            slide = part.get("slide")
-            if slide:
-                local += QVector3D(*(1000 * slide[axis] * delta_units for axis in range(3)))
-            axis = part["axis"]
-            if axis != "none":
-                delta = (delta_units * (-1 if axis.startswith("-") else 1)
-                         * part.get("jointScale", 1.0))
-                rest *= QQuaternion.fromAxisAndAngle(*_PART_AXES[axis[-1]], delta)
-        transforms[part["id"]] = (position + rotation.rotatedVector(local), rotation * rest)
-    result = {}
-    for part in parts:
-        if part["primitive"]:
-            ident = part["id"]
-            p, q = transforms[ident]
-            result[ident] = {"position": [p.x(), p.y(), p.z()],
-                             "quat": [q.scalar(), q.x(), q.y(), q.z()]}
-    return result
+    return _ArticulatedPlan(parts).run(state, offset=offset)
 
 
 def _scene_instances(instances):
@@ -644,6 +777,8 @@ class RobotScene3D(QWidget):
         self._instance_transform_store = None
         self._instance_transforms = {}
         self._instance_transform_keys = {}
+        self._instance_plans = {}
+        self._primary_plan = None
         # GPU instance batches for live non-emissive instances.
         self._inst_part_defs = {}
         self._inst_local = {}
@@ -1004,8 +1139,10 @@ class RobotScene3D(QWidget):
             strike_progress = 0.0
         lunge_mm = _strike_lunge_offset(primary_state.get("pose") or {}, strike,
                                         scene.get("scale", 1.0))
-        ok = self._set("articulatedTransforms",
-                       _articulated_transforms(parts, primary_state, offset=lunge_mm)) and ok
+        plan = self._primary_plan if parts else None
+        ok = self._set(
+            "articulatedTransforms",
+            plan.run(primary_state, offset=lunge_mm) if plan is not None else {}) and ok
         primary_pose = primary_state.get("pose") or {}
         for axis, name in (("x", "primaryPivotX"), ("y", "primaryPivotY"), ("z", "primaryPivotZ")):
             try:
@@ -1030,8 +1167,11 @@ class RobotScene3D(QWidget):
                 if (not animated and ident in self._instance_transforms
                         and self._instance_transform_keys.get(ident) == key):
                     continue
-                parts = _articulated_transforms(
-                    nodes, {"joints": joints, "t": state.get("t", 0.0)})
+                plan = self._instance_plans.get(ident)
+                if plan is None:
+                    plan = _ArticulatedPlan(nodes)
+                    self._instance_plans[ident] = plan
+                parts = plan.run({"joints": joints, "t": state.get("t", 0.0)})
                 self._instance_transform_keys[ident] = key
                 self._instance_transforms[ident] = parts
                 store.update(ident, parts)
@@ -1083,6 +1223,8 @@ class RobotScene3D(QWidget):
             textures[name] = _surface({**options, "texture": path})
         ok = self._set("robotTextures", textures) and ok
         parts = scene.get("articulatedParts") or ()
+        self._primary_plan = _ArticulatedPlan(parts) if parts else None
+        self._instance_plans = {}
         models = [{"id": part["id"], "primitive": part["primitive"], "color": part["color"],
                    "scale": list(part["scale"]), **_surface(part),
                    "castsShadow": max((abs(float(value)) for value in part["scale"]),
