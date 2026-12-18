@@ -35,7 +35,7 @@ scale = 0.25
 role = "npc"
 display_name = "弓手"
 collision_radius = 0.16
-stats = { max_hp = 100.0, attack = 9.0 }
+stats = { max_hp = 50.0, attack = 9.0 }
 attack = { range = 8.0, arc = 150.0, targets = 1, damage = 9.0, accuracy = 0.95, min_accuracy = 0.20 }
 
 [[instances]]
@@ -48,7 +48,7 @@ scale = 0.25
 role = "npc"
 display_name = "弓手"
 collision_radius = 0.16
-stats = { max_hp = 100.0, attack = 9.0 }
+stats = { max_hp = 50.0, attack = 9.0 }
 attack = { range = 8.0, arc = 150.0, targets = 1, damage = 9.0, accuracy = 0.95, min_accuracy = 0.20 }
 
 [[instances]]
@@ -61,7 +61,7 @@ scale = 0.25
 role = "npc"
 display_name = "弓手"
 collision_radius = 0.16
-stats = { max_hp = 100.0, attack = 9.0 }
+stats = { max_hp = 50.0, attack = 9.0 }
 attack = { range = 8.0, arc = 150.0, targets = 1, damage = 9.0, accuracy = 0.95, min_accuracy = 0.20 }
 
 [[instances]]
@@ -74,7 +74,7 @@ scale = 0.25
 role = "npc"
 display_name = "弓手"
 collision_radius = 0.16
-stats = { max_hp = 100.0, attack = 9.0 }
+stats = { max_hp = 50.0, attack = 9.0 }
 attack = { range = 8.0, arc = 150.0, targets = 1, damage = 9.0, accuracy = 0.95, min_accuracy = 0.20 }
 
 [[instances]]

@@ -211,3 +211,6 @@ arrow = { parent = "bow_holder", joint = "archer_string", axis = "none", slide =
 arrow_head = { parent = "arrow", primitive = "sphere", position = [0, 0.26, 0], scale = [0.11, 0.32, 0.11], color = "#aeb3ae" }
 quiver = { parent = "archer_pose", primitive = "cylinder", position = [-0.20, -0.20, -0.19], rotation = [0, 0, -8], scale = [0.48, 3.0, 0.52], color = "#57432f", sway = { amplitude = [0, 1.5, 1.2], period = 3.0, lag = 60 } }
 quiver_rim = { parent = "quiver", primitive = "cylinder", position = [0, 0.14, 0], scale = [0.53, 0.18, 0.55], color = "#9b774b" }
+[stats]
+max_hp = 50.0
+attack = 9.0

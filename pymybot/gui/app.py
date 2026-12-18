@@ -37,6 +37,7 @@ from .dialogs import (AboutDialog, CommandDialog, DoctorDialog, McpConfigDialog,
 from .bindings import BindingController, BindingPanel
 from .editor import ParallelOptions, ScriptEditorPanel
 from .scene3d import RobotScene3D
+from .music import BackgroundMusic
 from ..sim import spider_joint_args
 from .protocol import CANCELLED, CliCall, RpcError, ServeClient, cli_args, resolve_python
 from .splash import SplashScreen
@@ -212,11 +213,13 @@ class App(QMainWindow):
         self._hardware_generation = 0
         self._dialogs = set()
         self._sim_scene = None
+        self._music_started = False
         self.font_mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
 
         self.setWindowIcon(logo_icon())
         _apply_theme(self)
         self._build()
+        self.music = BackgroundMusic(self)
         self._notice_timer = QTimer(self)
         self._notice_timer.setSingleShot(True)
         self._notice_timer.timeout.connect(lambda: self.status_notice.setText(""))
@@ -1415,6 +1418,22 @@ class App(QMainWindow):
         """Whether startup loading has finished (success or failure)."""
         return self._startup_ready
 
+    def start_background_music(self):
+        """Start the looping background track once; safe to call repeatedly."""
+        if self._music_started or self._stopping:
+            return
+        self._music_started = True
+        self.music.play()
+
+    def stop_background_music(self):
+        self._music_started = False
+        self.music.stop()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._game_started and not self._stopping:
+            self.start_background_music()
+
     def start_game(self):
         """Start the preloaded game when the operator leaves the entry screen.
 
@@ -1426,6 +1445,7 @@ class App(QMainWindow):
             return
         self._game_started = True
         self._deferred_start = False
+        self.start_background_music()
         self._sync_weather_enabled()
         if self._loading_robot is not None:
             return
@@ -2550,6 +2570,7 @@ class App(QMainWindow):
             if self._stopping:
                 return
             self._stopping = True
+            self.stop_background_music()
             self._sync_weather_enabled()
             self.editor.stop()
             clients = [client for client, event in self._clients.items() if event is None]

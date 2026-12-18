@@ -8,6 +8,7 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **GUI 背景音乐。** 进入游戏后循环播放运行时根目录 `bgm/` 下的背景音乐（优先 `百妖行.mp3`，缺失时使用该目录中首个支持的音频文件）；`MYBOT_GUI_BGM` 可指向其他音频文件或设为 `0`/`off` 关闭。开场视频播放期间不叠加，退出游戏时停止并释放播放器；缺少 QtMultimedia 或音频文件无效时静默降级，不影响模拟器运行。
 - **柳树道具模型与伏羲数值调整。** 新增 `demos/sim_willow/willow.toml`：约 2.9 m 高的柳树（约为人物 1.6 倍），5 段重叠树干连续衔接、收拢枝条与叶簇、4 组 `sway` 随风微动（周期约 4.6 s），场景中按 `scale = 0.5` 摆放在队伍右侧。`demos/sim_fuxi/fuxi.toml` 的 `[aura]` 调整为 `delay = 5.0`、`radius = 1.6`、`intensity = 4.4`、`heal = 40.0`，`[stats]` 调整为 `max_hp = 225.0`、`attack = 7.0`；配套场景（伏羲居中、两名战士在两侧前排、16 只蜘蛛四排四列并整体前移）位于运行时 `.mybot` 缓存。
 - **Opening movie on the GUI entry screen.** If
   `<runtime home>/mv/百妖行.mp4` exists (older `bgm/百妖行.mp4` accepted as a
