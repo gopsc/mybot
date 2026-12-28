@@ -377,8 +377,7 @@ class _Host:
 
     def run_enter(self, f, *args):
         # Robot.run owns the session, top-level scalars and CLI overrides.
-        # ActionRunner.run can also be used with an already populated registry.
-        pass
+        f.runner.graphs = self.program.graph_definitions.start(f.runner.registry)
 
     def depth_enter(self, f, *args):
         depth = f.base_depth + f.depth if self.path_depth else self.depth
@@ -442,7 +441,7 @@ class _Host:
             return
         key, raw = next(iter(args.items()))
         registry = f.runner.registry
-        if type(raw) is not float or key in registry.flow_refs or getattr(_local, "numeric", 0) >= 32:
+        if type(raw) is not float or key in f.runner.graphs or key in registry.flow_refs or getattr(_local, "numeric", 0) >= 32:
             self.session_push(f, block, 0, "[]")
             self.reflex_bind(f)
             return
@@ -469,6 +468,8 @@ class _Host:
         f.bindings = {}
         for key, value in f.args.items():
             self.runner.budget.check()
+            if key in f.runner.graphs:
+                raise ScriptError(f"Reflex argument '{key}' cannot replace a graph declaration")
             existing = f.runner.registry.get(key)
             if existing is not None and existing.kind not in _SCALARS:
                 raise ScriptError(f"Reflex argument '{key}' cannot replace a driver, daemon or flow reference")
@@ -571,7 +572,7 @@ class _Host:
         device = f.pending_device
         reflex = f.pending_reflex
         if b >> 1:
-            if reflex is not None:
+            if reflex is not None or device in f.runner.graphs:
                 param = t
             elif (variable := registry.get(t)) is None or variable.kind not in _SCALARS:
                 param = t
@@ -584,6 +585,8 @@ class _Host:
             if isinstance(value, (dict, list)):
                 raise ScriptError("Action parameter name expression must be text, not a Struct/object/array")
             param = render(value)
+        if device in f.runner.graphs and not _SAFE_IDENT.fullmatch(param):
+            raise ScriptError("Graph parameter names must be safe identifiers")
         if reflex is not None and not _SAFE_IDENT.fullmatch(param):
             raise ScriptError("Reflex parameter names must be safe identifiers")
         pair = (device, param)
@@ -621,9 +624,11 @@ class _Host:
         if isinstance(value, (dict, list)):
             if target.reflex is not None:
                 raise ScriptError(f"Reflex argument '{param}' must be a scalar, not a Struct/object/array")
-            value = render(value)
+            if target.name not in f.runner.graphs:
+                value = render(value)
         variable = f.runner.registry.get(s.strip())
-        if target.reflex is None and isinstance(value, float) and isinstance(variable, Number) and variable.precision is not None:
+        if (target.reflex is None and target.name not in f.runner.graphs and isinstance(value, float)
+                and isinstance(variable, Number) and variable.precision is not None):
             value = variable.format(value)
         target.params[param] = value
 
@@ -676,7 +681,8 @@ class _Host:
         f.result = None
         if a != target.first:
             return
-        if target.reflex is None:
+        graph = target.name in f.runner.graphs
+        if target.reflex is None and not graph:
             variable = self.driver(f, target)
             if variable.kind in _SCALARS:
                 raise ScriptError(f"@Action target '{target.name}' must be a driver, daemon or reflex")
@@ -692,7 +698,9 @@ class _Host:
         if not (target.params or target.captures or target.echo):
             return
         if target.reflex is None:
-            if self.timers is not None and self.live_branches:
+            if graph:
+                value = f.runner.graphs.call(target.name, target.params, self.runner.budget.check)
+            elif self.timers is not None and self.live_branches:
                 value, f.pending_timer = self.timers.play(variable, target.params)
             else:
                 value = variable.play(target.params)
@@ -706,6 +714,7 @@ class _Host:
             child = self.new(target.reflex, f.runner.registry, f.sink, reflex=True)
             child.base_depth = f.base_depth + f.depth
             child.reflex_level = f.reflex_level + 1
+            child.runner.graphs = f.runner.graphs
             child.args = target.params
             f.child = child
             f.frame.child = child.pointer
@@ -763,9 +772,15 @@ class _Host:
             self.loads.invalidate()
             if keys or not self.install_slot(f, var, f.runner.registry.get(var)):
                 self.advance_generation()
-        if target.reflex is None:
+        if (target.name in f.runner.graphs and not target.echo
+                and target.name not in f.runner.graphs.definitions.trace):
+            sink = f.sink
+            while isinstance(sink, _Activation):
+                sink.last = f.result
+                sink = sink.parent_sink
+        elif target.reflex is None:
             f.sink.add(f.result)
-        if target.echo:
+        if target.echo and self.runner.echo:
             print(dumps(f.result), flush=True)
         self.runner.budget.check()
 
@@ -777,6 +792,7 @@ class _Host:
         if self.timers is not None:
             self.timers.leaves += a - 1
         for child in f.children:
+            child.runner.graphs = f.runner.graphs.fork()
             child.base_depth = f.base_depth + f.depth
             child.reflex_level = f.reflex_level
         f.children_array = (PF * a)(*[ct.pointer(child.frame) for child in f.children])
@@ -786,6 +802,7 @@ class _Host:
         self.advance_generation()
         child = f.children[a]
         f.runner.registry.absorb(child.runner.registry)
+        f.runner.graphs.absorb(child.runner.graphs)
         self.frames[child.frame.frame_id] = None
         self.released.append(child.frame.frame_id)
         f.children[a] = None
@@ -961,6 +978,7 @@ def execute(program, address, runner, *, evaluator=None, strings=None):
     """Invoke a verified module; re-raise host errors after native cleanup."""
     if not address:
         raise ScriptError("Missing compiled mt_run entry point")
+    previous_graphs = runner.graphs
     host = _Host(program, runner, evaluator, strings)
     try:
         status = Entry(address)(ct.byref(host.runtime))
@@ -972,6 +990,7 @@ def execute(program, address, runner, *, evaluator=None, strings=None):
     finally:
         # ctypes callbacks hold closures over this host. Drop the vtable and
         # those closures promptly (receipts can occupy several MiB).
+        runner.graphs = previous_graphs
         host.context = None
         host.runtime = None
         host.callbacks.clear()

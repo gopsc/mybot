@@ -6,10 +6,10 @@ Source: 本文件是结构 SQL 文法的书面来源（实现 `pymybot/sql.py` �
 ## 1. 基本文法
 
 - 结构文件支持 `CREATE TABLE`、`INSERT INTO` 和 `INCLUDE`。查询用 `SELECT * FROM` / `SHOW TABLES;`；热更新另支持 `DELETE FROM`、`DROP TABLE`、`UPDATE ... SET` 等（见第 9 节）。`INCLUDE` 只能在加载结构时使用。
-- `INCLUDE 'file.mt';` 只导入该文件里的顶层命名 `@Reflex`，不执行顶层动作；普通 MT 可按名调用，普通 Daemon 可周期无参调度。
+- `INCLUDE 'file.mt';` 导入顶层的 `@Reflex`、`@GainGraph`、`@GraphControl`。MT 按名称调用，Daemon 可周期性地无参调用公共 Reflex。增益图与控制器的参数见[动作脚本第 11 节](action-mt.md)。
 - `INCLUDE 'file.sql';` 会把另一份结构声明原样合并进来（支持嵌套，禁止循环），可让场景包装结构复用已有 `spider_sim.sql` 而不复制设备表。
 - 本地 SQL 的 `INCLUDE` 从结构文件所在目录读取带引号的相对路径；dnfs 结构从已配置并已物化的脚本根读取。禁止绝对路径、`..`、符号链接和目录联接。嵌套 MT `@Include` / `@Merge` 仍相对各自文件展开；同一结构的导入合计最多 32 次、8 MiB。
-- 只注册顶层 `@Reflex(name)`，不导入顶层变量、不运行顶层动作。公共名重复时报错；动作解析优先级为注册表变量、当前脚本 Reflex、结构公共 Reflex。公共定义不作为硬件行显示，修改 MT 库后应重新加载结构。
+- 导入时忽略顶层变量与动作。公共名不能重复，图与控制器不得与注册表变量或 Reflex 重名。查找 Reflex 时，注册表变量优先，其次为当前脚本 Reflex，最后为结构公共 Reflex。公共定义不作为硬件行显示，修改 MT 库后应重新加载结构。
 - `Daemon(name, target, interval)` 可周期调用普通设备、公共 Reflex，或相对结构目录／脚本根解析的 `.mt` 动作脚本路径（如 `scripts/walk-fl.mt`），详见 [Daemon 参考](daemon.md)。
 - **每条语句必须以 `;` 结尾**，单条语句也不例外，否则报 `SQL: unexpected end of script`。
 - 注释只有两种：`--` 行注释与 `/* ... */` 块注释。

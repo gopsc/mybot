@@ -14,6 +14,7 @@ import z3 as z
 from pymybot.expr import Expression, Reference, expr_body, parse_number
 from pymybot.matrix import is_control, is_parallel, reflex_name, split_action_column, struct_name
 
+from .graph_contracts import graph_contracts
 from .model import VerificationError, finite, prove
 
 
@@ -521,4 +522,4 @@ def _validate_folds(program):
 def verify_program(program):
     """Check this program against its expanded source and reject malformed CFGs."""
     _require(program.functions, "missing main entry")
-    return [_check_cycles(program), *_check_rows(program), *_validate_folds(program)]
+    return [*graph_contracts(program), _check_cycles(program), *_check_rows(program), *_validate_folds(program)]

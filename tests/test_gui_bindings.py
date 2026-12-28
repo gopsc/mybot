@@ -474,10 +474,11 @@ def test_panel_bounds_its_height_for_many_rules(app):
     """32 rules must not push the permission toggles out of the side column."""
     panel = BindingPanel()
     panel.resize(300, 600)
+    # Exercise the full 32-rule limit even with fonts that fit a rule on one line.
     panel.set_rules(tuple(
         BindingRule(event="key", script=f"spider/very-long-script-name-{index}.mt",
-                    key=f"Ctrl+{index}")
-        for index in range(1, 12)))
+                    key=f"Ctrl+{key}")
+        for index, key in enumerate("0123456789ABCDEFGHIJKLMNOPQRSTUV", 1)))
     try:
         panel.show()
         app.processEvents()

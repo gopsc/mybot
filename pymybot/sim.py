@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import math
 import random
+import struct
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -327,8 +328,9 @@ class SimWorld:
         if floor.get("texture") and self.shape.physics.backend == "kinematic":
             self._floor_atlas = _floor_atlas(floor["texture"])
         if self.shape.physics.backend == "mujoco":
-            from .mujoco_backend import MujocoBackend
-            self._engine = MujocoBackend(self)
+            from .mujoco_backend import CartesianWristBackend, MujocoBackend
+            backend = CartesianWristBackend if self.shape.physics.model == "cartesian_wrist" else MujocoBackend
+            self._engine = backend(self)
         elif self.shape.physics.backend != "kinematic":
             raise WorldSpecError("unknown physics backend")
 
@@ -876,6 +878,9 @@ class SimWorld:
                        "pitch": gimbal.get("gimbal_pitch", 0.0)},
             "objects": self._objects(),
             "scene": self.scene(),
+            **({"up_axis": "z", "wrist": {"q": self._engine.q.copy(), "rate": self._engine.rate.copy(),
+                                          "force_n": self._engine.load}}
+               if self.shape.physics.model == "cartesian_wrist" else {}),
             **({"claws": self._engine.claw_state()} if self._engine is not None and self._engine.claws else {}),
             **({"robot_geometry": self._engine.robot_geometry()}
                if self._engine is not None and self.shape.legs else {}),
@@ -885,6 +890,97 @@ class SimWorld:
                 "instance_world_poses": self._instance_world_poses()}
                if self.instance_worlds else {}),
         }
+
+
+class SimClock:
+    """An explicit I2C tick replaces the wall clock for sampled-data experiments."""
+
+    def __init__(self, world):
+        self.world = world
+
+    def i2c_write(self, address, data):
+        if list(data) != [1]:
+            return False
+        self.world.step()
+        return True
+
+    def i2c_read(self, address, count):
+        return list(struct.pack(">d", self.world.t)[:count])
+
+
+class _WristRegisters:
+    """Big-endian binary64 registers. A one-byte write selects the read offset."""
+
+    def __init__(self, world):
+        if world.shape.physics.model != "cartesian_wrist":
+            raise WorldSpecError("wrist devices require cartesian_wrist")
+        self.world = world
+        self.offset = 0
+
+    def i2c_read(self, address, count):
+        with self.world._lock:
+            sample = self.sample(self.world._engine)
+            return list(struct.pack(f">{len(sample)}d", *sample)[self.offset:self.offset + count])
+
+    def i2c_write(self, address, data):
+        if len(data) != 1:
+            return False
+        self.offset = data[0]
+        return True
+
+
+class QuatImuSim(_WristRegisters):
+    """Per-frame signed observation s_i (q delta_i) using the QSBG trial streams."""
+
+    def __init__(self, world, seed, *, signature, noise_deg, flip_probability, sensor_index, trial):
+        super().__init__(world)
+        # Only a MuJoCo world can instantiate this device. Match the two
+        # independent noise and sign streams in polishing_gesture.observations.
+        import numpy as np
+
+        self.noise, self.toggles = map(np.random.default_rng, np.random.SeedSequence([seed, trial]).spawn(2))
+        self.signature = signature
+        self.sigma = math.radians(noise_deg)
+        self.probability = flip_probability
+        self.index = sensor_index
+        self.sign = 1
+        self.last_time = None
+
+    def sample(self, engine):
+        if self.last_time != self.world.t:
+            if self.last_time is not None and self.toggles.random(3)[self.index] < self.probability:
+                self.sign *= -1
+            delta = (self.noise.normal(size=(3, 3))[self.index] * self.sigma).tolist()
+            theta = math.hypot(*delta)
+            scale = math.sin(theta / 2) / theta if theta else 0.5
+            dq = (math.cos(theta / 2), *(x * scale for x in delta))
+            noisy = _multiply_quaternions(engine.q, dq)
+            self.value = tuple(self.sign * x for x in _multiply_quaternions(self.signature, noisy))
+            self.last_time = self.world.t
+        return self.value
+
+
+class ForceSensorSim(_WristRegisters):
+    def sample(self, engine):
+        return (engine.load,)
+
+
+class WristTorqueSim(_WristRegisters):
+    """Read ZYX hinge rates or write one complete (x,y,z,yaw,pitch,roll) command."""
+
+    def sample(self, engine):
+        return engine.rate
+
+    def i2c_write(self, address, data):
+        if len(data) != 48:
+            return super().i2c_write(address, data)
+        values = struct.unpack(">6d", bytes(data))
+        if (not all(map(math.isfinite, values)) or max(map(abs, values[:3])) > 1
+                or max(map(abs, values[3:])) > self.world.shape.physics.max_torque):
+            return False
+        with self.world._lock:
+            self.world._engine.command(values[:3], values[3:])
+        return True
 
 
 class PoseSensor:
@@ -1352,9 +1448,12 @@ class SimRig:
         self._clock_owner = None
         self._clock_stop = None
         self._clock_thread = None
+        self.manual_clock = False
 
     def start_clock(self, owner):
         """Run fixed physics ticks for exactly one execution owner."""
+        if self.manual_clock:
+            return
         with self._clock_lock:
             if self._clock_owner is owner:
                 return
@@ -1447,6 +1546,10 @@ RIG_PROFILES = ("default", "spider")
 # registry is trusted code in the repository; a spec only picks a name and
 # fills in parameters, so a remote world cannot introduce new behaviour.
 COMPONENT_REGISTRY = {
+    "sim_clock": lambda world, device, spec: SimClock(world),
+    "quat_imu": lambda world, device, spec: QuatImuSim(world, spec.seed, **device.params),
+    "force_sensor": lambda world, device, spec: ForceSensorSim(world),
+    "wrist_torque": lambda world, device, spec: WristTorqueSim(world),
     "rain_sensor": lambda world, device, spec: RainSensorSim(world),
     "motion": lambda world, device, spec: MotionSim(
         world, base=device.params.get("base", device.address),
@@ -1516,12 +1619,24 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
                 raise WorldSpecError(f"injected world has incompatible joint {joint_id!r}")
     rig = SimRig(world, camera=spec.camera, module_resolver=module_resolver)
     rig.primary, rig.event_model, rig.event_rules = spec.primary, spec.model_path, spec.events
+    rig.manual_clock = any(device.type == "sim_clock" for device in spec.devices)
+    # A shared bus may address independent mobile actors without starting
+    # child robots. SimWorld.step already advances every actor in lockstep.
+    actors = {device.params["instance"] for device in spec.devices if "instance" in device.params}
+    for item in spec.instances:
+        if item.id in actors:
+            source = item.source_spec
+            shape = source.shape if source else BodyShape(joints=(), legs=(), physics=spec.shape.physics)
+            x, y, z = item.position
+            world.instance_worlds[item.id] = SimWorld(
+                dt=world.dt, shape=shape, view=source.view if source else ViewSpec(), x=x, y=y, z=z,
+                yaw=-math.radians(item.yaw_deg), gravity=shape.physics.gravity, friction=shape.physics.friction)
     for device in spec.devices:
         factory = COMPONENT_REGISTRY.get(device.type)
         if factory is None:
             raise WorldSpecError(f"unknown simulation component type: {device.type!r}")
-        rig.attach_bus(device.bus, device.path, device.address,
-                       factory(world, device, spec))
+        actor = world.instance_worlds[device.params["instance"]] if "instance" in device.params else world
+        rig.attach_bus(device.bus, device.path, device.address, factory(actor, device, spec))
     structures = {}
     for item in spec.instances:
         if item.structure is None:

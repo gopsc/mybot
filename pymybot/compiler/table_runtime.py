@@ -11,7 +11,7 @@ def numeric_table(self, f, table_id, width, data, row_count):
     # replays those calls and the scheduler owns all yields outside the root.
     registry = f.runner.registry
     if self.runtime.custom_budget or type(registry) is not Registry or any(
-        target.reflex is not None for target in f.devices.values()
+        target.reflex is not None or target.name in f.runner.graphs for target in f.devices.values()
     ):
         return 2
     cells = memoryview((ct.c_double * (width * row_count)).from_address(data)).cast("B").cast("d")
@@ -66,7 +66,7 @@ def numeric_table(self, f, table_id, width, data, row_count):
 def numeric_row(self, f, width, data, first, checked_prefix):
     """Dispatch one scheduler quantum, retaining all custom-budget checkpoints."""
     if f.trajectory is None:
-        f.trajectory = all(target.reflex is None for target in f.devices.values())
+        f.trajectory = all(target.reflex is None and target.name not in f.runner.graphs for target in f.devices.values())
     if not f.trajectory:
         return 2
     budget = f.runner.budget

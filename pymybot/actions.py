@@ -9,8 +9,9 @@ from time import monotonic
 
 from .errors import ScriptError
 from .expr import Expression, Reference, evaluation_guard, expr_body, parse_number, render
+from .graph_runtime import GraphDefinitions, GraphSession, declarations
 from .hardware import Alias, Number, Struct, _local, depth_guard, parse_digits
-from .matrix import MAX_BLOCK_DEPTH, Matrix, is_control, is_parallel, reflex_name, split_action_column, struct_name
+from .matrix import MAX_BLOCK_DEPTH, Matrix, graph_name, is_control, is_parallel, reflex_name, split_action_column, struct_name
 from .receipt_size import compact_json_size
 from .security import MAX_BODY, dumps
 
@@ -146,9 +147,16 @@ class ActionRunner:
         self.registry = registry
         self.budget = budget
         self.echo = echo
-        self._reflex_actions: dict[str, Matrix] = dict(reflexes or {})
+        self.graphs = GraphSession()
+        self._reflex_actions: dict[str, Matrix] = {}
+        if reflexes:
+            self._install_library(reflexes)
         self._execution_depth = 0
         self._yield_epoch = 0
+
+    def _install_library(self, public):
+        self._reflex_actions = {name: m for name, m in public.items() if reflex_name(m.name)}
+        self.graphs = GraphDefinitions(*declarations(public.values())).start(self.registry)
 
     def _prepare_scalars(self, matrices: list[Matrix], *, local=False):
         """Validate and build declarations without touching the registry.
@@ -210,6 +218,8 @@ class ActionRunner:
     def _apply_scalars(self, prepared, *, local=False):
         for name, variable in prepared:
             self.budget.check()
+            if name in self.graphs:
+                raise ScriptError(f"Cannot shadow graph declaration '{name}'")
             self.registry.override(name, variable, shadow_struct=local)
 
     def declare_scalars(self, matrices: list[Matrix], *, local=False):
@@ -292,6 +302,8 @@ class ActionRunner:
             if not isinstance(value, dict) or segment not in value:
                 raise ScriptError(f"Capture ${var}={path}: field '{segment}' absent or parent is not an object")
             value = value[segment]
+        if var in self.graphs:
+            raise ScriptError(f"Cannot capture into graph declaration '{var}'")
         existing = self.registry.get(var)
         numeric = isinstance(value, (float, int)) and not isinstance(value, bool)
         if keys and (existing is None or existing.kind != "struct"):
@@ -359,7 +371,10 @@ class ActionRunner:
             action = self._reflex_action(device) if self.registry.get(device) is None else None
             if action is not None:
                 reflex_targets[device] = action
-            param = raw_param if action is not None and expr_body(raw_param) is None else self._param(raw_param)
+            literal = action is not None or device in self.graphs
+            param = raw_param if literal and expr_body(raw_param) is None else self._param(raw_param)
+            if device in self.graphs and not _SAFE_IDENT.fullmatch(param):
+                raise ScriptError("Graph parameter names must be safe identifiers")
             if action is not None and not _SAFE_IDENT.fullmatch(param):
                 raise ScriptError("Reflex parameter names must be safe identifiers")
             if (device, param) in seen:
@@ -407,10 +422,11 @@ class ActionRunner:
                         if device in reflex_targets:
                             raise ScriptError(
                                 f"Reflex argument '{param}' must be a scalar, not a Struct/object/array")
-                        value = render(value)
+                        if device not in self.graphs:
+                            value = render(value)
                     # Display precision must not turn numeric Reflex arguments into text.
                     variable = self.registry.get(body.strip())
-                    if (device not in reflex_targets and isinstance(value, float)
+                    if (device not in reflex_targets and device not in self.graphs and isinstance(value, float)
                             and isinstance(variable, Number) and variable.precision is not None):
                         value = variable.format(value)
                 elif capture := self._capture(raw):
@@ -422,7 +438,8 @@ class ActionRunner:
             for device in order:
                 self.budget.check()
                 action = reflex_targets.get(device)
-                if action is None:
+                graph = device in self.graphs
+                if action is None and not graph:
                     variable = self.registry.require(device)
                     if variable.kind in _SCALARS:
                         raise ScriptError(f"@Action target '{device}' must be a driver, daemon or reflex")
@@ -430,6 +447,9 @@ class ActionRunner:
                     continue
                 if action is not None:
                     result = yield from self._call_reflex_steps(action, parameters.get(device, {}), sink)
+                elif graph:
+                    value = self.graphs.call(device, parameters.get(device, {}), self.budget.check)
+                    result = self._ensure_result(value, device)
                 elif self.timers is not None and self.live_branches:
                     value, token = self.timers.play(variable, parameters.get(device, {}))
                     result = self._ensure_result(value, device)
@@ -443,7 +463,12 @@ class ActionRunner:
                     result = self._ensure_result(variable.play(parameters.get(device, {})), device)
                 for var, keys, path in captures.get(device, []):
                     self._apply_capture(result, var, keys, path)
-                if action is None:
+                if graph and device not in echoes and device not in self.graphs.definitions.trace:
+                    call = sink
+                    while isinstance(call, _CallSink):
+                        call.last = result
+                        call = call._outputs
+                elif action is None:
                     sink.add(result)
                 if self.echo and device in echoes:
                     print(dumps(result), flush=True)
@@ -538,6 +563,9 @@ class ActionRunner:
             elif is_parallel(name):
                 actionable = True
                 yield from self._parallel_steps(matrix, outputs, depth)
+            elif graph_name(name) is not None:
+                if depth:
+                    raise ScriptError("Graph declarations may only appear at the top level")
             elif name in {"Alias", "Vars"} or struct_name(name) is not None or reflex_name(name) is not None:
                 # Declarations are hoisted into this body's scope above; Reflex
                 # definitions are collected by run() before execution starts.
@@ -581,6 +609,7 @@ class ActionRunner:
         if not matrix.children:
             raise ScriptError("@Parallel needs at least one child block")
         base = self.registry
+        graphs = self.graphs
         per_path = self.parallel_depth == "path"
         if per_path and self.live_branches + len(matrix.children) > MAX_LIVE_BRANCHES:
             raise ScriptError(f"Live parallel branch limit exceeded ({MAX_LIVE_BRANCHES})")
@@ -590,7 +619,7 @@ class ActionRunner:
         try:
             for child in matrix.children:
                 steps = self._steps([child], outputs, depth + 1, scope=True)
-                alive.append((base.fork(), self._path_steps(steps) if per_path else steps))
+                alive.append((base.fork(), graphs.fork(), self._path_steps(steps) if per_path else steps))
                 self.live_branches += 1
                 if self.timers is not None:
                     self.timers.leaves += 1
@@ -600,26 +629,27 @@ class ActionRunner:
                 # Keep the current generator queued until it returns or yields.
                 for _ in range(len(alive)):
                     self.budget.check()
-                    view, branch = alive[0]
-                    self.registry = view
+                    view, engines, branch = alive[0]
+                    self.registry, self.graphs = view, engines
                     try:
                         next(branch)
                     except StopIteration:
                         base.absorb(view)
+                        graphs.absorb(engines)
                         alive.popleft()
                         self.live_branches -= 1
                         if self.timers is not None:
                             self.timers.leaves -= 1
                         continue
                     finally:
-                        self.registry = base
+                        self.registry, self.graphs = base, graphs
                     alive.rotate(-1)
                     yield
         finally:
             self.live_branches -= len(alive)
             if self.timers is not None:
                 self.timers.leaves += 1 - len(alive)
-            for _view, branch in alive:
+            for _view, _engines, branch in alive:
                 branch.close()
 
     def _reflex_action(self, name: str) -> Matrix | None:
@@ -634,6 +664,8 @@ class ActionRunner:
                 self.budget.check()
                 if not _SAFE_IDENT.fullmatch(key):
                     raise ScriptError("Reflex parameter names must be safe identifiers")
+                if key in self.graphs:
+                    raise ScriptError(f"Reflex argument '{key}' cannot replace a graph declaration")
                 existing = self.registry.get(key)
                 if existing is not None and existing.kind not in {"alias", "vars", "struct"}:
                     raise ScriptError(f"Reflex argument '{key}' cannot replace a driver, daemon or flow reference")
@@ -680,7 +712,7 @@ class ActionRunner:
 
     def invoke_reflex(self, name, public):
         """Invoke a structure entry with no arguments, never a library's top-level actions."""
-        self._reflex_actions = dict(public)
+        self._install_library(public)
         steps = self._call_reflex_steps(self._reflex_actions[name], {}, _OutputCollector())
         while True:
             try:
@@ -698,7 +730,11 @@ class ActionRunner:
                 if name in self._reflex_actions:
                     raise ScriptError(f"Duplicate Reflex definition '{name}'")
                 self._reflex_actions[name] = matrix
-        outputs = _OutputCollector()
-        if not self._sequence(matrices, outputs):
-            raise ScriptError("No @Action matrix found in the script")
-        return outputs.items
+        self.graphs = GraphDefinitions(*declarations(matrices)).start(self.registry)
+        try:
+            outputs = _OutputCollector()
+            if not self._sequence(matrices, outputs):
+                raise ScriptError("No @Action matrix found in the script")
+            return outputs.items
+        finally:
+            self.graphs = GraphSession()

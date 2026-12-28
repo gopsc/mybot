@@ -877,8 +877,10 @@ class _Code:
         elif op.startswith("DECL_"):
             self.call("declare", args[0])
         elif op in {"SCOPE_PUSH", "RUN_ENTER"}:
+            program = self.e.program
+            targets = len(program.reflexes) + len(program.gain_graphs) + len(program.graph_controls)
             self.call("scope_push" if op == "SCOPE_PUSH" else "run_enter",
-                      b=len(self.e.program.reflexes) if op == "RUN_ENTER" else 0, s=json.dumps(args[0]),
+                      b=targets if op == "RUN_ENTER" else 0, s=json.dumps(args[0]),
                       t=json.dumps(args[1]) if op == "SCOPE_PUSH" else None)
         elif op == "SESSION_PUSH":
             self.native_depth(True, reflex=True)

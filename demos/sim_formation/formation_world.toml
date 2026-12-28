@@ -1,0 +1,88 @@
+spec_version = 1
+name = "formation"
+dt = 0.05
+joints = []
+
+[physics]
+model = "static_support"
+up_axis = "y"
+ground_height = 0.0
+
+[[instances]]
+id = "east"
+model = "mobile.toml"
+position = [0.16, 0.0, 0.21]
+yaw_deg = 70
+
+[[instances]]
+id = "northwest"
+model = "mobile.toml"
+position = [-0.68, 0.0, 0.72]
+yaw_deg = -40
+
+[[instances]]
+id = "southwest"
+model = "mobile.toml"
+position = [-0.10, 0.0, -0.29]
+yaw_deg = 15
+
+[[devices]]
+id = "clock"
+type = "sim_clock"
+bus = "i2c"
+path = "sim://formation"
+address = 0x20
+
+[[devices]]
+id = "pose_east"
+type = "pose_sensor"
+bus = "i2c"
+path = "sim://formation"
+address = 0x30
+instance = "east"
+
+[[devices]]
+id = "motion_east"
+type = "motion"
+bus = "i2c"
+path = "sim://formation"
+address = 0x40
+max_speed = 0.4
+max_yaw_rate = 90
+instance = "east"
+
+[[devices]]
+id = "pose_northwest"
+type = "pose_sensor"
+bus = "i2c"
+path = "sim://formation"
+address = 0x31
+instance = "northwest"
+
+[[devices]]
+id = "motion_northwest"
+type = "motion"
+bus = "i2c"
+path = "sim://formation"
+address = 0x41
+max_speed = 0.4
+max_yaw_rate = 90
+instance = "northwest"
+
+[[devices]]
+id = "pose_southwest"
+type = "pose_sensor"
+bus = "i2c"
+path = "sim://formation"
+address = 0x32
+instance = "southwest"
+
+[[devices]]
+id = "motion_southwest"
+type = "motion"
+bus = "i2c"
+path = "sim://formation"
+address = 0x42
+max_speed = 0.4
+max_yaw_rate = 90
+instance = "southwest"

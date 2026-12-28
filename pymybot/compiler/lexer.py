@@ -61,7 +61,7 @@ class Lexeme:
 
 
 def scan(text: str) -> Iterator[Lexeme]:
-    from ..matrix import MAX_SCRIPT_BYTES, struct_name
+    from ..matrix import MAX_SCRIPT_BYTES, graph_name, struct_name
 
     if len(text.encode("utf-8")) > MAX_SCRIPT_BYTES:
         raise ScriptError(f"Script exceeds the {MAX_SCRIPT_BYTES} byte limit")
@@ -99,11 +99,11 @@ def scan(text: str) -> Iterator[Lexeme]:
             continue
         yield Lexeme("header" if value else "close", value, start, end, line)
         boundary = True
-        if struct_name(value) is None:
+        if struct_name(value) is None and graph_name(value) is None:
             continue
         tail = _STRUCT_TAIL.match(text, i)
         if tail is None:
-            raise ScriptError("Struct JSON must start on the line after its declaration")
+            raise ScriptError(f"{value.split('(')[0]} JSON must start on the line after its declaration")
         i = tail.end()
         line += text.count("\n", end, i)
         close = _STRUCT_CLOSE.search(text, i)

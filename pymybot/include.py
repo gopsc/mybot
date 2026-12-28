@@ -9,7 +9,7 @@ from pathlib import Path, PureWindowsPath
 
 from .errors import ScriptError
 from .expr import Expression, expr_body
-from .matrix import (Matrix, is_control, is_parallel, parse_matrices, reflex_name, split_action_column,
+from .matrix import (Matrix, graph_name, is_control, is_parallel, parse_matrices, reflex_name, split_action_column,
                      struct_name)
 
 MAX_INCLUDES = 32
@@ -192,12 +192,18 @@ def validate_include_path(requested: str, *, sql: bool = False) -> None:
         raise ScriptError("Include/Merge/Replay only accepts relative .mt scripts (after evaluating any path expression)")
 
 
+def public_definitions(tables):
+    return {**getattr(tables, "reflexes", {}), **getattr(tables, "graphs", {})}
+
+
 def with_public_reflexes(matrices, public):
-    """Local declarations shadow the library; keep local duplicates for normal diagnostics."""
+    """Preserve local Reflex precedence. Graph names must be globally unique."""
     if not public:
         return matrices
     local = {reflex_name(matrix.name) for matrix in matrices}
-    return [matrix for name, matrix in public.items() if name not in local] + list(matrices)
+    present = {id(m) for m in matrices}
+    return [matrix for name, matrix in public.items()
+            if id(matrix) not in present and (name not in local or graph_name(matrix.name))] + list(matrices)
 
 
 class _Expander:
@@ -363,7 +369,7 @@ class _Expander:
                             raise ScriptError("Nested @Merge target has no matrix")
                         for target in targets:
                             if (target.name.strip() in {"Alias", "Vars", "Include", "Merge", "Replay"}
-                                    or reflex_name(target.name) is not None or struct_name(target.name) is not None):
+                                    or reflex_name(target.name) or graph_name(target.name) or struct_name(target.name)):
                                 raise ScriptError("Nested @Merge target must contain only plain matrix tables")
                             matrix = _merge(matrix, target, phase)
                 pending.clear()

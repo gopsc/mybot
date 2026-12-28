@@ -14,8 +14,9 @@ from types import MappingProxyType
 from ..actions import ActionRunner
 from ..errors import ScriptError
 from ..expr import expr_body, parse_number
+from ..graph_runtime import GraphDefinitions, declarations as graph_declarations
 from ..hardware import parse_digits
-from ..matrix import MAX_BLOCK_DEPTH, Matrix, is_control, is_parallel, reflex_name, split_action_column, struct_name
+from ..matrix import MAX_BLOCK_DEPTH, Matrix, graph_name, is_control, is_parallel, reflex_name, split_action_column, struct_name
 from .expr_ir import lower_capture, lower_values
 
 
@@ -118,6 +119,12 @@ class Program:
     edge_protected: tuple = ()
     edge_base: tuple = ()
     edge_overrides: tuple = ()
+    gain_graphs: tuple[tuple[str, str], ...] = ()
+    graph_controls: tuple[tuple[str, str], ...] = ()
+
+    @cached_property
+    def graph_definitions(self):
+        return GraphDefinitions(self.gain_graphs, self.graph_controls)
 
     @cached_property
     def row_plans(self):
@@ -249,7 +256,7 @@ class Program:
             else:
                 continue
             declarations[idx] = records
-        return json.dumps({"declarations": declarations, "reflexes": self.reflexes,
+        return json.dumps({**self.graph_definitions.descriptors(), "declarations": declarations, "reflexes": self.reflexes,
                            "devices": self.edge_devices, "protected": self.edge_protected, "bodies": bodies,
                            "roots": [indices[id(m)] for m in self.matrices],
                            "base": [record(*r) for r in self.edge_base],
@@ -309,7 +316,7 @@ class Program:
         # have already disappeared into the executable instruction stream.
         decls = {i: [m.name, m.rows, m.json_text] for i, m in enumerate(self.blocks)
                  if m.name in {"Vars", "Alias"} or struct_name(m.name) is not None}
-        return json.dumps({"version": 1, "compat": self.compat, "functions": [
+        return json.dumps({**self.graph_definitions.descriptors(), "version": 1, "compat": self.compat, "functions": [
             [f.name, [[ins.op, *ins.args] for ins in f.code]] for f in self.functions],
             "declarations": decls, "tables": self.tables, "reflexes": self.reflexes,
             "edge_devices": self.edge_devices, "edge_protected": self.edge_protected, "edge_base": self.edge_base, "edge_overrides": self.edge_overrides,
@@ -477,7 +484,8 @@ def lower(matrices, *, compat=True) -> Program:
                     emit("PAR_FORK", tuple(children))
                     emit("PAR_STEP", tuple(children))
                     emit("PAR_ABSORB")
-                elif m.name not in {"Alias", "Vars"} and struct_name(m.name) is None and reflex_name(m.name) is None:
+                elif (m.name not in {"Alias", "Vars"} and struct_name(m.name) is None
+                      and reflex_name(m.name) is None and graph_name(m.name) is None):
                     emit("ERROR", f"Unsupported action block @{m.name[:160]}; Include/Merge/Replay must be expanded first")
             if decls:
                 emit("SCOPE_POP")
@@ -513,4 +521,6 @@ def lower(matrices, *, compat=True) -> Program:
             emit("SESSION_POP")
         emit("REFLEX_RET" if kind == "reflex" else "RETURN")
         functions.append(Function(fn_name, tuple(code)))
-    return Program(tuple(functions), tuple(blocks), roots, tuple(tables), tuple(reflexes.items()), compat)
+    graphs, controls = graph_declarations(roots)
+    return Program(tuple(functions), tuple(blocks), roots, tuple(tables), tuple(reflexes.items()), compat,
+                   gain_graphs=graphs, graph_controls=controls)

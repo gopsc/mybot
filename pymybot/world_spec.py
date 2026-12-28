@@ -28,8 +28,9 @@ SPEC_VERSION = 1
 # ``pymybot.sim``; this list is the vocabulary a spec may use. ``motion`` is
 # simulator-only: it exists solely behind a ``sim://`` bus so no real hardware
 # is ever asked for a velocity register.
+_WRIST_TYPES = ("quat_imu", "wrist_torque", "force_sensor")
 COMPONENT_TYPES = ("pose_sensor", "servo_bank", "pca9685", "bme280", "bh1750", "rain_sensor",
-                   "motion", "scscl")
+                   "motion", "scscl", "sim_clock", *_WRIST_TYPES)
 
 # Structure tables that name a sensor a world can simulate, and the component
 # each one maps to. Reading them is what keeps a simulation faithful to the
@@ -51,7 +52,9 @@ JOINT_ROLES = ("hip", "thigh", "claw", "gimbal_yaw", "gimbal_pitch", "aux")
 # - ``static_support``       every leg that reaches the ground shares the load,
 #   and the rest height is the highest support the legs can offer (a body
 #   standing on all of them, as a wheeled or statically supported robot does).
-PHYSICS_MODELS = ("quadruped_kinematic", "static_support")
+# - ``cartesian_wrist``      standalone Z-up MuJoCo tool with XYZ slides and
+#   torque-driven ZYX hinges. This model supplies the six physical joints.
+PHYSICS_MODELS = ("quadruped_kinematic", "static_support", "cartesian_wrist")
 
 # Named colours. A spec may not carry a literal RGB value: the palette is
 # code, the choice of colour is data.
@@ -197,6 +200,7 @@ class PhysicsSpec:
     max_torque: float = 1.0
     rigid_body: dict | None = None
     claw: dict | None = None
+    up_axis: str = "y"
 
 
 @dataclass(frozen=True)
@@ -394,7 +398,7 @@ _WINDOWS_DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(
                          *(f"lpt{i}" for i in range(10))}
 _LIMIT_KEYS = ("max_objects", "max_joints", "max_props")
 _STATE_KEYS = ("x", "y", "z", "yaw", "roll", "pitch")
-_PHYSICS_KEYS = ("backend", "model", "gravity", "friction", "substep_hz", "max_rate",
+_PHYSICS_KEYS = ("backend", "model", "up_axis", "gravity", "friction", "substep_hz", "max_rate",
                  "stance_tolerance", "hip_arm", "limb", "body_drop", "splay",
                  "stand_height", "ground_height", "support_groups")
 _JOINT_KEYS = ("id", "index", "neutral", "role", "mirror", "leg", "limits", "offset",
@@ -455,10 +459,15 @@ def _parse_physics(raw, where):
     physics = PhysicsSpec()
     if "model" in table:
         physics = PhysicsSpec(model=_enum(table["model"], PHYSICS_MODELS, f"{where}.model"))
+    wrist = physics.model == "cartesian_wrist"
+    axis = "z" if wrist else "y"
+    _enum(table.get("up_axis", axis), (axis,), f"{where}.up_axis")
     values = {"gravity": 9.81, "friction": 2.5, "substep_hz": 120.0,
               "max_rate": 180.0, "stance_tolerance": 0.003, "hip_arm": 0.080,
               "limb": 0.068, "body_drop": 0.10, "splay": 10.0,
               "stand_height": 0.12, "ground_height": 0.02}
+    if wrist:
+        values.update(friction=0.25, substep_hz=1000.0)
     bounds = {"gravity": (0.0, 100.0), "friction": (0.0, 100.0),
               "substep_hz": (1.0, 1000.0), "max_rate": (0.0, 100000.0),
               "stance_tolerance": (0.0, 1.0), "hip_arm": (0.0, 10.0),
@@ -469,6 +478,8 @@ def _parse_physics(raw, where):
         if key in table:
             minimum, maximum = bounds[key]
             values[key] = _number(table[key], f"{where}.{key}", minimum=minimum, maximum=maximum)
+    if wrist:
+        values["max_torque"] = 3.0
     for key in _BODY_SCALARS:
         if key in table:
             maximum = 10 if key.endswith("radius") else 10000
@@ -501,7 +512,9 @@ def _parse_physics(raw, where):
     backend = _enum(table.get("backend", "kinematic"), ("kinematic", "mujoco"), f"{where}.backend")
     if backend == "mujoco" and (groups or (physics.model == "static_support" and "rigid_body" not in values)):
         raise WorldSpecError(f"{where}: support groups and static_support require kinematic")
-    return PhysicsSpec(backend=backend, model=physics.model, support_groups=groups, **values)
+    if wrist and (backend != "mujoco" or "rigid_body" in values or "claw" in values):
+        raise WorldSpecError(f"{where}: cartesian_wrist requires mujoco and its own tool geometry")
+    return PhysicsSpec(backend=backend, model=physics.model, support_groups=groups, up_axis=axis, **values)
 
 
 def _parse_joints(raw, limits, where):
@@ -595,7 +608,14 @@ def _parse_devices(raw, where):
     seen_slots = set()
     for position, entry in enumerate(entries):
         item = _require_table(entry, f"{where}[{position}]")
-        _reject_unknown(item, _DEVICE_KEYS, f"{where}[{position}]")
+        device_keys = _DEVICE_KEYS
+        if item.get("type") in (*_WRIST_TYPES, "sim_clock"):
+            device_keys = ("id", "type", "bus", "path", "address")
+        if item.get("type") in ("motion", "pose_sensor"):
+            device_keys += ("instance",)
+        if item.get("type") == "quat_imu":
+            device_keys += ("signature", "frame", "noise_deg", "flip_probability", "sensor_index", "trial")
+        _reject_unknown(item, device_keys, f"{where}[{position}]")
         required = ("id", "type", "bus", "path")
         if item.get("type") != "scscl":
             required = required + ("address",)
@@ -608,6 +628,8 @@ def _parse_devices(raw, where):
         seen_ids.add(device_id)
         device_type = _enum(item["type"], COMPONENT_TYPES, f"{where}[{position}].type")
         bus = _enum(item["bus"], ("i2c", "spi", "uart"), f"{where}[{position}].bus")
+        if device_type in (*_WRIST_TYPES, "sim_clock") and bus != "i2c":
+            raise WorldSpecError(f"{where}[{position}]: {device_type} requires i2c")
         if device_type == "scscl" and bus != "uart":
             raise WorldSpecError(f"{where}[{position}]: scscl devices must use bus 'uart'")
         if device_type != "scscl" and bus == "uart":
@@ -628,7 +650,25 @@ def _parse_devices(raw, where):
             raise WorldSpecError(f"{where}[{position}] duplicates bus slot {slot}")
         seen_slots.add(slot)
         params = {}
-        if device_type == "pca9685":
+        if "instance" in item:
+            params["instance"] = _name(item["instance"], f"{where}[{position}].instance")
+        if device_type == "quat_imu":
+            label = f"{where}[{position}]"
+            if "signature" in item and "frame" in item:
+                raise WorldSpecError(f"{label}: specify only one of signature and frame")
+            frame = item.get("signature", item.get("frame", [1, 0, 0, 0]))
+            signature = _vector(frame, f"{label}.signature", length=4)
+            if abs(math.hypot(*signature) - 1) > 1e-9:
+                raise WorldSpecError(f"{label}.signature must be a unit quaternion [w,x,y,z]")
+            params.update(
+                signature=signature,
+                noise_deg=_number(item.get("noise_deg", 0), f"{label}.noise_deg", minimum=0, maximum=180),
+                flip_probability=_number(item.get("flip_probability", 0), f"{label}.flip_probability",
+                                         minimum=0, maximum=1),
+                sensor_index=_integer(item.get("sensor_index", 0), f"{label}.sensor_index", minimum=0, maximum=2),
+                trial=_integer(item.get("trial", 0), f"{label}.trial", minimum=0, maximum=2**31 - 1),
+            )
+        elif device_type == "pca9685":
             params["frame"] = _enum(item.get("frame", "pca9685_v1"), ("pca9685_v1",),
                                     f"{where}[{position}].frame")
         elif device_type == "pose_sensor":
@@ -970,6 +1010,8 @@ def _parse_model(text, where, *, active=False):
             raise WorldSpecError(f"{where} cannot contain nested instances or a primary reference")
         try:
             source_spec = _build_spec(document, None)
+            if source_spec.shape.physics.model == "cartesian_wrist":
+                raise WorldSpecError("cartesian_wrist requires a standalone Z-up world")
             if source_spec.view.background_color or "texture" in source_spec.view.parts.get("floor", {}):
                 raise WorldSpecError("floor texture and background_color belong to the world, not a model")
             validate_topology(source_spec)
@@ -1474,6 +1516,20 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
     view = _parse_view(document.get("view"), legs, joints, "world spec.view")
     instances = _parse_instances(document.get("instances", []), model_resolver,
                                  structure_resolver=structure_resolver, texture_resolver=texture_resolver)
+    if physics.model == "cartesian_wrist" and (joints or legs or instances):
+        raise WorldSpecError("cartesian_wrist owns its six joints and requires a standalone Z-up world")
+    if sum(device.type == "sim_clock" for device in devices) > 1:
+        raise WorldSpecError("a world can only have one sim_clock")
+    for device in devices:
+        if device.type in _WRIST_TYPES and physics.model != "cartesian_wrist":
+            raise WorldSpecError(f"{device.type} requires cartesian_wrist")
+        if "instance" in device.params:
+            ident = device.params["instance"]
+            actor = next((item for item in instances if item.id == ident), None)
+            if (actor is None or actor.structure or actor.rigid_body or actor.scale != 1
+                    or physics.backend != "kinematic"
+                    or (actor.source_spec and actor.source_spec.shape.physics.backend != "kinematic")):
+                raise WorldSpecError(f"{device.id}: {ident!r} must be an unscaled kinematic instance without a structure")
 
     try:
         events = parse_binding_rules(document["events"], label="model.events") if "events" in document else ()
@@ -1783,6 +1839,8 @@ def apply_structure(spec, structure_text, *, bus_map=None, simulated_only=False,
 
 def validate_topology(spec):
     joints = spec.shape.joints
+    if joints and spec.shape.physics.model == "cartesian_wrist":
+        raise WorldSpecError("cartesian_wrist cannot be combined with servo joints")
     joint_ids = {joint.id for joint in joints}
     if len(joints) > spec.limits.get("max_joints", 16):
         raise WorldSpecError("simulation joint count is over the limit")

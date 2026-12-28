@@ -1,4 +1,4 @@
-"""Optional headless MuJoCo backend for the existing leg geometry.
+"""Optional headless MuJoCo backends for Y-up robots and a Z-up wrist.
 
 Only generated numeric MJCF is compiled. No external model files or renderer.
 Lengths come from the world spec; chassis dimensions match the spider demo's
@@ -285,12 +285,92 @@ def _model(world):
     return ET.tostring(root, encoding="unicode"), list(axes.values()), instances, files
 
 
+def _mujoco():
+    try:
+        import mujoco
+    except (ImportError, OSError) as exc:
+        raise WorldSpecError("MuJoCo unavailable; install pymybot[mujoco]") from exc
+    return mujoco
+
+
+class CartesianWristBackend:
+    """QSBG polishing plant. Translation is servoed, ZYX wrist joints are torque driven."""
+
+    def __init__(self, world):
+        self.mj = _mujoco()
+        self.hz = world.shape.physics.substep_hz
+        self.gravity_offset = 0.45 * world.gravity / 2300
+        self.claws = {}
+        xml = f"""
+        <mujoco model="cartesian_wrist">
+          <compiler angle="radian" eulerseq="ZYX"/>
+          <option timestep="{1/self.hz}" gravity="0 0 {-world.gravity}" integrator="implicitfast"
+                  cone="elliptic" solver="Newton" iterations="60" tolerance="1e-10"/>
+          <default>
+            <geom condim="3" friction="{world.friction} 0.005 0.0001" margin="0.0002"
+                  solref="0.030 1" solimp="0.85 0.95 0.001"/>
+          </default>
+          <worldbody>
+            <geom name="surface" type="plane" size="0.25 0.25 0.01"/>
+            <body name="tool">
+              <joint name="x" type="slide" axis="1 0 0"/>
+              <joint name="y" type="slide" axis="0 1 0"/>
+              <joint name="z" type="slide" axis="0 0 1"/>
+              <joint name="yaw" type="hinge" axis="0 0 1" armature="0.009"/>
+              <joint name="pitch" type="hinge" axis="0 1 0" armature="0.007"/>
+              <joint name="roll" type="hinge" axis="1 0 0" armature="0.007"/>
+              <geom name="pad" type="ellipsoid" size="0.024 0.024 0.004" mass="0.45"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <position joint="x" kp="3000" kv="67"/>
+            <position joint="y" kp="3000" kv="67"/>
+            <position joint="z" kp="2300" kv="55"/>
+            <motor joint="yaw"/>
+            <motor joint="pitch"/>
+            <motor joint="roll"/>
+          </actuator>
+        </mujoco>"""
+        self.model = self.mj.MjModel.from_xml_string(xml)
+        self.data = self.mj.MjData(self.model)
+        self.data.qpos[:] = world.x, world.y, world.z, world.yaw, world.pitch, world.roll
+        self.contact_pair = {self.model.geom(name).id for name in ("surface", "pad")}
+        self.command((world.x, world.y, world.z), (0, 0, 0))
+        self._sample(world)
+
+    def command(self, position, torque):
+        self.data.ctrl[:3] = position
+        self.data.ctrl[2] += self.gravity_offset
+        self.data.ctrl[3:] = torque
+
+    def _sample(self, world):
+        data = self.data
+        self.mj.mj_forward(self.model, data)
+        self.load = 0.0
+        wrench = data.qfrc_applied.copy()
+        for index, contact in enumerate(data.contact):
+            if set(contact.geom) == self.contact_pair:
+                self.mj.mj_contactForce(self.model, data, index, wrench)
+                self.load += float(wrench[0])
+        world.contact = self.load > 0
+        world.x, world.y, world.z, world.yaw, world.pitch, world.roll = map(float, data.qpos)
+        world.vx, world.vy, world.vz, world.yaw_rate = map(float, data.qvel[:4])
+        self.q = data.body("tool").xquat.tolist()
+        self.rate = data.qvel[3:].tolist()
+
+    def step(self, world, dt):
+        if dt:
+            count = max(1, math.ceil(self.hz * dt))
+            self.model.opt.timestep = dt / count
+            self.mj.mj_step(self.model, self.data, nstep=count)
+            if any(entry.number for entry in self.data.warning):
+                raise RuntimeError("MuJoCo wrist solver warning")
+            self._sample(world)
+
+
 class MujocoBackend:
     def __init__(self, world):
-        try:
-            import mujoco as mj
-        except (ImportError, OSError) as exc:
-            raise WorldSpecError("MuJoCo unavailable; install pymybot[mujoco]") from exc
+        mj = _mujoco()
         self.mj = mj
         try:
             xml, self.axes, instances, files = _model(world)
@@ -385,6 +465,15 @@ class MujocoBackend:
         return {key: {"position": self.data.xpos[i].tolist(), "quat": self.data.xquat[i].tolist()}
                 for key, i in self.instances.items()}
 
+    def _hold_motion(self, hold):
+        # Only the horizontal velocity and world yaw rate are prescribed.
+        # Preserve the solver's vertical, roll and pitch velocities. The
+        # angular part of a free joint is expressed in body coordinates.
+        d = self.data
+        d.qvel[0], d.qvel[2] = hold[:2]
+        up = d.xmat[1, 3:6]
+        d.qvel[3:6] -= (hold[2] + up @ d.qvel[3:6]) * up
+
     def step(self, world, dt):
         if not dt:
             return
@@ -395,13 +484,9 @@ class MujocoBackend:
         rates = [math.radians(world.joint_max_rate(joint.index) * span)
                  for joint in self.axes]
         hold = world._motion_hold if self.free else None
+        if hold is not None:
+            self._hold_motion(hold)
         for _ in range(count):
-            if hold is not None:
-                # A MotionSim velocity is a set-point: overwrite the free-shell
-                # velocity each substep so friction cannot absorb it. MuJoCo
-                # qvel[3:6] is rad/s about +Y; yaw_rate is rad/s too.
-                d.qvel[:3] = hold[0], world.vy, hold[1]
-                d.qvel[3:6] = -hold[2] * d.xmat[1, 3:6]
             for k, joint in enumerate(self.axes):
                 value = world.targets[joint.index]
                 raw = 180 - value if joint.mirror else value
@@ -411,6 +496,11 @@ class MujocoBackend:
                 rate = rates[k]
                 d.ctrl[k] += max(-rate, min(rate, delta))
             self.mj.mj_step(self.model, d)
+            if hold is not None:
+                # Contact impulses act during integration. Restore the hold
+                # at every boundary, including the one observed by sensors.
+                self.mj.mj_kinematics(self.model, d)
+                self._hold_motion(hold)
         # mj_step leaves derived transforms and contacts at the pre-integration pose.
         self.mj.mj_forward(self.model, d)
         self._publish(world)
