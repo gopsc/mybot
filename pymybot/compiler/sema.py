@@ -9,8 +9,9 @@ from ..errors import ScriptError
 from ..expr import (
     Expression, Reference, _array_index, _binary, _checked_value, _kind, expr_body, parse_number, render, select_member,
 )
+from ..graph_runtime import GraphDefinitions, declarations
 from ..hardware import FLOW, parse_digits, safe_ident
-from ..matrix import MAX_BLOCK_DEPTH, Matrix, is_control, is_parallel, parse_struct_json, reflex_name, split_action_column, struct_name
+from ..matrix import MAX_BLOCK_DEPTH, Matrix, graph_name, is_control, is_parallel, parse_struct_json, reflex_name, split_action_column, struct_name
 from .ast import operands, postorder
 from .types import KINDS, NAMES, operator_results
 from .types import operator_type as operator_type
@@ -108,6 +109,20 @@ class _Checker:
                 if name in self.reflexes:
                     raise ScriptError(f"Duplicate Reflex definition '{name}'")
                 self.reflexes.add(name)
+
+        definitions = GraphDefinitions(*declarations(matrices))
+        self.graphs = definitions.parameters
+        self.required = {name: ({"obs"},) for name in definitions.graphs}
+        for name, spec in definitions.controls.items():
+            self.required[name] = {
+                "attitude_force": ({"q_d"},),
+                "planar_formation": ({"pose"}, {"states", "root"}),
+                "lti_consensus": ({"states"},),
+            }[spec["mode"]]
+        for name in self.graphs:
+            if name in self.base or name in self.protected:
+                raise ScriptError(f"Graph declaration '{name}' would shadow a registry binding or flow reference")
+            self.protected.add(name)
 
         # Writes and call arguments may arrive through loops and nested calls.
         # Discard a constant on any possible write, regardless of textual order.
@@ -261,6 +276,17 @@ class _Checker:
             return render(value.literal) if value.literal is not _UNKNOWN else None
         return raw
 
+    def graph_arguments(self, dev, param, value):
+        if param not in self.graphs[dev]:
+            raise ScriptError(f"Unknown parameter '{param}' for graph '{dev}'")
+        if param == "obs" or (param == "packets" and "obs" in self.graphs[dev]):
+            kinds = {"array", "object"}
+        elif param in {"q", "q_d", "rate", "rate_d", "states", "root", "pose", "packets"}:
+            kinds = {"array"}
+        else:
+            kinds = {"text" if param == "phase" else "number"}
+        value.require(kinds, f"{dev}.{param}")
+
     def action(self, matrix, env, in_reflex):
         pairs, columns = set(), []
         for head in matrix.header:
@@ -270,9 +296,11 @@ class _Checker:
             if binding is not None and binding.kind not in {"device", "dynamic"}:
                 raise ScriptError(f"Scalar '{dev}' cannot name an @Action device; use $(alias).param for indirection")
             reflex = (binding is None or binding.kind == "dynamic") and dev in self.reflexes
-            if dev is not None and self.has_schema and not reflex and binding is None:
+            if dev is not None and self.has_schema and not reflex and dev not in self.graphs and binding is None:
                 raise ScriptError(f"Action target '{dev}' is not a registered device or Reflex")
-            param = self.header_part(raw_param, env, in_reflex, literal=reflex)
+            param = self.header_part(raw_param, env, in_reflex, literal=reflex or dev in self.graphs)
+            if dev in self.graphs and param is not None and not _IDENT.fullmatch(param):
+                raise ScriptError("Graph parameter names must be safe identifiers")
             if reflex and param is not None and not _IDENT.fullmatch(param):
                 raise ScriptError("Reflex parameter names must be safe identifiers")
             if dev is not None and param is not None:
@@ -285,9 +313,14 @@ class _Checker:
         # A leading dash only sends zero if the entire resolved device is idle.
         active = {columns[i][0] for row in matrix.data for i, raw in enumerate(row) if raw != "-"}
         dynamic = any(dev is None for dev, _, _ in columns)
+        graph_columns = [(i, dev, param) for i, (dev, param, _) in enumerate(columns) if dev in self.graphs]
+        previous = ["-"] * len(columns)
         for row_num, row in enumerate(matrix.data, 1):
             for col, raw in enumerate(row):
                 dev, param, reflex = columns[col]
+                value = _NUMBER
+                if raw != "-":
+                    previous[col] = raw
                 try:
                     if raw == "?":
                         continue
@@ -313,12 +346,33 @@ class _Checker:
                         continue
                     else:
                         parse_number(raw)
+                    if dev in self.graphs and param is not None:
+                        self.graph_arguments(dev, param, value)
                     if param in self.reserved.get(dev, ()):
                         raise ScriptError(f"Action parameter '{param}' overwrites reserved metadata of '{dev}'")
                     if reflex and param in self.protected:
                         raise ScriptError(f"Reflex argument '{param}' would replace a protected variable")
                 except ScriptError as exc:
                     raise ScriptError(f"Action row {row_num}, column {col + 1}: {exc}") from exc
+
+            if graph_columns and not dynamic:
+                # A phase gap suppresses this target entirely. Captures and
+                # echoes do invoke it, but do not supply a named parameter.
+                sent = {}
+                for i, dev, param in graph_columns:
+                    raw = previous[i]
+                    if raw == "-" and dev in active:
+                        continue
+                    args = sent.setdefault(dev, set())
+                    if raw != "?" and (not raw.startswith("$") or expr_body(raw) is not None):
+                        args.add(param)
+                for dev, args in sent.items():
+                    if None in args:
+                        continue  # Computed key, guarded on dispatch.
+                    for choices in self.required[dev]:
+                        if args.isdisjoint(choices):
+                            required = " or ".join(sorted(choices))
+                            raise ScriptError(f"Action row {row_num}: '{dev}' requires {required}")
 
     def sequence(self, seq, inherited, *, local=False, in_reflex=False, arguments=False, bindings=None):
         env = inherited.copy()
@@ -365,6 +419,9 @@ class _Checker:
                     raise ScriptError("@Parallel requires at least one child block and accepts no raw rows")
                 for branch in matrix.children:
                     self.sequence([branch], env, local=True, in_reflex=in_reflex)
+            elif graph_name(name) is not None:
+                if local:
+                    raise ScriptError("@GainGraph and @GraphControl require a top-level declaration")
             elif reflex_name(name) is not None:
                 if local or matrix.rows:
                     raise ScriptError("@Reflex definitions require a top-level block body")
@@ -380,9 +437,9 @@ def check_matrices(matrices: list[Matrix], tables=None, bindings=None, *, compat
     Pass compat=True to check expressions with the execution parser's legacy unary
     parity rules. Unresolved receipt types require the corresponding runtime guards.
     """
-    if not library and getattr(tables, "reflexes", None):
-        from ..include import with_public_reflexes
-        matrices = with_public_reflexes(matrices, tables.reflexes)
+    if not library:
+        from ..include import public_definitions, with_public_reflexes
+        matrices = with_public_reflexes(matrices, public_definitions(tables))
     checker = _Checker(matrices, tables, compat)
     if not checker.sequence(matrices, checker.base, bindings=bindings) and not library:
         raise ScriptError("No @Action matrix or executable control block found in the script")

@@ -601,3 +601,70 @@ def test_json_size_model_rejects_implementation_undercount(monkeypatch):
     )
     with pytest.raises(VerificationError, match="resource.compact_json_size: sat; counterexample"):
         next(json_accounting())
+
+
+def _gain_source(mutation=None):
+    import json
+
+    spec = {
+        "algebra": "complex", "root": "a",
+        "nodes": [{"id": "a", "signature": [1, 0], "self_weight": 0.5},
+                  {"id": "b", "signature": [-1, 0], "self_weight": 0.5}],
+        "edges": [{"from": "a", "to": "b", "gain": [-1, 0], "weight": 1},
+                  {"from": "b", "to": "a", "gain": [-1, 0], "weight": 1}],
+    }
+    if mutation == "holonomy":
+        spec["edges"][0]["gain"] = [1, 0]
+    elif mutation == "swap":
+        for node in spec["nodes"]:
+            node["self_weight"] = 0
+    elif mutation == "deadline":
+        spec["deadline"] = {"slots": 5, "slot_ms": 2, "max_latency": 4, "max_burst_drop": 2}
+    return ("@GainGraph(g)\n" + json.dumps(spec) + "\n@\n@Struct(v)\n[[1,0],[-1,0]]\n@\n"
+            "@Action\ng.obs g.out; $(v) $x=re;\n@")
+
+
+@pytest.mark.parametrize("mutation", ["holonomy", "swap", "deadline", "stochastic"])
+def test_graph_contract_mutations(mutation):
+    program = compile_script(_gain_source(mutation))
+    if mutation == "stochastic":
+        program.graph_definitions.analyses["g"].P[0][1] += 0.125
+    with pytest.raises(VerificationError, match=r"cir.graph_contracts: sat; counterexample"):
+        verify_program(program)
+
+
+def test_graph_controller_mutations():
+    from formal.graph_theorems import sign_invariance, controller
+
+    with pytest.raises(VerificationError, match=r"graph.sign_invariance_error: sat; counterexample"):
+        list(sign_invariance(canonicalize=False))
+    with pytest.raises(VerificationError, match=r"graph.actuator_saturation: sat; counterexample"):
+        list(controller(clamp=False))
+
+
+@pytest.mark.parametrize("level", range(4))
+def test_graph_descriptor_optimized(level):
+    pytest.importorskip("llvmlite.binding")
+    from formal.verify_llvm import verify_llvm
+
+    program, module, _ = _llvm_candidate(_gain_source(), opt=level)
+    results = verify_program(program) + verify_llvm(program, module)
+    assert {"cir.graph_contracts", "llvm.graph_descriptor_integrity"} <= {r.name for r in results}
+    assert all(r.status == "unsat" for r in results)
+
+
+@pytest.mark.parametrize("export", ["mt_program_json", "mt_edge_schema"])
+def test_graph_descriptor_mutations(export):
+    pytest.importorskip("llvmlite.binding")
+    from formal.verify_llvm import verify_llvm
+
+    program, module, llvm = _llvm_candidate(_gain_source())
+    # Change the actual returned global's contents, preserving type and length.
+    getter = str(module.get_function(export))
+    global_value = next(str(v) for v in module.global_variables if f"@{v.name}," in getter)
+    damaged = global_value.replace("complex", "Complex", 1)
+    assert damaged != global_value
+    candidate = llvm.parse_assembly(str(module).replace(global_value, damaged))
+    candidate.verify()
+    with pytest.raises(VerificationError, match=r"llvm.graph_descriptor_integrity: sat; counterexample"):
+        verify_llvm(program, candidate)

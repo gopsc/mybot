@@ -13,7 +13,7 @@ from .actions import ActionRunner, check_parallel_depth, check_parallel_wait, ch
 from .errors import BudgetExceeded, DriverError, ScriptError
 from .expr import Expression, expr_body
 from .hardware import Alias, Budget, DriverVariable, FLOW, Metadata, NativeStopEvent, Number, Registry, parse_digits, safe_ident
-from .include import expand_includes, with_public_reflexes
+from .include import expand_includes, public_definitions, with_public_reflexes
 from .matrix import Matrix, parse_matrices
 from .paths import asset_path
 from .security import read_file
@@ -312,9 +312,9 @@ class Robot:
                     raise ScriptError(f"Single-consumer conflict: '{consumer}' and '{claims[key]}'")
                 claims[key] = consumer
             earlier.add(name)
-        if getattr(tables, "reflexes", None):
+        if public_definitions(tables):
             from .compiler.sema import check_matrices
-            check_matrices(list(tables.reflexes.values()), tables, library=True)
+            check_matrices(list(public_definitions(tables).values()), tables, library=True)
         return rows
 
     def _new_runtime(self, **kwargs):
@@ -401,7 +401,7 @@ class Robot:
         path = self._resolve_daemon_script(relative)
         text = check_script(read_file(path, cap=MAX_SCRIPT_BYTES, check=budget.check))
         matrices = expand_includes(parse_matrices(text), path.parent, {})
-        matrices = with_public_reflexes(matrices, self.tables.reflexes)
+        matrices = with_public_reflexes(matrices, public_definitions(self.tables))
         runner = ActionRunner(self.registry, budget, echo=False)
         runner.declare_scalars(matrices)
         outputs = runner.run(matrices)
@@ -432,7 +432,7 @@ class Robot:
                         result = target.play({})
                     elif target is None and daemon.target in self.tables.reflexes:
                         runner = ActionRunner(self.registry, budget, echo=False)
-                        result = runner.invoke_reflex(daemon.target, self.tables.reflexes)
+                        result = runner.invoke_reflex(daemon.target, public_definitions(self.tables))
                     elif target is None and daemon.target.endswith(".mt"):
                         result = self._run_daemon_script(daemon.target, budget)
                     else:
@@ -707,7 +707,7 @@ class Robot:
             matrices = (executable.matrices if executable is not None else
                         expand_includes(parse_matrices(script_text), Path(base_dir), vars))
             if executable is None:
-                matrices = with_public_reflexes(matrices, self.tables.reflexes)
+                matrices = with_public_reflexes(matrices, public_definitions(self.tables))
             with self.registry.session():
                 runner = ActionRunner(self.registry, budget, parallel_depth=parallel_depth, parallel_yield=parallel_yield, parallel_wait=parallel_wait)
                 runner.declare_scalars(matrices)
@@ -906,7 +906,7 @@ class Robot:
                         var.budget = action_budget
                     try:
                         with self.registry.session():
-                            ActionRunner(self.registry, action_budget, reflexes=candidate.reflexes).dispatch(action)
+                            ActionRunner(self.registry, action_budget, reflexes=public_definitions(candidate)).dispatch(action)
                     finally:
                         for var in driver_vars:
                             var.budget = None

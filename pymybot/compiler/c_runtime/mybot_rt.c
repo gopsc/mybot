@@ -79,7 +79,7 @@ static int32_t budget_check(HOOK_ARGS) {
 static int32_t run_enter(HOOK_ARGS) {
     UNUSED_ARGS;
     ((Numeric *)rt->userdata)->root = frame;
-    /* b counts registered Reflex targets. This small host has no call frames. */
+    /* b counts Reflex, gain graph and control targets. Only mt_run_edge handles those. */
     return b == 0 && s && strcmp(s, "[]") == 0 ? 0 : -1;
 }
 

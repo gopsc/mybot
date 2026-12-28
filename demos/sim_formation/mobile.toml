@@ -1,0 +1,13 @@
+model_version = 1
+
+[parts.body]
+primitive = "cube"
+position = [0.0, 0.025, 0.0]
+scale = [0.13, 0.05, 0.09]
+color = "sky"
+
+[parts.head]
+primitive = "sphere"
+position = [0.055, 0.055, 0.0]
+scale = [0.03, 0.03, 0.03]
+color = "amber"

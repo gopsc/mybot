@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define MT_GAIN_GRAPH_IMPLEMENTATION
+#include "mt_gain_graph.c"
+
 typedef struct Env Env;
 typedef struct {
     char *name;
@@ -28,6 +31,7 @@ typedef struct Scope {
 } Scope;
 typedef struct {
     MJ *device, *param, *value;
+    GraphSlot *graph;
     size_t first;
     int reflex, active, echo, device_index, reserved;
     const char *target, *path;
@@ -50,6 +54,7 @@ typedef struct {
     ReceiptPattern pattern;
 } Device;
 struct State {
+    GraphSession graphs;
     Env env;
     Scope *scopes;
     State *parent;
@@ -175,6 +180,12 @@ static void forget(Env *env, const char *name) {
 static State *state(Edge *e, mt_frame *f) {
     return !e->root || f == e->root ? &e->state : &((Child *)f)->state;
 }
+static GraphSession *session(State *f) {
+    while (f->is_call) {
+        f = f->parent;
+    }
+    return &f->graphs;
+}
 static int push(State *f, MJ *v) {
     if (!v || !reserve((void **)&f->stack, &f->stack_cap, f->used + 1, sizeof(v))) {
         mj_drop(v);
@@ -240,6 +251,7 @@ static void destroy(Edge *e, mt_frame *frame) {
     frame->children = NULL;
     frame->child = NULL;
     clear_header(f);
+    graph_close(&f->graphs);
     free(f->columns);
     free(f->params);
     clear_keys(f->keys, f->nkeys);
@@ -484,6 +496,9 @@ static int is_reserved(Edge *e, int idx, MJ *param) {
     return 0;
 }
 static int protected(Edge *e, const char *name) {
+    if (graph_lookup(&e->state.graphs, name)) {
+        return 1;
+    }
     MJ *list = mj_get(e->schema, "protected");
     for (size_t i = 0; i < list->n; i++) {
         if (mj_equal_text(list->values[i], name)) {
@@ -922,8 +937,9 @@ static int identifier(const char *s, int allow_hyphen) {
 static int32_t resolve_header(ARGS) {
     CTX;
     MJ *param = NULL;
+    GraphSlot *graph = graph_lookup(session(f), f->pending->str);
     if (b >> 1) {
-        Binding *var = f->pending_reflex < 0 ? lookup(&f->env, t) : NULL;
+        Binding *var = f->pending_reflex < 0 && !graph ? lookup(&f->env, t) : NULL;
         if (var) {
             MJ *v = read_value(e, rt, frame, var);
             param = render(v, var->kind == NUMBER ? var->precision : -1);
@@ -935,7 +951,7 @@ static int32_t resolve_header(ARGS) {
         param = pop_name(f);
     }
     if (!param ||
-        (f->pending_reflex >= 0 && (strlen(param->str) != param->n || !identifier(param->str, 0)))) {
+        ((f->pending_reflex >= 0 || graph) && (strlen(param->str) != param->n || !identifier(param->str, 0)))) {
         mj_drop(param);
         return fail(e, -1, "Invalid parameter name");
     }
@@ -962,6 +978,7 @@ static int32_t resolve_header(ARGS) {
     }
     f->columns[f->ncols++] = (Column){.device = mj_retain(f->pending),
                                       .param = param,
+                                      .graph = graph,
                                       .first = first,
                                       .device_index = f->pending_index,
                                       .reserved = is_reserved(e, f->pending_index, param),
@@ -1008,7 +1025,9 @@ static int32_t param_set_value(ARGS) {
         mj_drop(v);
         return fail(e, -1, "Invalid action cell value");
     }
-    if (v->tag == MT_EDGE_OBJECT || v->tag == MT_EDGE_ARRAY) {
+    if (c->graph) {
+        c->value = v;
+    } else if (v->tag == MT_EDGE_OBJECT || v->tag == MT_EDGE_ARRAY) {
         if (c->reflex >= 0) {
             mj_drop(v);
             return fail(e, -1, "Reflex arguments must be scalar");
@@ -1199,7 +1218,7 @@ static int32_t dispatch_device(ARGS) {
     if (c->first != (size_t)a) {
         return 0;
     }
-    if (c->reflex < 0 && e->schema_bound && c->device_index < 0) {
+    if (!c->graph && c->reflex < 0 && e->schema_bound && c->device_index < 0) {
         return fail(e, -1, "Undefined hardware device");
     }
     size_t count = 0;
@@ -1218,6 +1237,27 @@ static int32_t dispatch_device(ARGS) {
     }
     if (!count && !has_target && !c->echo) {
         return 0;
+    }
+    if (c->graph) {
+        /* Input DOMs are borrowed until the next row. The largest controller
+         * currently has ten parameters, independent of the capture count. */
+        MJ *keys[10], *values[10];
+        MJ args = {.tag = MT_EDGE_OBJECT, .keys = keys, .values = values};
+        for (size_t i = c->first; i < f->ncols; i++) {
+            Column *col = &f->columns[i];
+            if (col->first == c->first && col->value) {
+                if (args.n >= sizeof(keys) / sizeof(*keys)) {
+                    return fail(e, -1, "Invalid graph parameters");
+                }
+                keys[args.n] = col->param;
+                values[args.n++] = col->value;
+            }
+        }
+        int status = graph_run(session(f), c->graph, &args, &f->result, e->host);
+        if (status == -3) {
+            return fail(e, -3, "Action budget exceeded");
+        }
+        return status ? fail(e, status, "Graph returned failure receipt") : 0;
     }
     if (c->reflex < 0) {
         return hardware(e, f, c, count, has_target);
@@ -1421,7 +1461,21 @@ static int32_t capture_apply(ARGS) {
             }
         }
     }
-    int code = publish(e, f, f->columns[a].reflex < 0, f->columns[a].echo);
+    Column *c = &f->columns[a];
+    if (c->graph && !c->echo) {
+        const MJ *trace = mj_get(c->graph->spec, "trace");
+        if (!trace || !trace->num) {
+            /* Keep silent receipts available to enclosing Reflex calls. */
+            for (State *p = f->sink; p; p = p->parent->sink) {
+                mj_drop(p->last);
+                p->last = mj_retain(f->result);
+                release_saved(p->raw_last);
+                p->raw_last = NULL;
+            }
+            return check(e);
+        }
+    }
+    int code = publish(e, f, c->reflex < 0, c->echo);
     return code ? code : check(e);
 }
 static int32_t fork_push(ARGS) {
@@ -1440,7 +1494,8 @@ static int32_t fork_push(ARGS) {
     frame->cursor = 0;
     frame->alive = a;
     for (int i = 0; i < a; i++) {
-        if (!(frame->children[i] = child(f, (int)ids->values[i]->num, 0))) {
+        if (!(frame->children[i] = child(f, (int)ids->values[i]->num, 0)) ||
+            !graph_fork(&state(e, frame->children[i])->graphs, session(f))) {
             mj_drop(ids);
             return -4;
         }
@@ -1461,6 +1516,7 @@ static int32_t fork_absorb(ARGS) {
             return -4;
         }
     }
+    graph_absorb(session(f), &sub->graphs);
     destroy(e, branch);
     free(branch);
     frame->children[a] = NULL;
@@ -1489,7 +1545,7 @@ static int32_t set_error(ARGS) {
 static int32_t numeric_row(ARGS) {
     CTX;
     for (size_t i = 0; i < f->ncols; i++) {
-        if (f->columns[i].reflex >= 0) {
+        if (f->columns[i].reflex >= 0 || f->columns[i].graph) {
             return 2;
         }
     }
@@ -1554,6 +1610,13 @@ int32_t mt_run_edge(mt_edge_host *host) {
     if (!index_devices(&edge)) {
         mj_drop(edge.schema);
         fail(&edge, -4, "Device index unavailable");
+        return 4;
+    }
+    if (!graph_open(&edge.state.graphs, edge.schema)) {
+        graph_close(&edge.state.graphs);
+        free(edge.devices);
+        mj_drop(edge.schema);
+        fail(&edge, -4, "Invalid compiled graph descriptor");
         return 4;
     }
     mt_vtable ops = {.budget_check = budget_check,

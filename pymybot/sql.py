@@ -363,19 +363,20 @@ class Structure(dict[str, Matrix]):
     def __init__(self):
         super().__init__()
         self.reflexes: dict[str, Matrix] = {}
+        self.graphs: dict[str, Matrix] = {}
         self.import_paths = set()
 
 
 def load_structure(text: str, *, base_dir=None, topology_only=False, expander=None) -> Structure:
     """Parse structure declarations.
 
-    ``INCLUDE 'file.mt'`` imports named Reflex definitions only.
+    ``INCLUDE 'file.mt'`` imports Reflex, GainGraph and GraphControl definitions.
     ``INCLUDE 'file.sql'`` merges another structure declaration in place, so a
     scene-specific wrapper can extend an existing structure without copying it.
     """
     from pathlib import Path
     from .include import _Expander
-    from .matrix import reflex_name
+    from .matrix import graph_name, reflex_name
 
     tables = Structure()
     imports = []
@@ -421,9 +422,15 @@ def load_structure(text: str, *, base_dir=None, topology_only=False, expander=No
         base = active.root if source_dir is None else source_dir
         path = active.path(base, relative, 1)
         for matrix in active.run(active.read(path), base=path.parent):
-            name = reflex_name(matrix.name)
+            graph = graph_name(matrix.name)
+            name = graph or reflex_name(matrix.name)
             if name is None:
                 continue  # No top-level actions, scalars or captures are imported.
+            if name in tables.graphs or (graph and name in tables.reflexes):
+                raise ScriptError(f"Duplicate public graph or Reflex definition '{name}' in {relative!r}")
+            if graph:
+                tables.graphs[name] = matrix
+                continue
             if name in tables.reflexes:
                 raise ScriptError(f"Duplicate public Reflex definition '{name}' in {relative!r}")
             tables.reflexes[name] = matrix

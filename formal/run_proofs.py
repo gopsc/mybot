@@ -1,6 +1,7 @@
 """Run the language-schema theorems with python -m formal.run_proofs."""
 from __future__ import annotations
 
+from .graph_theorems import graph_theorems
 from .model import VerificationError
 from .scheduler import scheduling
 from .theorems import (expression_types, floating_point, inductive_resources_and_merge, merge_properties, optimization_lemmas,
@@ -10,7 +11,7 @@ from .theorems import (expression_types, floating_point, inductive_resources_and
 def run_proofs():
     return [proof for group in (expression_types, floating_point, store_properties, scheduling,
                                 merge_properties, resources, inductive_resources_and_merge, optimization_lemmas,
-                                header_and_slot_refinement, json_accounting) for proof in group()]
+                                header_and_slot_refinement, json_accounting, graph_theorems) for proof in group()]
 
 
 def main():

@@ -15,6 +15,30 @@ _STRUCT = re.compile(r"Struct\(([A-Za-z_][A-Za-z_0-9]*)\)\Z")
 _REFLEX = re.compile(r"Reflex\(([A-Za-z_][A-Za-z_0-9-]*)\)\Z")
 
 
+_GRAPH = re.compile(r"(GainGraph|GraphControl)\(([A-Za-z_][A-Za-z_0-9-]*)\)\Z")
+
+
+def _graph_id(name: str, kind: str) -> str | None:
+    if name == kind or name.startswith(kind + "("):
+        match = _GRAPH.fullmatch(name)
+        if match is None:
+            raise ScriptError(f"Expected @{kind}(identifier) without whitespace")
+        return match[2]
+    return None
+
+
+def gain_graph_name(name: str) -> str | None:
+    return _graph_id(name, "GainGraph")
+
+
+def graph_control_name(name: str) -> str | None:
+    return _graph_id(name, "GraphControl")
+
+
+def graph_name(name: str) -> str | None:
+    return gain_graph_name(name) or graph_control_name(name)
+
+
 def reflex_name(name: str) -> str | None:
     if name == "Reflex" or name.startswith("Reflex("):
         match = _REFLEX.fullmatch(name)
@@ -206,6 +230,8 @@ def parse_matrices(text: str, *, _annotations: dict | None = None) -> list[Matri
             name = token.text
             if name == "Trigger" or name.startswith("Trigger("):
                 raise ScriptError("@Trigger is not supported; call @Reflex(name) from @Action")
+            if graph_name(name) is not None and stack:
+                raise ScriptError("@GainGraph and @GraphControl definitions may only appear at the top level")
             if reflex_name(name) is not None and stack:
                 raise ScriptError("@Reflex definitions may only appear at the top level")
             if stack:

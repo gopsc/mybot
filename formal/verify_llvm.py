@@ -872,6 +872,11 @@ def _effect_checks(program, graph):
             raise VerificationError(f"Optimized module lost step function {fid}")
         code = func.code
         headers, plans, dispatches = program.row_plans[fid]
+        if fid == 0 and (program.gain_graphs or program.graph_controls):
+            # The numeric-only host must refuse before any external driver call.
+            counts = [_const(c.args[3]) for c in fn.calls.values() if c.name == "run_enter"]
+            expected = len(program.reflexes) + len(program.gain_graphs) + len(program.graph_controls)
+            checks.append(("run_enter/local targets", counts == [expected]))
         sites = defaultdict(list)
         covered = set()
         for inst, c in fn.calls.items():
@@ -1280,12 +1285,60 @@ def _budget_checks(program, graph):
     )
 
 
+def _descriptor_bytes(module, export):
+    """Follow the actual returned constant GEP, including its ABI length prefix."""
+    entries = [fn for fn in module.functions if fn.name == export and not fn.is_declaration]
+    if len(entries) != 1:
+        return None
+    code = [instruction for block in entries[0].blocks for instruction in block.instructions]
+    if len(code) != 1 or code[0].opcode != "ret" or len(_ops(code[0])) != 1:
+        return None
+    operand = str(_ops(code[0])[0])
+    # LLVM canonicalizes the array GEP to an i8 GEP at higher opt levels.
+    ptr = re.fullmatch(r"ptr getelementptr(?: inbounds| nuw| nusw)* "
+                       r"\((\[\d+ x i8\]|i8), ptr @(mt_str_\d+), (i\d+ 0, )?i\d+ 4\)", operand)
+    if ptr is None or (ptr[1] == "i8") == bool(ptr[3]):
+        return None
+    global_value = next((v for v in module.global_variables if v.name == ptr[2]), None)
+    literal = re.fullmatch(r'@mt_str_\d+ = private (?:unnamed_addr )?constant \[(\d+) x i8\] c"(.*)"(?:, align \d+)?',
+                           str(global_value))
+    if not literal:
+        return None
+    raw = re.sub(rb"\\([0-9A-Fa-f]{2}|\\)",
+                 lambda m: b"\\" if m[1] == b"\\" else bytes([int(m[1], 16)]), literal[2].encode())
+    if len(raw) != int(literal[1]) or len(raw) < 5 or int.from_bytes(raw[:4], "little") != len(raw)-5 or raw[-1]:
+        return None
+    return raw[4:-1]
+
+
+def _graph_integrity(program, module):
+    if not (program.gain_graphs or program.graph_controls):
+        return []
+    checks = []
+    for name, descriptor in (("mt_program_json", program.serialized), ("mt_edge_schema", program.edge_schema)):
+        expected = descriptor.encode()
+        actual = _descriptor_bytes(module, name)
+        checks.append((name + "/constant return", actual is not None))
+        if actual is not None:
+            # Compare exact byte strings. Avoid building a solver term per byte
+            # for multi-MiB descriptors. A differing byte gives a concrete site.
+            checks.append((name + "/size", z.IntVal(len(actual)) == len(expected)))
+            mismatch = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b), None)
+            if mismatch is not None:
+                checks.append((f"{name}/byte {mismatch}", z.IntVal(actual[mismatch]) == expected[mismatch]))
+            else:
+                checks.append((name + "/content", actual == expected))
+    return [_site_claim("llvm.graph_descriptor_integrity", checks,
+                        "Actual optimized constant returns, offsets, lengths and bytes versus verified MT-CIR")]
+
+
 def verify_llvm(program, module):
     """Check the exact ModuleRef passed to emission, at its selected optimization level."""
     from .llvm_ssa import ssa_checks
 
     graph = Graph(module)
     return [
+        *_graph_integrity(program, module),
         _budget_checks(program, graph),
         _fp_checks(graph),
         _effect_checks(program, graph),

@@ -612,3 +612,265 @@ int main(void) {
     exe = build(tmp_path, "@Action\na.x;\n1;\n@\n", host=hal)
     result = subprocess.run([exe], capture_output=True, check=True, timeout=5)
     assert result.stdout == b'{"val":18446744073709551615,"result":"OK"}\n'
+
+
+def graph_block(name, spec):
+    return f"@{name}\n{json.dumps(spec)}\n@\n"
+
+
+def graph_source(algebra, method, *, trace=True, name="network", **extra):
+    ids = ("r", "u", "v")
+    nodes = [{"id": key, **({"phase_deg": i * 120} if algebra == "complex" else
+                            {"frame": [int(i == j) for j in range(4)]})}
+             for i, key in enumerate(ids)]
+    edges = [{"from": a, "to": b, "weight": 1} for a, b in ("ur", "ru", "vu", "rv")]
+    return graph_block(f"GainGraph({name})", {
+        "algebra": algebra, "root": "r", "method": method, "trace": trace, "nodes": nodes,
+        "edges": edges, "preset": "retained_half", **extra,
+    })
+
+
+def graph_replay(tmp_path, source):
+    """Every graph action runs locally. A HAL callback would appear in the trace."""
+    from pymybot.compiler.backend import prepare
+
+    def compare(actual, expected):
+        if isinstance(expected, dict):
+            assert actual.keys() == expected.keys()
+            for k, value in expected.items():
+                compare(actual[k], value)
+        elif isinstance(expected, list):
+            assert len(actual) == len(expected)
+            for a, b in zip(actual, expected):
+                compare(a, b)
+        elif isinstance(expected, float):
+            assert actual == pytest.approx(expected, abs=1e-10, rel=0)
+        else:
+            assert type(actual) is type(expected) and actual == expected
+
+    calls, receipts, echoes, status = reference(source)
+    assert not calls and not status and receipts
+    runner = ActionRunner(Registry(), Budget())
+    artifact = prepare(source, {}, tmp_path, opt=2)
+    runner.declare_scalars(artifact.matrices)
+    stream = StringIO()
+    with redirect_stdout(stream):
+        compare(artifact.run(runner), receipts)
+    compare([json.loads(line) for line in stream.getvalue().splitlines()], echoes)
+    exe = build(tmp_path, source, flags=("-O2",))
+    calls, outputs, emitted, code = run(exe)
+    assert not calls and code == 0
+    compare(outputs, receipts)
+    compare(emitted, echoes)
+    # Cancellation inside a packet history or a prediction must unwind the
+    # same prefix as cancellation at an ordinary action checkpoint.
+    for index in (28, 43, 70, 92, 185, 310):
+        actual = run(exe, checkpoint=index)
+        expected = reference(source, checkpoint=index)
+        compare(list(actual), list(expected))
+    return outputs
+
+
+def test_edge_complex_phase_formation_and_lti(tmp_path):
+    data = {"obs": {"r": [2, 1], "u": [-2, 1], "v": [0.1, 1.2]}, "pose": [3, -4, -3.13],
+            "states": [], "root": [], "linear": [[[1, 2], -2], [[3, 1], 0], [-2, 0.5]]}
+    control = {"dt": 0.02, "max_age_ticks": 5, "graph": "network", "trace": True}
+    source = (
+        graph_source("complex", "unit_phase") + graph_source("complex", "linear", name="raw")
+        + graph_block("GraphControl(formation)", {
+            **control, "mode": "planar_formation", "kp_pos": 1.3, "kp_yaw": 1.2,
+            "max_speed": 0.6, "max_yaw_rate": 0.2, "radius": 2, "target": [1, -1],
+        })
+        + graph_block("GraphControl(lti)", {
+            **control, "mode": "lti_consensus", "A": [[1, 0.1], [0, 1]],
+            "B": [[0], [0.1]], "K": [[0.2, -0.3]],
+        }) + graph_block("Struct(data)", data)
+        + """@Action
+network.obs network.a network.b raw.obs;
+$(data.obs) $data.states=states $data.root=root $(data.obs);
+@
+@Action
+formation.states formation.node formation.pose;
+$(data.states) 2 $(data.pose);
+@
+@Action
+formation.root formation.node formation.pose lti.states;
+$(data.root) 1 $(data.pose) $(data.linear);
+@
+""")
+    outputs = graph_replay(tmp_path, source)
+    assert len(outputs) == 5 and outputs[2]["saturated"] and outputs[-1]["max_norm"] > 0
+
+
+def test_edge_planar_saturation_at_one_ulp_boundary(tmp_path):
+    # For (0.04, 0.49), CPython and glibc hypot disagree by one ulp on
+    # x86-64. Test the observable decision, including either side of equality.
+    source = graph_block("GraphControl(move)", {
+        "mode": "planar_formation", "dt": 0.02, "max_age_ticks": 1, "kp_pos": 1,
+        "kp_yaw": 0, "max_speed": 0.49162994213127414, "max_yaw_rate": 1, "trace": True,
+    }) + """@Struct(d)
+{"pose":[0,0,0],"goals":[[0.04,0.48999999999999994],[0.04,0.49],[0.04,0.49000000000000005]]}
+@
+@Action
+move.pose move.root;
+$(d.pose) $(d.goals[0]);
+- $(d.goals[1]);
+- $(d.goals[2]);
+@
+"""
+    outputs = graph_replay(tmp_path, source)
+    assert [o["saturated"] for o in outputs] == [False, False, True]
+
+
+def test_edge_zyx_pole_at_one_ulp_boundary(tmp_path):
+    # The first column has norm 1e-12 in XY by the shared binary64 rule.
+    # Taking the nonsingular branch for this sample reverses the pitch torque.
+    source = graph_block("GraphControl(wrist)", {
+        "mode": "attitude_force", "dt": 0.02, "max_age_ticks": 1, "predict": False,
+        "kinematics": "zyx_hinge", "attitude_kp": 1, "rate_kd": 0, "torque_limit": 3, "trace": True,
+    }) + """@Struct(d)
+{"q":[0.7071067811862776,0,0.7071067811868175,4.56561953837755e-13],"goal":[1,0,0,0]}
+@
+@Action
+wrist.q wrist.q_d;
+$(d.q) $(d.goal);
+@
+"""
+    outputs = graph_replay(tmp_path, source)
+    assert outputs[0]["t1"] == pytest.approx(-1.5707963267956602, abs=1e-10, rel=0)
+
+
+def test_edge_quaternion_packets_and_rate_prediction(tmp_path):
+    data = {
+        "obs": [[1, 0, 0, 0], [0, -0.8, -0.6, 0], [0, 0, 0.6, 0.8]],
+        "nonacute": [[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 1, 0]],
+        "packets": {"latency_slots": [[1, 2, 1, 3]] * 12,
+                    "dropped": [[True, False, False, True], [False] * 4] * 6},
+        "selected": [[t, t-1, t, t] for t in range(12)],
+        "q": [], "goal": [0.5, -0.5, 0.5, -0.5], "rate": [0.1, 0.2, -0.3], "phase": "polish",
+        "updates": [{"q": [0, 1, 0, 0], "source_tick": 1}, {"q": [1, 0, 0, 0], "source_tick": 0}],
+    }
+    source = (graph_source("quaternion", "aligned", trace=False)
+              + graph_source("quaternion", "markley", name="moment", preset="maximin_4link")
+              + graph_block("Struct(data)", data))
+    for name, kinematics in (("hinge", "zyx_hinge"), ("body", "so3_body")):
+        source += graph_block(f"GraphControl({name})", {
+            "graph": "network", "mode": "attitude_force", "dt": 0.02, "max_age_ticks": 2,
+            "kinematics": kinematics, "attitude_kp": 5, "rate_kd": 0.32, "torque_limit": 3,
+            "predict": True, "trace": True, "force_loop": {
+                "target_n": 12, "ki": 0.002, "offset_limit_m": 0.002, "active_phase": "polish",
+            },
+        })
+    source += """@Alias
+name alias;
+method network;
+@
+@Action
+$(method).obs $(method).packets $(method).capture $(method).echo;
+$(data.obs) $(data.packets) $data.q=q ?;
+@
+@Action
+network.obs network.in_world network.echo moment.obs moment.packets;
+$(data.nonacute) 1 ? $(data.obs) $(data.selected);
+@
+"""
+    for name in ("hinge", "body"):
+        source += f"""@Action
+{name}.q {name}.q_d {name}.source_tick {name}.rate {name}.rate_d {name}.force_n {name}.phase;
+$(data.q) $(data.goal) 0 $(data.rate) $(data.rate) 14 $(data.phase);
+- - - - - 100 -;
+- - - - - 12 -;
+@
+@Action
+{name}.packets {name}.q_d {name}.rate;
+$(data.updates) $(data.goal) $(data.rate);
+@
+"""
+    outputs = graph_replay(tmp_path, source)
+    assert len(outputs) == 11 and outputs[2]["eig_gap"] > 1e-9
+    assert outputs[-1]["source_tick"] == 1 and outputs[-1]["age_ticks"] == 2
+
+
+def test_edge_silent_graph_reflex_parallel_and_unwind(tmp_path):
+    source = graph_source("complex", "linear", trace=False) + """@Struct(d)
+{"obs":[[1,0],[1,1],[0,1]],"bad":[[0,0]],"o":[]}
+@
+@Reflex(silent)
+network.obs;
+$(d.obs);
+@
+@Action
+silent.c;
+$d.o=states;
+@
+@Parallel
+@Action
+network.obs network.echo;
+$(d.o) ?;
+- -;
+@
+@Action
+network.obs network.echo;
+$(d.obs) ?;
+@
+@
+@Action
+network.obs network.echo;
+$(d.obs) ?;
+@
+"""
+    outputs = graph_replay(tmp_path, source)
+    assert [v["frame"] for v in outputs] == [1, 1, 2, 3]
+    failure = source.replace("$(d.obs) ?;", "$(d.bad) ?;", 1)
+    # A failed graph call must discard suspended branches and all run state.
+    expected = reference(failure)
+    assert expected[-1] == 1
+    assert run(build(tmp_path, failure, flags=("-O2",))) == expected
+
+
+def test_edge_graph_readout_and_packet_guards(tmp_path):
+    # One ELF, with each malformed row selected by a numeric host binding.
+    source = (graph_source("complex", "unit_phase")
+              + graph_source("quaternion", "markley", name="moment", rounds=1)
+              + graph_block("GraphControl(wrist)", {
+                  "mode": "attitude_force", "dt": 0.02, "max_age_ticks": 2, "predict": True,
+                  "kinematics": "zyx_hinge", "attitude_kp": 5, "rate_kd": 0.32, "torque_limit": 3,
+              }) + """@Vars
+name value;
+N 1;
+@
+@Struct(d)
+{"q":[1,0,0,0],"zero":[[0,0],[0,0],[0,0]],"orthogonal":[[1,0,0,0],[0,1,0,0],[0,0,1,0]],
+"bad":[{"q":[1,0,0,0]}],"future":[[1,0,0,0]]}
+@
+@if(N==1)
+network.obs;
+$(d.zero);
+@
+@if(N==2)
+moment.obs moment.in_world;
+$(d.orthogonal) 1;
+@
+@if(N==3)
+moment.obs moment.packets;
+$(d.orthogonal) $(d.future);
+@
+@if(N==4)
+wrist.q_d wrist.packets;
+$(d.q) $(d.bad);
+@
+@if(N==5)
+wrist.tick wrist.q wrist.source_tick wrist.q_d;
+3 $(d.q) 0 $(d.q);
+@
+@if(N==6)
+wrist.tick wrist.q wrist.source_tick wrist.q_d;
+2 $(d.q) 0 $(d.q);
+@
+""")
+    host = HAL.replace(".number=2.675", ".number=atoi(argv[3])")
+    exe = build(tmp_path, source, host=host, flags=("-O2",))
+    for case in range(1, 7):
+        expected = reference(source.replace("N 1;", f"N {case};"))
+        assert expected == ([], [], [], 1)
+        assert run(exe, bindings=case) == expected

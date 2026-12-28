@@ -194,13 +194,18 @@ def test_mujoco_backend_honors_motion_hold():
     assert world.vx == pytest.approx(0.5, abs=0.05)
 
 
-def test_only_the_spider_model_ships_a_motion_device():
+def test_spider_and_formation_motion_device_inventory():
     declared = []
     for path in sorted((ROOT / "demos").rglob("*.toml")):
         text = path.read_text(encoding="utf-8")
         if 'type = "motion"' in text or "type = 'motion'" in text:
             declared.append(path.relative_to(ROOT / "demos").as_posix())
-    assert declared == ["sim_spider/spider_world.toml"]
+    assert declared == ["sim_formation/formation_world.toml", "sim_spider/spider_world.toml"]
+    formation = load_world_spec(ROOT / "demos" / declared[0])
+    assert [(d.id, d.path, d.address) for d in formation.devices if d.type == "motion"] == [
+        ("motion_east", "sim://formation", 0x40),
+        ("motion_northwest", "sim://formation", 0x41),
+        ("motion_southwest", "sim://formation", 0x42)]
     # Worlds that use the spider as their primary model inherit that single
     # device; hero_world keeps it on its structured child instance only.
     for entry in ("multi_model_world.toml", "weather_world.toml", "claw_world.toml"):
