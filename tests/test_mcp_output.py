@@ -43,9 +43,11 @@ def test_short_writes_preserve_utf8_and_frame_boundaries(pipe, monkeypatch):
     async def scenario():
         lines = ['{"result":"机器人"}\n', '{"result":"λ"}\n']
         for line in lines:
-            assert await out.write(line) == len(line)
+            written = await out.write(line)
+            assert written == len(line)
             await out.flush()
-        assert reader.read(1024) == "".join(lines).encode("utf-8")
+        received = reader.read(1024)
+        assert received == "".join(lines).encode("utf-8")
 
     asyncio.run(scenario())
 
@@ -71,7 +73,8 @@ def test_stop_interrupts_a_full_pipe_without_a_reader_drain(pipe):
     async def scenario():
         writer = asyncio.create_task(out.write("x" * (4 * 1024 * 1024)))
         # One byte confirms that the actual write has started on both backends.
-        assert await asyncio.to_thread(reader.read, 1) == b"x"
+        first_byte = await asyncio.to_thread(reader.read, 1)
+        assert first_byte == b"x"
         assert not writer.done()
         out.stop()
         with pytest.raises(anyio.ClosedResourceError):

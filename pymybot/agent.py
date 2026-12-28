@@ -1298,11 +1298,13 @@ class AgentSession:
                     "error": {"type": type(exc).__name__,
                               "message": "MCP tool failed; outcome is unknown. Do not retry without operator inspection"}}
         # Some servers return an explicit unknown receipt without setting isError.
-        ok = not (isinstance(value, dict) and value.get("state") == "unknown")
-        if ok:
+        if isinstance(value, dict) and value.get("state") == "unknown":
+            state = "unknown"
+        else:
+            state = "completed"
             self._uncertain_mcp_calls.discard(key)
         value = _bounded_mcp(value)
-        event = {"tool": display, "ok": ok, "executed": True, "state": "completed" if ok else "unknown"}
+        event = {"tool": display, "ok": state == "completed", "executed": True, "state": state}
         self.events.append(event)
         self._log("tool_result", **event, data=value)
         self._check()
