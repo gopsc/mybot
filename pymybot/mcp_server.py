@@ -1,4 +1,4 @@
-"""Standard MCP over stdio; one operator-configured robot per process.
+"""Standard MCP over stdio or Streamable HTTP; one configured robot per process.
 
 The server is a thin protocol adapter over RobotExecutor, so it inherits the
 same owner-thread serialization, bounded receipts and fault latching as agent
@@ -7,13 +7,17 @@ unless ``--allow-execution`` was passed, and physical hardware still requires
 the separate ``--allow-hardware`` switch. The config file, trusted .mt scripts
 and Lua drivers are operator-owned inputs, not a sandbox.
 
-stdout is reserved for MCP JSON-RPC; fd 1 is redirected to stderr while
-serving, so Lua or native output cannot corrupt the protocol stream.
+For stdio, stdout is reserved for MCP JSON-RPC; fd 1 is redirected to stderr
+while serving, so Lua or native output cannot corrupt the protocol stream.
+HTTP mode serves the Streamable HTTP transport at ``/mcp`` and is unauthenticated:
+bind it to loopback unless an authenticating proxy or trusted network protects it.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import asynccontextmanager
+import ipaddress
 import math
 import os
 import sys
@@ -318,13 +322,76 @@ class _Input:
             print(f"pymybot mcp: stdin: {value}", file=sys.stderr)
 
 
-async def _run(out, stop, *, timeout, allow_execution, **config):
+def _http_app(server):
+    from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+    from starlette.applications import Starlette
+    from starlette.routing import Mount
+
+    manager = StreamableHTTPSessionManager(app=server)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with manager.run():
+            yield
+
+    return Starlette(routes=[Mount("/mcp", app=manager.handle_request)], lifespan=lifespan)
+
+
+def _loopback_host(host):
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+async def _serve_http(server, stop, host, port):
+    try:
+        import uvicorn
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            f"HTTP MCP transport requires uvicorn ({exc}); install pymybot[mcp]"
+        ) from None
+    app = _http_app(server)
+    http_server = uvicorn.Server(uvicorn.Config(
+        app, host=host, port=port, log_level="warning", access_log=False,
+        timeout_graceful_shutdown=5,
+    ))
+    display_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    if not _loopback_host(host):
+        print(f"pymybot mcp: warning: unauthenticated Streamable HTTP is binding to {host}; "
+              "use a firewall or authenticating reverse proxy", file=sys.stderr, flush=True)
+    print(f"pymybot mcp: Streamable HTTP listening on http://{display_host}:{port}/mcp",
+          file=sys.stderr, flush=True)
+
+    async def watch_stop():
+        while not stop.is_set():
+            await anyio.sleep(0.05)
+        http_server.should_exit = True
+
+    watcher = asyncio.create_task(watch_stop())
+    try:
+        await http_server.serve()
+    finally:
+        watcher.cancel()
+        try:
+            await watcher
+        except asyncio.CancelledError:
+            pass
+
+
+async def _run(out, stop, *, timeout, allow_execution, transport="stdio", host="127.0.0.1",
+               port=8765, **config):
     executor = RobotExecutor(**config)
     server = create_server(executor, timeout=timeout, allow_execution=allow_execution)
     try:
         context = await executor.start(deadline=time.monotonic() + timeout)
         if context.get("ok") is False:
             raise RuntimeError("Cannot load robot, scripts or reference skills; check local configuration")
+        if transport == "http":
+            await _serve_http(server, stop, host, port)
+            return
         async with anyio.create_task_group() as group:
             def disconnect():
                 executor.cancel()
@@ -353,10 +420,19 @@ async def _run(out, stop, *, timeout, allow_execution, **config):
 
 def run_server(stop, *, robot_path, scripts_dir, module_paths=None, camera_src_root=None,
                vars=None, allow_execution=False, allow_hardware=False, read_vars=(), camera_vars=(),
-               timeout=180, skills_dir=None, structure_base=None, debug_tool_errors=False):
-    """Serve MCP on stdout; exits with a stderr diagnostic instead of JSON."""
+               timeout=180, skills_dir=None, structure_base=None, debug_tool_errors=False,
+               transport="stdio", host="127.0.0.1", port=8765):
+    """Serve MCP on stdout (stdio) or Streamable HTTP; errors go to stderr."""
     if allow_hardware and not allow_execution:
         raise ValueError("--allow-hardware requires --allow-execution")
+    if transport not in {"stdio", "http"}:
+        raise ValueError("transport must be 'stdio' or 'http'")
+    if transport == "http":
+        if (not isinstance(host, str) or not host or host != host.strip()
+                or any(character.isspace() for character in host)):
+            raise ValueError("host must be a non-empty host name or address without whitespace")
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError("port must be an integer between 1 and 65535")
     from .agent_skills import SkillsLibrary, default_skills_root
     try:
         skills = SkillsLibrary(skills_dir if skills_dir is not None else default_skills_root(),
@@ -370,7 +446,8 @@ def run_server(stop, *, robot_path, scripts_dir, module_paths=None, camera_src_r
                              robot_path=robot_path, scripts_dir=scripts_dir, structure_base=structure_base,
                              module_paths=module_paths, camera_src_root=camera_src_root,
                              vars=vars, allow_hardware=allow_hardware, read_vars=read_vars,
-                             camera_vars=camera_vars, skills=skills, debug_stderr=debug_tool_errors))
+                             camera_vars=camera_vars, skills=skills, debug_stderr=debug_tool_errors,
+                             transport=transport, host=host, port=port))
     except KeyboardInterrupt:
         # The CLI installs SIGINT/SIGTERM handlers that set stop; a direct or
         # embedded Ctrl+C still reaches this branch after asyncio has cleaned up.

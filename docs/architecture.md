@@ -175,7 +175,7 @@ Key invariants:
 | `pymybot/agent_web.py` | Bounded HTTPS fetch, SSRF guards and SearXNG search |
 | `pymybot/serve.py` | Long-lived stdio JSON-RPC 2.0 backend |
 | `pymybot/session_log.py` | Append-only bounded session transcripts with content-addressed images |
-| `pymybot/mcp_server.py` | Standard MCP stdio server over the same executor (read-only by default) |
+| `pymybot/mcp_server.py` | Standard MCP server over stdio or Streamable HTTP on the same executor (read-only by default) |
 | `pymybot/mcp_client.py` | Operator `mcpServers` configuration for external agent tools |
 | `pymybot/gui/` | PySide6 front-end: protocol client, settings, approvals, script/structure editor |
 | `pymybot/scaffold.py` | `pymybot new` SQL/MT/Python skeleton generator |
@@ -195,7 +195,7 @@ flowchart TB
     U --> C[CLI]
     U --> A[Agent REPL]
     U --> S[serve JSON-RPC]
-    M[MCP client] -->|stdio JSON-RPC| X[mcp server]
+    M[MCP client] -->|stdio or Streamable HTTP JSON-RPC| X[mcp server]
     U --> M
     G -->|spawn + stdio| S
     C --> R[Robot]

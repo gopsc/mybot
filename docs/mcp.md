@@ -15,7 +15,7 @@ pip install -e ".[mcp]"          # 仅 MCP 服务端
 pip install -e ".[agent,mcp]"    # Agent + MCP 客户端
 ```
 
-## 1. `pymybot mcp` — 标准 MCP stdio 服务端
+## 1. `pymybot mcp` — 标准 MCP 服务端（stdio / Streamable HTTP）
 
 ```sh
 pymybot new demo    # 生成 robots/demo.sql、scripts/demo.mt 与 modules/ 驱动骨架
@@ -30,6 +30,27 @@ pymybot mcp \
 
 stdout 只承载 MCP JSON-RPC；诊断、Lua 输出和警告全部走 stderr。客户端断开 stdin
 后进程退出；启动失败只写 stderr 并以非零码退出，不会向协议通道写 CLI JSON。
+
+默认传输是 `--transport stdio`。也可以启动 MCP Streamable HTTP 服务：
+
+```sh
+pymybot mcp \
+  --robot robots/demo.sql \
+  --module-path modules \
+  --scripts-dir scripts \
+  --transport http \
+  --host 0.0.0.0 \
+  --port 8765
+```
+
+- HTTP 端点为 `http://<host>:<port>/mcp`（单个 Streamable HTTP 端点，支持 POST/GET/DELETE）。
+- `--host` 默认 `127.0.0.1`（仅本机），`--port` 默认 `8765`（1–65535）；只有 `--transport http`
+  才接受 `--host`/`--port`。
+- 启动后 stderr 输出监听地址；绑定非回环地址时会额外输出无认证警告。stdout 仍然不写
+  CLI JSON 或日志。
+- HTTP 模式没有内置认证或 TLS，权限开关对整个进程生效，所有客户端共享同一个执行器、
+  回执和故障锁存。不要把启用 `--allow-execution` 或 `--allow-hardware` 的 HTTP 服务暴露到
+  不可信网络；需要认证、TLS 或访问控制时，请放在防火墙或认证反向代理之后。
 
 ### 工具
 
@@ -104,6 +125,18 @@ Claude Desktop（`claude_desktop_config.json`）或 Cursor（`.cursor/mcp.json`�
 }
 ```
 
+支持 Streamable HTTP 的客户端直接配置 URL：
+
+```json
+{
+  "mcpServers": {
+    "mybot": {
+      "url": "http://127.0.0.1:8765/mcp"
+    }
+  }
+}
+```
+
 Source checkout 中可用 `python -m pymybot` 代替 `pymybot`，并用绝对路径避免
 客户端工作目录不同。一个服务进程只控制一个结构文件；多机器人请启动多个条目。
 
@@ -114,18 +147,22 @@ Source checkout 中可用 `python -m pymybot` 代替 `pymybot`，并用绝对路
 `get_status` 的 `fault_receipt` 保留该动作的 `unknown` 回执，即使后续请求已更新
 `last_receipt`。操作者应先检查设备。重新发送 `initialize` 或调用 `deactivate` 均不能清除故障。
 
-关闭 stdin、断开的输出管道或终止信号会结束会话。即使 stdout 已满，服务端也会停止
-等待输出并清理驱动。客户端需要启动新进程并重新初始化。新进程没有旧回执，不会重放旧动作。
-若断开前没收到回执，请将已派发动作视为结果未知。
+stdio 模式下关闭 stdin、断开的输出管道或终止信号会结束会话。即使 stdout 已满，
+服务端也会停止等待输出并清理驱动。客户端需要启动新进程并重新初始化。新进程没有旧回执，
+不会重放旧动作。若断开前没收到回执，请将已派发动作视为结果未知。HTTP 模式下单个会话
+关闭或过期不会结束进程，也不会清除执行器的故障锁存；新会话仍可能得到 `unknown` 回执，
+不能靠重新 `initialize` 重放已派发动作。
 
-机器人使用的 TCP 与 MCP 的 stdio 相互独立。若设备会在若干次请求后断开，请在每次
+机器人使用的 TCP 与 MCP 传输相互独立。若设备会在若干次请求后断开，请在每次
 独立交换前显式执行 `net.connect=1`。配套的 [TCP.py](../tests/fixtures/assets/modules/TCP.py)
 会在连接时检查旧套接字，发现 EOF 或重置才重新连接。已部署的驱动（含 dnfs 中的副本）
 需与主程序一起更新。发送或接收期间断开不会触发自动重试。
 
 ### 限制
 
-- 仅 stdio；不提供 HTTP/SSE 监听，远程访问需要自行加传输层代理。
+- HTTP 模式只提供无认证的 Streamable HTTP `/mcp`；不提供旧版 SSE `/sse` 端点、TLS 或内置
+  令牌认证。远程暴露需要自行加防火墙或认证反向代理。
+- Agent 的外部 MCP 客户端（`--mcp-config`）仍只支持本地 stdio 服务。
 - 不提供会话转录；`--no-session-log` 不适用于 `mcp`。
 - 协作者无法中断阻塞中的原生驱动调用；`deactivate` 也只释放空闲会话。
 
@@ -194,7 +231,7 @@ GUI 的 **设置 → MCP 配置** 和左侧 **MCP 配置（mcpServers JSON）** 
 | --- | --- |
 | 模型 → 外部 MCP | 每次调用审批，除非操作者显式预批准；结果只作为不可信数据回给模型 |
 | 外部 MCP → 宿主 | stdio 服务以宿主用户权限运行，**不是沙箱**；只加载审阅过的配置 |
-| MCP 客户端 → pymybot | 只读默认；执行与物理硬件开关分离；变量/相机白名单独立 |
+| MCP 客户端 → pymybot | 只读默认；执行与物理硬件开关分离；变量/相机白名单独立；HTTP 默认仅监听回环且无内置认证，远程暴露需自行加访问控制 |
 | 回执 | 派发后异常一律 `unknown`，不声称回滚；超限结果被截断而不是整包送入模型 |
 
 完整威胁模型见 [security.md](security.md)。

@@ -8,6 +8,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `pymybot mcp --transport http --host ADDR --port PORT` serves the standard MCP
+  Streamable HTTP transport at `/mcp` (default `127.0.0.1:8765`); stdio remains
+  the default. Startup lines and the non-loopback unauthenticated warning go to
+  stderr, stdout stays free of CLI JSON, and the existing permission gates and
+  fault latching are unchanged.
 - Simulator UART `sim://` backend and `SCSCL` bus-servo endpoint (`[[devices]] type = "scscl"`):
   structure SQL `UART` + `SCSCL` tables derive the device and station-id bindings, HAL routes
   UART bytes to the simulated FT-SCS protocol endpoint, and the unmodified `UART.py` /

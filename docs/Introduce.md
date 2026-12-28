@@ -142,7 +142,7 @@ pymybot prompts restore --all --yes          # 先备份，再恢复全部默认
   --scripts-dir scripts
 ```
 
-默认只读：`list_hardware`、`query_sql`、`read_action_script` 这些静态工具可以直接用；执行脚本、读变量和抓图要显式加 `--allow-execution`，要碰物理硬件再加 `--allow-hardware`。完整工具表、资源 URI 和客户端配置见 [docs/mcp.md](mcp.md)。
+默认只读：`list_hardware`、`query_sql`、`read_action_script` 这些静态工具可以直接用；执行脚本、读变量和抓图要显式加 `--allow-execution`，要碰物理硬件再加 `--allow-hardware`。需要 HTTP 时加 `--transport http --host 0.0.0.0 --port 8765`，端点为 `http://<host>:<port>/mcp`；HTTP 模式无内置认证，默认只监听回环，暴露到网络前请加访问控制。完整工具表、资源 URI 和客户端配置见 [docs/mcp.md](mcp.md)。
 
 对话默认转录到运行根的 `sessions/`（默认 `~/.mybot/sessions`，或可执行文件/脚本旁 `.mybot/sessions`），包含工具参数、受限结果和图片；环境变量里的密钥不会被主动读取。转录只用于回看，不能恢复会话。用 `--no-session-log` 或 `MYBOT_SESSION_LOG=0` 关闭，用 `pymybot sessions` 查看，或用 `pymybot sessions --prune --keep 20 --yes` 清理，详见 [docs/cli.md](cli.md#session-transcripts)。
 
@@ -183,7 +183,7 @@ flowchart LR
 | `agent` | PydanticAI 任务/REPL | 经审批 |
 | `gui` | 显式打开 GUI（不带子命令时默认就是 GUI） | 否 |
 | `serve` | 长驻 stdio JSON-RPC 服务 | 经请求 |
-| `mcp` | 标准 MCP stdio 服务端 | 经 `--allow-execution` |
+| `mcp` | 标准 MCP 服务端（stdio / Streamable HTTP） | 经 `--allow-execution` |
 | `doctor` | 环境、依赖、资产诊断 | 否 |
 | `sessions` | 列出或清理 `~/.mybot/sessions` 转录 | 否 |
 | `prompts` | 列出或恢复运行时提示词层 | 否 |

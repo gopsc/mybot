@@ -33,7 +33,8 @@ release; security and reproducibility work takes precedence.
   Python/Lua `safe()` hooks and a bounded, reverse-order stop path.
 - [x] Shared frozen-asset plan for the onedir and onefile PyInstaller specs.
 - [x] Runnable `pymybot new` scaffold and a README quick start.
-- [ ] Remote MCP transports (HTTP/SSE), after a network threat-model review.
+- [x] Standard MCP over Streamable HTTP (`pymybot mcp --transport http`), loopback by default.
+- [ ] Authenticated remote MCP transports (TLS/token auth and legacy SSE).
 - [ ] Pluggable model providers beyond the current four, without duplicating
   HTTP code.
 - [ ] Streaming tool results for long-running actions.

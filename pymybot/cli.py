@@ -137,7 +137,7 @@ def parser():
         "agent": "PydanticAI task or interactive session on the terminal (see --no-gui)",
         "gui": "PySide6 agent window (the default entry; no command required)",
         "serve": "Long-lived stdio JSON-RPC 2.0 server for IDE frontends (one JSON object per line)",
-        "mcp": "Standard MCP stdio server for MCP clients (read-only unless --allow-execution)",
+        "mcp": "Standard MCP server over stdio or Streamable HTTP (read-only unless --allow-execution)",
         "doctor": "Check the interpreter, optional dependencies and bundled assets without touching hardware",
         "sessions": "List or prune conversation transcripts under the runtime directory",
         "prompts": "List or restore runtime prompt layers without a robot or model",
@@ -301,6 +301,12 @@ def parser():
                                  help="per-task wall-clock budget (default: 180)")
             continue
         if name == "mcp":
+            command.add_argument("--transport", choices=("stdio", "http"), default="stdio",
+                                 help="MCP transport: stdio (default) or Streamable HTTP")
+            command.add_argument("--host", metavar="ADDR", default=None,
+                                 help="HTTP bind address (default: 127.0.0.1; requires --transport http)")
+            command.add_argument("--port", type=bounded_int(1, 65535), metavar="PORT", default=None,
+                                 help="HTTP listen port (default: 8765; requires --transport http)")
             command.add_argument("--robot", metavar="FILE",
                                  help="structure SQL file (at most 8 MiB); defaults to the config file")
             command.add_argument("--module-path", action="append", metavar="DIR",
@@ -703,6 +709,19 @@ def parse_args(argv=None):
     if args.command == "mcp":
         if args.allow_hardware and not args.allow_execution:
             raise UsageError("--allow-hardware requires --allow-execution")
+        if args.transport == "http":
+            if args.host is None:
+                args.host = "127.0.0.1"
+            elif (not args.host.strip() or args.host != args.host.strip()
+                  or any(character.isspace() for character in args.host)):
+                raise UsageError("--host must be a non-empty host name or address without whitespace")
+            if args.port is None:
+                args.port = 8765
+        else:
+            if args.host is not None or args.port is not None:
+                raise UsageError("--host/--port require --transport http")
+            args.host = "127.0.0.1"
+            args.port = 8765
         return args
     if args.command != "agent":
         return args  # Existing subcommands always bypass the model.
@@ -1283,7 +1302,8 @@ def execute(args, stop):
                           allow_hardware=args.allow_hardware, read_vars=args.read_var,
                           camera_vars=args.camera_var, timeout=args.timeout,
                           debug_tool_errors=args.debug_tool_errors,
-                          skills_dir=args.skills_dir, structure_base=getattr(args, "structure_base", None))
+                          skills_dir=args.skills_dir, structure_base=getattr(args, "structure_base", None),
+                          transport=args.transport, host=args.host, port=args.port)
     bindings = session_bindings(args)
     if getattr(args, "source", "filesystem") == "dnfs":
         _apply_dnfs_source(args)

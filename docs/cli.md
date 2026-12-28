@@ -29,7 +29,7 @@ python -m pymybot doctor
 | `pymybot apply-sql --robot SQL --sql "..."` | Apply restricted SQL to a temporary session | Yes |
 | `pymybot agent ...` | PydanticAI task/REPL | Via approved tools |
 | `pymybot serve` | Long-lived stdio JSON-RPC backend | Via requests |
-| `pymybot mcp --robot SQL` | Standard MCP stdio server, read-only by default | Via `--allow-execution` |
+| `pymybot mcp --robot SQL` | Standard MCP server over stdio or Streamable HTTP, read-only by default | Via `--allow-execution` |
 | `pymybot new NAME [--dir DIR] [--force]` | Generate a runnable `robots/`, `scripts/` and `modules/` skeleton | No |
 | `pymybot assets list [--kind all\|robots\|modules\|scripts]` | List bundled asset files, read-only | No |
 | `pymybot assets read --kind KIND --path REL` | Print one bundled asset as UTF-8 text, read-only | No |
@@ -564,11 +564,14 @@ receipt instead of replaying a stuck loop; the transcript records `intent` and
 
 ## `mcp` server
 
-`pymybot mcp --robot SQL` speaks standard MCP over stdio and reserves stdout for
-JSON-RPC; diagnostics stay on stderr. It is read-only unless `--allow-execution`
-is passed, and physical hardware still requires `--allow-hardware`. Tools,
-resources, client configuration and the agent-side MCP client are documented in
-[mcp.md](mcp.md).
+`pymybot mcp --robot SQL` speaks standard MCP over stdio by default and reserves
+stdout for JSON-RPC; diagnostics stay on stderr. Add `--transport http` to serve
+Streamable HTTP at `http://<host>:<port>/mcp` (`--host` defaults to `127.0.0.1`,
+`--port` to `8765`; both require `--transport http`). HTTP mode is unauthenticated
+and writes no CLI JSON to stdout; non-loopback binds print a warning. It is
+read-only unless `--allow-execution` is passed, and physical hardware still
+requires `--allow-hardware`. Tools, resources, client configuration and the
+agent-side MCP client are documented in [mcp.md](mcp.md).
 
 ## Session transcripts
 
