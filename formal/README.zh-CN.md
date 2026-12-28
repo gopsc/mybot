@@ -3,7 +3,7 @@
 [English](README.md) · [形式化规范](../docs/mt-formal-spec.zh-CN.md) · [原生运行时 ABI](../docs/mt-runtime-abi.zh-CN.md)
 
 `formal/` 模块基于 **Z3**（`z3-solver`）提供两层机器可检验的正确性保障：
-1. **36 条语言级安全证明义务**：覆盖 `.mt` 语义规则与编译器优化不变量；
+1. **46 条语言级安全证明义务**：覆盖 `.mt` 语义规则与编译器优化不变量；
 2. **逐程序翻译验证**（`pymybot compile --verify-z3`）：对具体机器人脚本产出的 **MT-CIR** 以及 **经 `-O2` 优化后的实际 LLVM IR** 进行 SMT 校验。
 
 ---
@@ -13,7 +13,7 @@
 ```sh
 python -m pip install -e ".[compiler,formal]"
 
-# 运行全部 36 条语言级 Z3 证明
+# 运行全部 46 条语言级 Z3 证明
 python -m formal.run_proofs
 
 # 运行正向证明与反向变异测试（验证破坏语义时必出反例）
@@ -31,7 +31,7 @@ pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z
 
 ---
 
-## 1. 语言级证明义务（共 `36` 条）
+## 1. 语言级证明义务（共 `46` 条）
 
 实现位于 [`theorems.py`](theorems.py) 与 [`scheduler.py`](scheduler.py)：
 
@@ -43,7 +43,8 @@ pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z
 | **`@Parallel` 协作并发（6）** | `parallel.active_noninterference`、`parallel.completion_visibility`、`parallel.pc_refinement`、`parallel.unique_next`、`parallel.hole_scan`、`parallel.error_unwind_confinement` | 活动分支间私有写入彼此隔离；已完成分支立即向父层发布且未遮蔽读可见；可恢复 PC 状态机与参考轮转器等价（有界 2 分支 × 0..2 行）且下一个可运行分支唯一、空槽扫描受分支数秩函数约束；任一分支失败时丢弃全部未提交覆盖而保留已提交父层状态。 |
 | **`@Merge` 与纵向继承（7）** | `merge.device_disjointness`、`merge.negative_phase_seed`、`inheritance.desugaring`、`merge.output_bounds`、`merge.negative_phase_induction`、`inheritance.desugaring_induction`、`merge.negative_phase_seed_scan` | 源码表头设备不相交；在 `MAX_MERGED_ROWS` / `MAX_MERGED_CELLS` 守卫下所有展平索引不越界；同时给出具体与**无界归纳证明**（最高 20,000 行）覆盖负相位向前播种与 `-` 继承（跳过 vs. 补 `0.0`）。 |
 | **资源与预算上限（4）** | `resource.depth`、`resource.output_budget`、`resource.fold_debit_induction`、`resource.fold_debit_threshold` | 活动与挂起守卫总深度始终 $\le 32$；输出收集器保持 10,000 条与 8 MiB 上限；O(1) 常量折叠批量扣步与逐次扣 1 步等价且在完全相同的阈值触发耗尽。 |
-| **编译快路径与回执记账（7）** | `lowering.fold_identity`、`lowering.capture_aware_load`、`lowering.literal_cache_key`、`lowering.static_header_cache`、`lowering.inplace_slot_update`、`resource.compact_json_size`、`edge.streaming_receipt_equiv` | 位级精确的 `x * +1.0`；无别名捕获的加载前递；`ScalarLoads` 键安全；静态表头缓存失效条件；带代次（含回绕与舍入）的原地 binary64 槽更新；UTF-8 紧凑 JSON 字节数精确记账；流式回执状态机与去空白 `"OK"` 及规范化紧凑字节准入等价。 |
+| **编译快路径与回执记账（8）** | `lowering.fold_identity`、`lowering.capture_aware_load`、`lowering.literal_cache_key`、`lowering.static_header_cache`、`lowering.inplace_slot_update`、`resource.compact_json_size`、`edge.streaming_receipt_status_dfa`, `edge.streaming_receipt_equiv` | 位级精确的 `x * +1.0`；无别名捕获的加载前递；`ScalarLoads` 键安全；静态表头缓存失效条件；带代次（含回绕与舍入）的原地 binary64 槽更新；UTF-8 紧凑 JSON 字节数精确记账；流式回执状态机与去空白 `"OK"` 及规范化紧凑字节准入等价。 |
+| **增益图和控制器（9）** | `graph.*` | 第 4 节列出了每条证明的范围及对应的 Lean 定理。 |
 
 ---
 
@@ -53,6 +54,7 @@ pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z
 
 | 证明名称 | 对当前编译程序的校验内容 |
 | --- | --- |
+| `cir.graph_contracts` | 核对源声明、CIR、边缘描述符和控制器配置，重建混合矩阵、通信根、周期和截止约束。仅用于含图或控制器声明的程序。 |
 | `cir.budget_cycles` | 从 CIR 控制流图（含 `@while`、轨迹表循环、`@Parallel` 与全 Reflex 过近似调用边）移除预算检查节点后，证明剩余图严格无环。 |
 | `cir.row_atomicity` | 证明每一行中所有 `EVAL_*` / `PARAM_SET` / 捕获下标冻结均严格先于该行任何 `DISPATCH_DEVICE` / `CAPTURE_APPLY`。 |
 | `cir.row_and_branch_refinement` | 从展开源码树独立重建控制结构、表头激活位、继承源、精确 binary64 轨迹常量（含 `-0.0` 符号位）、捕获计划与分支/Reflex 顺序并逐点比对。 |
@@ -65,6 +67,7 @@ pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z
 
 | 证明名称 | 对优化后 LLVM 模块的校验内容 |
 | --- | --- |
+| `llvm.graph_descriptor_integrity` | 含图或控制器声明时，沿优化后函数的真实返回指针核对两个描述符的字节内容。 |
 | `llvm.budget_cycles` | 验证 `-O2` 优化未消除任何 CFG 循环、`@Parallel` 取模游标回绕或可恢复入口/挂起 PC 上的预算或原子停止检查。 |
 | `llvm.fp_guards` | 验证每条存活的 `fdiv`/`frem` 指令均由 `±0.0` 除数守卫支配，且其结果在流入任何汇点或分支前必经 `[-DBL_MAX, +DBL_MAX]` 有限性检查。 |
 | `llvm.effect_order` | 按 boxed、native 与 planned 三种 ABI 能力特化 CFG，校验内联 `row_values` 清零的精确地址与字节宽、行内先求值后派发顺序、融合 `row_dispatch`/`reflex_return` 捕获 PC、预绑定 Reflex 标记，以及 `numeric_table` 资格、常量表位与回退路径。 |
@@ -83,3 +86,47 @@ pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z
 | 词法/语法树、C 运行时（`mybot_edge.c`、`mt_json.c`）、`_native_fastpaths.c`、LLVM 目标机器码生成、C 编译器与硬件驱动 | **信任边界 / 工程测试保障**：差分回放（`tests/test_compiler_diff.py`、`tests/compiler_oracle.py`）、800 组 JSON 回执模糊测试（`tests/test_compiler_edge_receipts.py`）、C11 `-Werror` + ASan/UBSan（`tests/test_compiler_edge_runtime.py`） |
 
 **反向变异测试（[`tests/test_formal_z3.py`](../tests/test_formal_z3.py)）：** 故意注入缺陷——放宽 `operator_type`、删除循环检查点（CIR 与优化后 LLVM）、将捕获前移到求值之前、反转 `@Parallel` 顺序、将轨迹 `0.0` 翻转为 `-0.0`、篡改折叠位或步数、交换操作数、缩短行清零字节数、破坏除数/有限守卫、删去 unwind 清理、少计 UTF-8 回执字节——并断言每项变异都必须让 Z3 返回 `sat` 并给出反例。
+
+## 4. 增益图的 Lean 4 证明来源与 Z3 对应关系
+
+当前版本原有 37 条证明义务，其中包括流式回执状态机。[graph_theorems.py](graph_theorems.py) 新增九条。数学依据为吴等人的 *Structural Balance of Complex Weighted Graphs and Multi-partite Consensus* 以及 *Consensus on Quaternion Gain Graphs: Strict Steps and the Aperiodicity Boundary*。在离散步长取到上界时，即使图满足结构平衡且有根，仍须检查非周期性。
+
+下表中的 Lean 名称相对于所提供的 `QuaternionConsensus-Artifact/lean` 目录内的 `QSBG` 命名空间。Lean 证明涉及一般有限网络以及指定的抛光网络。Z3 检查局部恒等式与具体编译实例的约束。两套验证分别运行。
+
+| 参考证明或实验 | Z3 证明或可执行检查 | 覆盖范围 |
+| --- | --- | --- |
+| `ComplexTransfer.lean` · `ComplexTransfer.embed_mul` | `graph.complex_embed_homomorphism` | 任意纯虚单位轴上的实多项式恒等式 |
+| `ComplexTransfer.right_multiples`、`ComplexTransfer.left_not_kernel` | `graph.quat_noncommutativity_right_kernel` | 任意一条边对右乘向量的传递，以及左乘反例的 2k 残差 |
+| `QuaternionHolonomy.lean` · `Holonomy.flat_iff_factorization`、`flat_iff_fundamental_tests` | `graph.gain_balance_holonomy` | 单位元基例及单位路径前缀传递的双向归纳步骤。分析器用 1e-9 容差检查实际生成森林及闭环边。 |
+| `CorrectedCorollary.lean` · `Corollary.rooted_endpoint_iff_consecutive`、`SaturatedExample.signed_swap_failure`、`ConsensusLimit.limiting_weights` | `cir.graph_contracts` 与内核测试 | 重建有理数行和，比较 binary64 矩阵行，检查根可达性，排除 2 到分量大小之间的公共返回长度因子。测试覆盖平稳权重与有限轮读出。 |
+| `DeadlineParticipation.lean` · `Deadline.coefficient_pos_iff`、`DeadlineExample.no_drops_at_twelve` | 内核测试与[归档回放](../tools/replay_qsbg_sensors.py) | 反向可达性给出精确支撑集，含无丢包、两时隙延迟的反例。 |
+| `Retained.along_path`、`RetainedSharp.twelve_slots_iff` | `graph.deadline_hop_budget`、`cir.graph_contracts` | 假设每跳在 B+L 个时隙内完成，证明归纳步骤，并检查每张图的截止约束。 |
+| `WeightDesign.half_sharp`、`WeightDesign.implemented_sharp`、`WeightSupremum.exact_supremum`、`WeightEndpoint.closed_maximum` | 有理数求值与 `cir.graph_contracts` | 将已证下界与要求的份额比较。Lean 给出紧下界与实数上确界。端点预设使用舍入后的坐标。 |
+| 第 VII–XII 节的姿态和抛光实验 | `graph.sign_invariance_error`、`graph.sign_invariance_markley`、`graph.timestamp_monotonicity` | 翻转符号后规范化输入相同、十个矩阵分量不变以及最新数据包的更新规则 |
+| 控制器守卫与命令限幅 | `graph.finiteness_and_norm_guard`、`graph.actuator_saturation` | 带显式输出有限性检查的 binary64 写入、实数标量限幅和速度向量模长约束 |
+
+代数检查由 Z3 按单位模长等式化简多项式。[graph_contracts.py](graph_contracts.py) 使用精确十进制有理数重建声明的混合规则。其可信部分包括源码解析器、三角函数、静态图分析和有理数下界算法。Python 与 C 数值内核、特征值求解、HAL 和 MuJoCo 均通过回放测试。证明不涉及实体硬件的安全性，也不保证用户提供的任意 LTI 矩阵构成稳定闭环。反向测试分别破坏环增益、返回周期、混合矩阵行、截止约束、符号选择、限幅和两个 LLVM 描述符常量。
+
+### 独立复现
+
+在仓库根目录运行。Lean 检查需要安装 Elan 和 Lean 4.36.0。脚本核对指定验证记录和 40 份源码的哈希值，在全新的临时目录重建，执行原始公理审计，并用 `leanchecker` 逐一重放所有模块。审计记录共 2,560 个声明、1,926 条定理，依赖 `propext`、`Classical.choice` 和 `Quot.sound`。归档工具需要 NumPy，闭环回放还需要 MuJoCo。
+
+```sh
+artifact=/path/to/QSBG_AI/QuaternionConsensus-Artifact
+python tools/replay_qsbg_lean.py "$artifact"
+python -m tools.replay_qsbg_sensors "$artifact"
+PYTHONPATH=. python demos/sim_polishing/replay_trials.py "$artifact"
+```
+
+传感器检查覆盖四份归档的 352,000 个调度。闭环回放在开启符号翻转和预测的 `burst_cap2` 级联传输条件下，覆盖 32 次试验 × 2 种估计器 × 2 种保留自权重的设计。[抛光测试](../tests/test_quat_polishing_parity.py)和[编队测试](../tests/test_complex_formation_sim.py)还会分别在新建的仿真环境中比较解释器、LLVM JIT 与独立 C11 运行结果。测试用 HAL 与 Python 仿真器通信，独立目标文件和 C 宿主执行增益图与控制律。
+
+### 参考数据回放结果
+
+本次回放采用所提供的归档、Python 3.12、NumPy 2.5.5 和 MuJoCo 4.2.0。闭环对照实验每次都新建仿真环境并使用解释器执行。另行开展的三后端对照测试使用第 0 号试验，绝对容差为 1e-10。
+
+| 检查项目 | 观测结果 |
+| --- | --- |
+| 四份归档的发送时隙选择与来源参与情况 | 352,000 个调度全部一致。混合系数最大绝对差不超过 7.78 × 10⁻¹⁶。 |
+| D=12、L=4 时，半自权重、四链路和端点设计各自的全员参与帧数 | B=2 时均为 16,000/16,000 帧。B=3 超出保证范围，均为 15,997/16,000 帧。 |
+| 有界连续丢包且开启预测的抛光实验 | 128 次运行共 64,000 帧，每帧均有三个来源参与。44,800 个计划抛光采样点的接触力均超过 0.1 N。采集时刻下标全部一致。姿态误差与法向力的最大绝对差分别小于 1.73 × 10⁻¹³ 度和 1.66 × 10⁻¹² N。 |
+| 三机器人平面编队 | 100 个时步后，测得半径与目标值 0.6 m 的最大绝对差不超过 2.20 mm。 |

@@ -13,7 +13,11 @@
 | [Operator config example](config.toml.example) | fill in the shared `config.toml` used by all entry points |
 | [dnfs mapping example](dnfs.toml.example) | map your own robot to structure, driver and script nodes |
 | [CLI reference](cli.md) | run commands, compile actions, parse JSON, use `serve` |
+| [How robots agree and move](gain-graph-introduction.md) · [简体中文](gain-graph-introduction.zh-CN.md) | learn complex and quaternion consensus through two worked robot simulations |
 | [MT formal specification](mt-formal-spec.md) · [简体中文](mt-formal-spec.zh-CN.md) | formal grammar, typing rules, operational semantics, and bounds of `.mt` |
+| [Quaternion polishing](../demos/sim_polishing/README.md) · [简体中文](../demos/sim_polishing/README.zh-CN.md) | run the Z-up MuJoCo wrist at 50 Hz and replay sensor loss and contact trials |
+| [Complex formation](../demos/sim_formation/README.md) · [简体中文](../demos/sim_formation/README.zh-CN.md) | steer three simulated robots around a target in a Y-up scene |
+| [Gain graph SQL drivers](../demos/graph_drivers/README.md) · [简体中文](../demos/graph_drivers/README.zh-CN.md) | connect observations to an estimator and controller using SQL |
 | [Native MT runtime ABI](mt-runtime-abi.md) · [简体中文](mt-runtime-abi.zh-CN.md) | integrate compiled `.mt` actions with standalone C11 edge hosts or custom runtimes |
 | [Formal verification (Z3)](../formal/README.md) · [简体中文](../formal/README.zh-CN.md) | Z3 language proofs, CIR validation, and post-`-O2` LLVM IR checks |
 | [Compiler benchmarks](benchmarks/mt-compiler.md) · [简体中文](benchmarks/mt-compiler.zh-CN.md) | interpreter vs. LLVM JIT vs. standalone C11 edge latency and ARM object sizes |

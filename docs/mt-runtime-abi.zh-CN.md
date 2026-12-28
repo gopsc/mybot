@@ -196,7 +196,7 @@ typedef int32_t (*mt_callback)(mt_rt *rt, mt_frame *frame,
 
 | 操作 | 契约说明 |
 | --- | --- |
-| `run_enter(s, b)` | 建立根会话；`s` 为顶层声明块 ID 的 JSON 数组，`b` 为 Reflex 目标数量。 |
+| `run_enter(s, b)` | 建立根会话；`s` 为顶层声明块 ID 的 JSON 数组，`b` 为 Reflex、GainGraph 和 GraphControl 本地目标的总数。 |
 | `depth_enter` / `depth_leave` | 维护全局活动序列帧计数（根帧外最多 32 层嵌套/挂起）。 |
 | `budget_check(a)` | 执行停止/取消/超时检查。`a == 0` 必检；`a > 0` 仅当列 `a - 1` 为所属设备首列时检查。 |
 | `scope_push(s, t)` / `declare(a)` / `scope_pop` | 遍历体 `t` 校验并准备 `s` 中声明，仅快照声明名集合，安装块 `a`，退出时精确恢复声明名。 |
@@ -210,9 +210,9 @@ typedef int32_t (*mt_callback)(mt_rt *rt, mt_frame *frame,
 | --- | --- |
 | `header_begin(a)` / `resolve_device(a, b, s, t, x)` / `resolve_header(a, b, s, t)` | 开启块 `a` 表头，解析设备与参数名（静态符号索引或动态表达式），校验标量误用与重复目标，计算设备级 `active` 位。 |
 | `static_header(a)` | 计划模式快速路径：校验并复用块 `a` 的字面表头缓存计划。 |
-| `param_begin_row` / `param_set_f64(a, x)` / `param_set_value(a, s)` / `param_inherit(a)` | 清空行缓冲；写入数值或动态类型参数（拒绝 bool/null、容器转 JSON、应用 `precision`）；处理 `-` 跳过或全 `-` 填 `0.0`。 |
+| `param_begin_row` / `param_set_f64(a, x)` / `param_set_value(a, s)` / `param_inherit(a)` | 清空行缓冲；写入数值或动态类型参数（拒绝 bool/null，普通驱动接收序列化 JSON 及按 `precision` 格式化的数字，图和控制器接收原类型的值）；处理 `-` 跳过或全 `-` 填 `0.0`。 |
 | `capture_key(a, s)` / `capture_freeze(a, s, t)` / `mark_echo(a)` | 收集字段键（`a=0`）或已求值数组下标（`a=1`），冻结列 `a` 的捕获目标 `s` 与回执路径 `t`，或标记 `?` 回显。 |
-| `dispatch_device(a)` / `capture_apply(a)` | 仅对各已解析设备的首列生效：校验目标、调用驱动或创建 Reflex 子帧、按序执行捕获、记录输出、按需回显并检查预算。 |
+| `dispatch_device(a)` / `capture_apply(a)` | 仅对各已解析设备的首列生效：校验目标、调用驱动、增益图、控制器或创建 Reflex 子帧，按序执行捕获、记录可见回执、按需回显并检查预算。 |
 | `row_dispatch(a, b)` | 计划模式融合路径：在 CIR 派发 PC `b` 处一次性完成首列 `a` 的派发与静态捕获。 |
 | `numeric_row(a, b, s, t, x)` | 可选单行纯数值轨迹快路径（`a`=表 ID，`b`=列宽，`s`=`double*`，`x`=首格值，`t!=NULL` 表示前缀预算已检）。返回 `0` 表示完成，副作用前返回 `+2` 回退逐格回调。 |
 | `numeric_table(a, b, s, t, x)` | 可选整表批处理快路径，仅在根函数 `TABLE_BEGIN` 处尝试一次（`x`=总行数）。须保持逐行预算、回执与精确失败行号 `frame->row`；返回 `0` 完成或 `+2` 回退 `numeric_row`。 |
@@ -227,3 +227,23 @@ typedef int32_t (*mt_callback)(mt_rt *rt, mt_frame *frame,
 | `number_pair` / `binary_value(s)` / `negate_value(a)` / `logical_value(a, s)` / `drop_value` / `condition` / `set_error(s)` | 弹出双浮点对供 LLVM 原生运算（`+1`）或由宿主处理混合/文本/布尔运算；强制严格布尔条件并记录诊断。 |
 
 读取惰性 `@Vars` 时，宿主在 `var_read` 中调用 `mt_eval_vars(rt, frame, id)`，沿用该声明创建时的数值解析器（仅限 `@Vars`/`@Struct`）、数值递归守卫与共享步数预算，随后校验有限性并应用十进制 `ROUND_HALF_UP`。
+
+## 6. 本地增益图与控制器
+
+[增益图和控制器声明](mt-formal-spec.zh-CN.md#7-增益图与采样控制)沿用 ABI 版本 1。六种表达式标签、16 字节的 `mt_val` 以及虚表布局均保持不变。复数使用 JSON 数组 [re, im]，四元数使用 [w, x, y, z]。增益图和控制器直接接收有类型的 JSON 实参，数字不按显示精度格式化，容器不转为文本。SQL 硬件驱动仍使用原有文本接口。
+
+程序中包含任意一种新声明时，`mt_program_json()` 和 `mt_edge_schema()` 均包含三个以声明名为键的对象。
+
+| 对象 | 内容 |
+| --- | --- |
+| `gain_graphs` | 增益图源配置，保留声明与节点顺序 |
+| `graph_controls` | 控制器配置及其对已命名增益图的引用 |
+| `graph_analysis` | 通过检查的节点 ID 与签名、读出节点下标、权重、按数据包顺序排列的边、分组、矩阵 P、同步矩阵幂、布尔支撑、方法、轮数和回执策略 |
+
+这些字段均参与 `cir_sha256` 计算。没有新声明的程序省略这三个字段。启用 `--verify-z3` 后，生成目标文件前会沿两个导出的常量指针查找数据，逐项核对长度前缀、字节偏移、内容和结束符。
+
+解释器和 JIT 使用 [Python 内核](../pymybot/gain_graph.py)。在 `mt_run_edge` 中，[mybot_edge.c](../pymybot/compiler/c_runtime/mybot_edge.c) 内部包含 [mt_gain_graph.c](../pymybot/compiler/c_runtime/mt_gain_graph.c) 及其头文件。请将这两个文件与生成的运行时放在同一目录。第 1 节的链接命令仍然适用。编译时使用标准 IEEE 浮点语义，关闭 fast-math。仅支持数字的适配器在运行入口拒绝含本地目标的程序。
+
+完整宿主在调用 HAL 前解析增益图和控制器的名称。仍须为外部设备提供有效的 `play` 回调，回调无需实现图运算。图调用沿用行缓冲、捕获计划和预算。隐藏回执不发送给观察者，仍须保留最后结果供 Reflex 返回。读出失败时，在本次捕获及该行后续驱动调用之前停止。调度更新或预测期间取消运行也会触发清理。
+
+每次调用 `mt_run_edge` 均拥有独立的图会话。各分支按写时复制规则持有状态，完成时仅移交本分支调用过的引擎。目标文件不保存会话状态。数据包历史最多覆盖 256 轮、64 个节点和 256 条边。每个腕部控制器最多保存 1,024 个速率样本。仿真世界的坐标约定须单独设置。抛光装置使用 Z 轴向上和 ZYX 转轴，平面编队示例使用 Y 轴向上。

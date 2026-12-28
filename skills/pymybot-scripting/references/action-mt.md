@@ -16,9 +16,9 @@ relay0.test   timer-0.delay;      # 表头：变量.参数；空白分隔，';' 
 ```
 
 - 块写成 `@块名`，块名遇空白结束；推荐独占一行，单独一行 `@` 闭块。
-  命名块写 `@Reflex(name)` / `@Struct(name)`，名称必须紧贴括号，不能加空白。
+  命名块写 `@Reflex(name)` / `@Struct(name)` / `@GainGraph(name)` / `@GraphControl(name)`，名称必须紧贴括号，不能加空白。
 - Action、Reflex 和控制块的 body 可混排纯矩阵与嵌套 Action/if/while/Parallel，按书写顺序执行；`@Parallel` 本身只接受显式子块。
-  每个纯矩阵段有自己的表头。Reflex 定义仅限顶层；Alias/Vars/Struct 可在顶层和任意
+  每个纯矩阵段有自己的表头。Reflex、GainGraph、GraphControl 定义仅限顶层；Alias/Vars/Struct 可在顶层和任意
   Action/控制块/Reflex body 中声明，块级作用域见第 6 节。
 - **单元格以空白（空格/Tab/换行）分隔**，`;` 提交一行；一行可以跨多行书写，
   但惯例是一行一拍。空行（连续 `;` 无内容）被忽略。
@@ -31,7 +31,7 @@ relay0.test   timer-0.delay;      # 表头：变量.参数；空白分隔，';' 
   文本保留）。引号必须在同一行闭合（字符串内需要换行时写 `\n`），未闭合会报
   `unterminated quoted string`。引号外的空白仍是分隔符，所以 `$(n + 1)` 仍要写成
   `$(n+1)`。
-- `@Struct(name)` 是另一个例外：块体整体按标准 JSON 解析，不分格、不按分号分行，JSON
+- `@Struct`、`@GainGraph` 和 `@GraphControl` 的块体整体按标准 JSON 解析，不分格、不按分号分行，JSON
   字符串中的空白、`#`、`;`、`@` 均保留，详见第 9 节。
 
 ## 2. @Action 动作块与矩阵
@@ -309,7 +309,7 @@ output relay0;
 ## 7. @Reflex(name) 命名动作块与调用
 
 `@Reflex(name)` 是**独立的顶层命名块**，名称须符合 `[A-Za-z_][A-Za-z_0-9-]*`，没有 `name` 列。
-同一脚本可声明多个不同名字，重复名字报错；定义可在调用之后，但不能嵌在 Action、控制块或另一个 Reflex 内。
+同一脚本可声明多个不同名字，与其他 Reflex、图或控制器重名均报错；定义可在调用之后，但不能嵌在 Action、控制块或另一个 Reflex 内。
 声明本身不执行；在 MT 中用 `reflexName.varName` 动作表头调用。由结构 SQL 的 `INCLUDE` 导入后，还能作为普通 `Daemon` 的无参 `target`。块体直接采用与 Action 相同的矩阵，
 也可按顺序混排嵌套 `@Action` / `@if` / `@while`；Action 本身同样支持这些嵌套。
 
@@ -426,7 +426,7 @@ actions/walk.mt;
 ```
 
 - `@Include`：列只允许 `path`。**复制**被引文件的块序列到当前位置，可导入顶层
-  `@Reflex(name)` 等定义；只能出现在最外层，不能放进任何 body。
+  `@Reflex(name)`、`@GainGraph(name)` 和 `@GraphControl(name)` 定义；只能出现在最外层，不能放进任何 body。
   只能引用**动作脚本所在目录内**的相对 `.mt` 路径（拒绝绝对路径、`..`、反斜杠、冒号、
   软链/junction）；循环引用报错，非递归重复复制合法，但复制后定义重名仍报错。
   Include 和 Merge 的相对路径始终以声明该指令的文件所在目录为基准；被 Include 的块保留此来源，包括 body 内的局部 Merge。
@@ -437,14 +437,14 @@ actions/walk.mt;
   避免模型把内部片段当成入口脚本直接调用。
 - `@Replay`：展开阶段把目标 `.mt` 的块序列原地内联，列只允许 `path`。目标任意层级允许
   可执行块（`@Action`/`@if`/`@while`/`@Parallel`）和声明（`@Alias`/`@Vars`/`@Struct`）；
-  `@Reflex` 定义、`@Include`/`@Merge`/`@Replay` 及空文件都拒绝。目标顶层声明只在被重放文件
+  Reflex、图和控制器定义、`@Include`/`@Merge`/`@Replay` 及空文件都拒绝。目标顶层声明只在被重放文件
   自己的词法作用域生效（展开为隐式 `@Action` 作用域）：期间遮蔽外层同名变量，退出恢复，
   不影响调用方；未声明的外层变量捕获仍按普通词法规则写回。可用于顶层或任意可执行 body，
   共享调用处词法作用域与捕获；不能直接作为 `@Parallel` 子块（包进 `@Action`）。路径表达式/
   沙箱/相对声明文件目录/共享限额与 Include 相同，重复引用会重复复制。
 - 顶层 `@Merge`：列允许 `path` 与可选 `phase`（整数，行相位偏移，不是时间或并行执行）。
   从片段合并 `@Alias` / `@Vars` / `@Action`，并保留 `@Struct(name)` 声明
-  （片段里只允许这些块加顶层 `@Merge` 引用，Reflex 定义应使用 Include 导入）：
+  （片段里只允许这些块加顶层 `@Merge` 引用，Reflex、图和控制器定义应使用 Include 导入）：
   - 父脚本显式声明的同名标量覆盖子片段定义；两个兄弟片段的同名标量若没有父级定义覆盖，
     会报重复错误，不是后出现者覆盖前者；Struct 不应用该覆盖规则，同名声明在运行前注册时拒绝；
   - 纯矩阵 Action 按列拼接、按 `phase` 对齐行；两个待合并矩阵的设备表头标识重复即报错；
@@ -517,11 +517,11 @@ $(state.points[0].x) $state.points[0].x=slept;
 - 数组从 **0** 开始，支持 `[i]`、`[i+1]` 等下标表达式；下标须为非负有限整数值，
   布尔、小数、负数、字符串和越界下标均报错。访问缺失字段或对错误类型取字段/下标也报错。
 - object、array、null 可存储、捕获和用于逐层访问。object/array 作为表达式最终结果时
-  只在文本上下文可用：动作参数与 Alias 捕获按紧凑 JSON 序列化；仍不能参与算术/逻辑/
+  可以直接传给图和控制器（第 11 节）。普通设备参数与 Alias 捕获按紧凑 JSON 序列化；仍不能参与算术/逻辑/
   比较运算。逐层选出的数值/文本可用于动作参数，布尔可用于 `@if` / `@while` 条件；
   单独的 null 不能作为表达式最终结果。Struct 不是设备，不能直接作为 Action 的调用目标。
 - 序列化不排序键，顺序沿用 Struct JSON 或驱动结果；单个序列化结果仍受 8 MiB 上限约束。
-- Struct/object/array 只能出现在文本值位置；作为设备名、动态参数名或 Reflex 实参会报错，
+- Struct/object/array 作为设备名、动态参数名或 Reflex 实参会报错，
   需先选到文本字段。
 
 直接作为文本参数：
@@ -579,3 +579,40 @@ pymybot run --robot robots/camwin.sql --input scripts/Camera.mt --allow-hardware
 
 Windows 结构（原示例 `robots/camwin.sql`，同样已迁出仓库）声明 DirectShow 设备序号，
 0 为第一个摄像头。文件图片源在 SQL 中声明 `src` 并给 `--camera-src-dir`，不需要 `--allow-hardware`。
+
+## 11. 增益图与闭环控制 · Gain graphs and closed-loop control
+
+### 简体中文
+
+用顶层 `@GainGraph(name)` 声明网络，用 `@GraphControl(name)` 声明采样控制器。块体各为一个严格 JSON 对象，单独一行 `@` 结束。可用 `@Include` 或结构 SQL 的 `INCLUDE 'library.mt';` 导入。两类名称均不可遮蔽设备、守护进程或流引用。
+
+1. 把传感器数据存入 `@Struct`。复数写成 `[实部,虚部]`，四元数按 `[w,x,y,z]` 排列。图的 `obs` 接受按节点顺序排列的数组或以节点名为键的对象。测量值已在世界坐标系时传 `in_world=1`。
+2. 在一个动作行捕获 `states` 或 `q`，下一行再用于控制。整行在派发前求值。示例中的 `frame` 是已声明的 Struct，`net` 是复数图，`steer` 是平面控制器。
+3. 先检查 `all_participated` 再使用要求全员参与的结果。即使没有输出也可捕获字段。只有 `?` 或声明中的 `"trace":true` 消耗回执额度。并行分支首次调用时复制引擎状态，完成时提交，本次运行结束后清空。
+4. 运行前用 `pymybot check` 检查增益平衡、根可达性、非周期性和截止时间。姿态控制须区分 Z 向上的 ZYX 腕关节与机体系角速度。平面编队采用 Y 向上的场景，偏航角使用弧度。
+
+详见[语法与参数](../../../docs/mt-formal-spec.zh-CN.md)、[抛光](../../../demos/sim_polishing/README.zh-CN.md)、[编队](../../../demos/sim_formation/README.zh-CN.md)和 [SQL 驱动](../../../demos/graph_drivers/README.zh-CN.md)。
+
+```mt
+@Action
+net.obs net.out net.full;
+$(frame.obs) $frame.goals=states $frame.ready=all_participated;
+@
+@if(frame.ready)
+  @Action
+  steer.states steer.pose steer.node steer.out;
+  $(frame.goals) $(frame.pose) 0 $frame.vx=vx;
+  @
+@
+```
+
+### English
+
+Declare the network with `@GainGraph(name)` and the sampled controller with `@GraphControl(name)`. Each is a top-level JSON object terminated by an `@` line. Import them with MT `@Include` or SQL `INCLUDE 'library.mt';`. Choose names distinct from Reflexes, devices, daemons and flow references.
+
+1. Store readings in a Struct. Use `[real,imaginary]` for a complex value and `[w,x,y,z]` for an attitude. Supply `obs` as an array in node order or an object keyed by node ID. Use `in_world=1` for measurements already in world coordinates.
+2. Capture `states` or `q` into a Struct and use it on a later row. All cells are evaluated before dispatch. The example above assumes a Struct named `frame`, a complex graph named `net` and a planar controller named `steer`.
+3. Check `all_participated` before acting on a frame that requires every source. Captures work even when silent. Only `?` or `"trace":true` charges the receipt budget. Parallel branches copy an engine on first use and publish its state on completion. Run exit clears all engines.
+4. Run `pymybot check` to validate balance, root reachability, aperiodicity and deadlines. Distinguish Z-up ZYX wrist rates from body rates. The Y-up formation scene uses radians for yaw.
+
+See the [language reference](../../../docs/mt-formal-spec.md), [polishing](../../../demos/sim_polishing/README.md), [formation](../../../demos/sim_formation/README.md) and [SQL drivers](../../../demos/graph_drivers/README.md).

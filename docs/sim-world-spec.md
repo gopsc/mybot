@@ -90,7 +90,8 @@
 | `state.x/y/z/yaw` | float | `0/0.12/0/0` | 初始位姿；对齐 `SimWorld` dataclass |
 | `state.roll/pitch` | float | `0.0` | 初始姿态角 |
 | `physics.backend` | str | `kinematic` | `kinematic` 或 `mujoco`（可选依赖） |
-| `physics.model` | str | `quadruped_kinematic` | 轻量支撑算法；`static_support` 仅供 `kinematic` 使用 |
+| `physics.model` | str | `quadruped_kinematic` | `static_support` 仅供运动学后端使用，`cartesian_wrist` 仅供独立的 MuJoCo 腕部世界使用 |
+| `physics.up_axis` | str | 由模型决定 | 腕部模型使用 `"z"`，其余模型使用 `"y"`。显式指定的方向必须与模型一致。 |
 | `physics.gravity/friction` | float | `9.81/2.5` | 对齐 `SimWorld` |
 | `physics.substep_hz` | float | `120` | 固定子步。**MuJoCo 后端另设 500 Hz 数值稳定性下限**：实际步长取 `1 / max(500, substep_hz)`，不改变外层 `dt`（见 §4.2） |
 | `physics.max_rate` | float | `180.0` | 世界默认关节角速度上限（deg/s）；关节自己的 `max_rate` 优先 |
@@ -178,13 +179,17 @@ v1 注册表：
 
 | type | 对应现有类 | 必需参数 |
 | --- | --- | --- |
-| `pose_sensor` | `PoseSensor` | `base` |
+| `pose_sensor` | `PoseSensor` | `base` / `instance`（可选） |
 | `servo_bank` | `ServoBank` | — |
 | `pca9685` | `PCA9685Sim` | `frame = "pca9685_v1"` |
 | `rain_sensor` | `RainSensorSim` | — |
 | `bme280` | `Bme280Sim` | `temperature` / `humidity` / `pressure`（可选） |
 | `bh1750` | `Bh1750Sim` | `lux`（可选） |
-| `motion` | `MotionSim` | `base` / `max_speed` / `max_yaw_rate`（可选） |
+| `motion` | `MotionSim` | `base` / `max_speed` / `max_yaw_rate` / `instance`（可选） |
+| `sim_clock` | `SimClock` | 世界内最多一个。禁止自动步进，写入 `[1]` 前进一个 `dt`。 |
+| `quat_imu` | `QuatImuSim` | 单位四元数 `signature` 或 `frame`，可选 `noise_deg`、`flip_probability`、`sensor_index`、`trial` |
+| `wrist_torque` | `WristTorqueSim` | 读取 ZYX 关节速率，成组写入 XYZ 目标位置和 ZYX 力矩 |
+| `force_sensor` | `ForceSensorSim` | 读取法向接触力，单位 N |
 | `scscl` | `SCSCLSim` | `bus = "uart"`，`path` 为 `sim://` UART 总线（`address` 可省，默认 0） |
 
 `scscl` 是总线舵机（飞特 FT-SCS 协议）的仿真端点：结构 SQL 的 `UART` 表接在
@@ -224,7 +229,9 @@ motion.forward;
 @
 ```
 
-动作示例见 `tests/test_sim_motion.py`。未声明 `motion` 的世界行为不变；当前由 `demos/sim_spider/spider_world.toml` 声明该设备，其他场景以蜘蛛为主模型时会随模型继承，蜘蛛作为挂载结构的场景实例时则在子世界内生效。
+动作示例见 `tests/test_sim_motion.py`。以蜘蛛为主模型的场景继承 `demos/sim_spider/spider_world.toml` 的运动设备。蜘蛛作为挂载结构的场景实例时，该设备在子世界内生效。
+
+[平面编队示例](../demos/sim_formation/README.zh-CN.md)将每对 `pose_sensor` 和 `motion` 绑定到同一 `instance`。实例须采用未缩放的运动学模型，且不挂载独立结构或刚体。[腕部抛光示例](../demos/sim_polishing/README.zh-CN.md)用 `cartesian_wrist` 自带的三个平移关节和三个转动关节，要求 `joints = []`，不得添加腿或其他实例。三个腕部设备和手动时钟均使用模拟 I²C 总线。
 
 > 仿真**相机不属于 `[[devices]]`**：现有 `hal.py:1172-1176` 的 `camera_capture` 分支直接调 `render_camera()`，不经过 `SimRig.device()`。它由独立的 `[camera]` 段描述。
 

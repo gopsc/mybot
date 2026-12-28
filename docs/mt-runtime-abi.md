@@ -196,7 +196,7 @@ Initialize `mt_rt` with `mt_rt_init()` (sets `abi_version = MT_ABI_VERSION`, `cu
 
 | Operation | Contract |
 | --- | --- |
-| `run_enter(s, b)` | Initializes root session with JSON array `s` of top-level declaration block IDs and `b` Reflex targets. |
+| `run_enter(s, b)` | Initializes root session with JSON array `s` of top-level declaration block IDs and `b` local targets (Reflex, GainGraph and GraphControl). |
 | `depth_enter` / `depth_leave` | Tracks run-wide active sequence frames (root + at most 32 nested/suspended levels). |
 | `budget_check(a)` | Checks stop/cancel/timeout. `a == 0` always checks; `a > 0` checks only if column `a - 1` is its device's first column. |
 | `scope_push(s, t)` / `declare(a)` / `scope_pop` | Validates declarations in `s` across body `t`, snapshots exact declared names, installs block `a`, and restores only declared names on exit. |
@@ -210,9 +210,9 @@ Initialize `mt_rt` with `mt_rt_init()` (sets `abi_version = MT_ABI_VERSION`, `cu
 | --- | --- |
 | `header_begin(a)` / `resolve_device(a, b, s, t, x)` / `resolve_header(a, b, s, t)` | Opens header at block `a`, resolves device & parameter (literal symbol index or dynamic expression), checks scalar misuse and duplicates, computes per-device `active` OR-mask. |
 | `static_header(a)` | Planned-mode fast path resolving/validating a cached literal header plan for block `a`. |
-| `param_begin_row` / `param_set_f64(a, x)` / `param_set_value(a, s)` / `param_inherit(a)` | Clears row buffers; writes numeric/typed arguments (enforcing no bool/null, container JSON serialization, and `precision`); handles `-` skip vs. all-dash `0.0`. |
+| `param_begin_row` / `param_set_f64(a, x)` / `param_set_value(a, s)` / `param_inherit(a)` | Clears row buffers; writes numeric/typed arguments (excluding bool/null, applying JSON serialization and `precision` for drivers, keeping graph inputs typed); handles `-` skip vs. all-dash `0.0`. |
 | `capture_key(a, s)` / `capture_freeze(a, s, t)` / `mark_echo(a)` | Accumulates field (`a=0`) or evaluated index (`a=1`) selectors, freezes capture target `s` + receipt path `t` for column `a`, or marks `?` echo. |
-| `dispatch_device(a)` / `capture_apply(a)` | Processes only the first column of each resolved device: validates target, invokes driver or spawns Reflex child, applies frozen captures in order, appends output, echoes if flagged, and checks budget. |
+| `dispatch_device(a)` / `capture_apply(a)` | At the first column of each resolved target, validate it and call the driver, graph, controller or Reflex. Apply frozen captures in order, append visible receipts, echo if requested and check the budget. |
 | `row_dispatch(a, b)` | Planned-mode fused dispatch + static capture for first column `a` at CIR dispatch PC `b`. |
 | `numeric_row(a, b, s, t, x)` | Optional single-row numeric trajectory fast path (`a`=table ID, `b`=width, `s`=`double*`, `x`=first value, `t!=NULL` means prefix budget checked). Return `0` on completion or `+2` before side effects to fall back. |
 | `numeric_table(a, b, s, t, x)` | Optional whole-table fast path offered once at root `TABLE_BEGIN` (`x`=row count). Preserves per-row budget checks, receipts, and exact failing `frame->row`; return `0` on completion or `+2` to fall back to `numeric_row`. |
@@ -227,3 +227,23 @@ Initialize `mt_rt` with `mt_rt_init()` (sets `abi_version = MT_ABI_VERSION`, `cu
 | `number_pair` / `binary_value(s)` / `negate_value(a)` / `logical_value(a, s)` / `drop_value` / `condition` / `set_error(s)` | Pops numeric pair for native LLVM ops (`+1`) or delegates mixed/text/bool ops to host; enforces strict boolean conditions and records error diagnostics. |
 
 For lazy `@Vars` declarations, the host invokes `mt_eval_vars(rt, frame, id)` from `var_read` using the binding's declaration-time numeric resolver (`@Vars` and `@Struct` only), numeric recursion guard, and shared step budget, then checks finiteness and applies decimal `ROUND_HALF_UP`.
+
+## 6. Local gain graphs and controllers
+
+The [graph and control declarations](mt-formal-spec.md#7-gain-graphs-and-sampled-control) use ABI version 1. The six expression tags, 16-byte `mt_val` and vtable layout stay unchanged. Complex values are JSON arrays [re, im]. Quaternion values use [w, x, y, z]. A graph call consumes typed JSON arguments, with no display rounding or container-to-text conversion. SQL hardware drivers retain their existing text boundary.
+
+A program containing either declaration includes three name-indexed objects in both `mt_program_json()` and `mt_edge_schema()`.
+
+| Object | Contents |
+| --- | --- |
+| `gain_graphs` | Source graph specifications, preserving declaration and node order |
+| `graph_controls` | Controller settings and references to named graphs |
+| `graph_analysis` | Checked node IDs and signatures, readout index, weights, edges in packet order, partitions, matrix P, synchronous power, Boolean support, method, round count and trace policy |
+
+These fields contribute to `cir_sha256`. Programs without these declarations omit all three. The optimized descriptor check follows the two exported constant pointers and compares their length prefixes, byte offsets, payloads and terminators. It runs before object emission with `--verify-z3`.
+
+The interpreter and JIT use [the Python kernel](../pymybot/gain_graph.py). In `mt_run_edge`, [mybot_edge.c](../pymybot/compiler/c_runtime/mybot_edge.c) privately includes [mt_gain_graph.c](../pymybot/compiler/c_runtime/mt_gain_graph.c) and its header. Keep both files with the emitted runtime. The link command in §1 still applies. Use ordinary IEEE floating-point compilation without fast-math. The numeric-only adapter refuses programs with local targets at run entry.
+
+The full host resolves a graph name before HAL dispatch. Provide a valid `play` callback for external devices. The callback never needs to implement graph math. A graph call uses the normal row buffer, capture plan and budget. Do not publish hidden receipts to the observer. Preserve the last result for Reflex return even when hidden. A failed readout stops the row before its captures or any subsequent driver. Cancellation during a scheduled update or prediction also unwinds the activation.
+
+Each invocation of `mt_run_edge` owns a graph session. Branches use copy-on-write state, and a completed branch transfers only the engines it called. No session state is stored in the object file. Packet history is bounded by 256 rounds, 64 nodes and 256 links. Each wrist stores up to 1,024 rate samples. The simulator's coordinate convention is a separate setting. Use Z-up and ZYX hinges for the polishing rig, and Y-up for the planar demo.
