@@ -25,6 +25,7 @@ compiler and validators as a local file.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import os
@@ -372,6 +373,27 @@ class FilesystemSource:
                       world=world, bindings=bindings)
 
 
+@contextmanager
+def _cache_lock(cache: Path):
+    """Serialize local cache access across GUI and agent processes."""
+    # Keep a stable sibling even when the cache directory is replaced. Never
+    # unlink it while another opener may be waiting. '@' cannot occur in the
+    # sanitized robot directory name.
+    path = cache.with_name(f".lock@{cache.name}")
+    with path.open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        except OSError as exc:
+            raise SourceError(f"cannot lock dnfs cache at {cache}: {exc}") from exc
+        yield  # Closing the file releases the lock, including on exceptions.
+
+
 class DnfsSource:
     """Materialise a robot's subtree from dnfs into a managed cache directory."""
     def __init__(self, config: DnfsConfig, *, refresh: bool = False,
@@ -407,11 +429,10 @@ class DnfsSource:
         # other's in-progress build (WinError 5 on the delete-pending name).
         build = cache.with_name(f"{cache.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         self._sweep_stale_builds(cache)
-        if self.cached_only and not self.refresh and marker.is_file():
-            try:
-                return self._layout(cache, spec)
-            except SourceError:
-                pass  # incomplete cache: fall through to the full path
+        if self.cached_only and not self.refresh:
+            cached = self._cached_layout(cache, spec)
+            if cached is not None:
+                return cached
         try:
             self._ensure_login()
             root_id = self._resolve_root(spec)
@@ -420,28 +441,31 @@ class DnfsSource:
                 fingerprint = hashlib.sha256(f"{fingerprint}\nworld:{spec.world}".encode()).hexdigest()
             if spec.bindings:
                 fingerprint = hashlib.sha256(f"{fingerprint}\nbindings:{spec.bindings}".encode()).hexdigest()
-            if (not self.refresh and marker.is_file()
-                    and marker.read_text(encoding="utf-8") == fingerprint):
-                try:
-                    return self._layout(cache, spec)
-                except SourceError:
-                    pass  # incomplete cache: fall through and re-download
+            if not self.refresh:
+                cached = self._cached_layout(cache, spec, fingerprint)
+                if cached is not None:
+                    return cached
             self._download(root_id, spec, build)
             # The marker travels with the build so the cache is complete the
             # instant it is renamed into place; a concurrent prepare can then
             # recognise an identical snapshot instead of replacing it again.
             (build / ".fingerprint").write_text(fingerprint, encoding="utf-8")
-            self._install(build, cache, fingerprint, spec=spec)
+            # Keep downloads parallel. Only one publisher may check the
+            # existing snapshot, replace it and validate the resulting layout.
+            with _cache_lock(cache):
+                self._install(build, cache, fingerprint, spec=spec)
+                return self._layout(cache, spec)
         except QsontNotesError as exc:
             shutil.rmtree(build, ignore_errors=True)
-            if marker.is_file():
-                warnings.warn(f"dnfs unreachable ({exc}); using cached copy at {cache}", RuntimeWarning)
-                return self._layout(cache, spec)
+            if cache.parent.is_dir():
+                with _cache_lock(cache):
+                    if marker.is_file():
+                        warnings.warn(f"dnfs unreachable ({exc}); using cached copy at {cache}", RuntimeWarning)
+                        return self._layout(cache, spec)
             raise SourceError(f"dnfs download failed and no cache exists: {exc}") from exc
         except BaseException:
             shutil.rmtree(build, ignore_errors=True)
             raise
-        return self._layout(cache, spec)
 
     # -- auth / resolution ------------------------------------------------
     def _ensure_login(self) -> None:
@@ -483,13 +507,25 @@ class DnfsSource:
         return None
 
     # -- cache helpers ----------------------------------------------------
+    def _cached_layout(self, cache: Path, spec: RobotSpec, fingerprint: str | None = None) -> Layout | None:
+        if not cache.parent.is_dir():
+            return None
+        with _cache_lock(cache):
+            marker = cache / ".fingerprint"
+            if not marker.is_file():
+                return None
+            if fingerprint is not None and marker.read_text(encoding="utf-8") != fingerprint:
+                return None
+            try:
+                return self._layout(cache, spec)
+            except SourceError:
+                return None  # Incomplete cache: fall through to a fresh download.
+
     @staticmethod
     def _install(build: Path, cache: Path, fingerprint: str = "", *, spec: RobotSpec | None = None) -> None:
-        # Windows keeps a deleted name in delete-pending while other processes
-        # (AV, indexer, a concurrent prepare) hold handles; replacing onto it
-        # then raises WinError 5. A concurrent POSIX prepare can also rename
-        # between our rmtree and our replace, raising ENOTEMPTY. Both are
-        # retried, and an identical snapshot is adopted instead of overwritten.
+        # The caller holds the cache lock through layout validation. Keep the
+        # retry for Windows delete-pending names held by indexers and for
+        # older clients that can still publish without taking the lock.
         marker = cache / ".fingerprint"
         for attempt in range(10):
             try:

@@ -23,12 +23,16 @@ from pymybot.mcp_client import McpConfigError, load_servers
 ROOT = Path(__file__).resolve().parents[1]
 
 SERVER_SCRIPT = '''
+import os
+from pathlib import Path
+
 try:
     from mcp.server.fastmcp import FastMCP
 except ImportError:  # MCP SDK 2.x renamed FastMCP to MCPServer.
     from mcp.server.mcpserver import MCPServer as FastMCP
 
 mcp = FastMCP("demo")
+journal = Path(__file__).with_suffix(".log")
 
 
 @mcp.tool()
@@ -49,8 +53,23 @@ def boom() -> str:
     raise RuntimeError("synthetic server failure")
 
 
+@mcp.tool()
+def act(step: str, amount: int) -> str:
+    """Record the side effect before a possible disconnect."""
+    with journal.open("a") as log:
+        print(step, amount, file=log)
+    if step == "interrupt":
+        os._exit(17)
+    return "done"
+
+
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    try:
+        mcp.run(transport="stdio")
+    finally:
+        if journal.exists():
+            with journal.open("a") as log:
+                print("closed", file=log)
 '''
 
 
@@ -225,6 +244,80 @@ def test_mcp_server_failures_are_reported_as_unknown(tmp_path):
     result, events = run_turn(tmp_path, allow=True, tool_suffix="boom", arguments={})
     assert result["output"] == "done"
     assert events == [{"tool": "demo_boom", "ok": False, "executed": True, "state": "unknown"}]
+
+
+def test_mcp_reconnects_on_fresh_turn_without_replaying_interrupted_action(tmp_path):
+    servers = load_servers(demo_config(tmp_path))
+    journal = tmp_path / "demo_server.log"
+    responses = iter([
+        ToolCallPart("demo_act", {"step": "interrupt", "amount": 1}, "first"), TextPart("stopped"),
+        ToolCallPart("demo_act", {"step": "other", "amount": 2}, "second"), TextPart("done"),
+        ToolCallPart("demo_act", {"amount": 1, "step": "interrupt"}, "repeat"), TextPart("blocked"),
+    ])
+
+    async def respond(messages, info):
+        return ModelResponse(parts=[next(responses)])
+
+    async def scenario():
+        session = AgentSession(FakeExecutor(), FunctionModel(respond),
+                               AgentConfig(allow_mcp_tools=True), mcp_servers=servers)
+        try:
+            await session.ask("start")
+            assert session.events == [{"tool": "demo_act", "ok": False, "executed": True, "state": "unknown"}]
+            assert journal.read_text().splitlines() == ["interrupt 1"]
+            await session.ask("independent action")
+            assert session.events[-1]["state"] == "completed"
+            await session.ask("model repeats the interrupted action")
+            assert session.events[-1]["state"] == "not_executed"
+            assert journal.read_text().splitlines() == ["interrupt 1", "other 2"]
+        finally:
+            await session.close()
+        # Closing the retained session must finish the live child's cleanup.
+        assert journal.read_text().splitlines() == ["interrupt 1", "other 2", "closed"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_mcp_uncertain_call_requires_fresh_approval_even_when_preapproved(cancelled):
+    approvals = []
+    dispatched = []
+
+    async def confirm(label, arguments):
+        approvals.append((label, arguments))
+        return len(approvals) == 2
+
+    async def call_tool(name, arguments):
+        dispatched.append(name)
+        if len(dispatched) == 1:
+            if cancelled:
+                raise asyncio.CancelledError
+            return {"ok": False, "executed": True, "state": "unknown"}
+        return "done"
+
+    async def scenario():
+        session = AgentSession(FakeExecutor(), FunctionModel(lambda *_: None),
+                               AgentConfig(allow_mcp_tools=True), confirm=confirm)
+        tool = ("demo_run_action_script", "run_action_script")
+        first = {"script": "move.mt"}
+        repeat = {**first, "timeout": 60, "vars": {}}
+        try:
+            if cancelled:
+                with pytest.raises(asyncio.CancelledError):
+                    await session.mcp_tool(*tool, first, call_tool)
+            else:
+                assert (await session.mcp_tool(*tool, first, call_tool))["state"] == "unknown"
+            assert session.events[-1]["state"] == "unknown"
+            assert (await session.mcp_tool(*tool, repeat, call_tool))["state"] == "not_executed"
+            assert dispatched == ["run_action_script"]
+            assert await session.mcp_tool(*tool, repeat, call_tool) == "done"
+            assert dispatched == ["run_action_script", "run_action_script"]
+            assert len(approvals) == 2
+            assert all("unknown" in label and arguments == repeat for label, arguments in approvals)
+        finally:
+            await session.close()
+
+    asyncio.run(scenario())
 
 
 def test_cli_rejects_mcp_flags_without_a_configuration(capsys):

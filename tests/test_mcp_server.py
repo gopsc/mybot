@@ -44,7 +44,7 @@ def command(robot=None, scripts=None, extra=()):
 
 
 @asynccontextmanager
-async def client(tmp_path, *, robot=None, scripts=None, extra=(), env=None):
+async def client(tmp_path, *, robot=None, scripts=None, extra=(), env=None, diagnostics=None):
     inherited_paths = os.environ.get("PYTHONPATH", "").split(os.pathsep)
     python_path = os.pathsep.join([str(ROOT), *(str(Path(path).resolve()) for path in inherited_paths if path)])
     params = StdioServerParameters(command=sys.executable, args=command(robot, scripts, extra),
@@ -63,6 +63,10 @@ async def client(tmp_path, *, robot=None, scripts=None, extra=(), env=None):
             if stderr:
                 exc.add_note(f"MCP subprocess stderr:\n{stderr}")
             raise
+        finally:
+            if diagnostics is not None:
+                errors.seek(0)
+                diagnostics.append(errors.read())
 
 
 def wire(model):
@@ -155,6 +159,70 @@ def test_run_read_deactivate_and_reactivate(tmp_path):
             again = data(await session.call_tool("read_variables", {"names": ["relay0"]}))
             assert again["ok"] and again["executed"]
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("disconnect", ["eof", "reset"])
+def test_fourth_tcp_action_explicitly_reconnects_after_peer_disconnect(tmp_path, disconnect):
+    from test_tcp import LoopbackPeer
+
+    peer = LoopbackPeer(connections=2)
+    robot = tmp_path / "tcp.sql"
+    robot.write_text("CREATE TABLE TCP(name String,host String,port Number);"
+                     f"INSERT INTO TCP(name,host,port) VALUES('net','127.0.0.1',{peer.port});")
+    script = tmp_path / "send.mt"
+    script.write_text('@Action\nnet.connect;\n1;\n@\n@Action\nnet.send_str;\n$("X");\n@\n')
+
+    async def scenario():
+        async with client(tmp_path, robot=robot, scripts=tmp_path, extra=("--allow-execution",)) as session:
+            for index in range(6):
+                if index == 3:
+                    peer.command(disconnect)
+                reply = data(await session.call_tool("run_action_script", {"script": script.name}))
+                assert reply["ok"], (index + 1, reply)
+                assert reply["data"]["outputs"][-1]["sent"] == 1
+                assert peer.command("capture", 1, index=index // 3) == b"X"
+            assert data(await session.call_tool("get_status", {}))["data"]["state"] == "active"
+            assert data(await session.call_tool("deactivate", {}))["ok"]
+            assert peer.command("closed", index=1) == b""
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        peer.close()
+
+
+def test_tcp_reset_after_send_never_replays_or_exposes_driver_diagnostics(tmp_path):
+    from test_tcp import LoopbackPeer
+
+    peer = LoopbackPeer(connections=2)
+    robot = tmp_path / "tcp.sql"
+    robot.write_text("CREATE TABLE TCP(name String,host String,port Number);"
+                     f"INSERT INTO TCP(name,host,port) VALUES('net','127.0.0.1',{peer.port});")
+    script = tmp_path / "exchange.mt"
+    script.write_text('@Action\nnet.connect net.timeout;\n1 5000;\n@\n@Action\nnet.send_str;\n$("X");\n@\n'
+                      '@Action\nnet.recv_hex;\n1;\n@\n')
+    diagnostics = []
+
+    async def scenario():
+        async with client(tmp_path, robot=robot, scripts=tmp_path, diagnostics=diagnostics,
+                          extra=("--allow-execution", "--debug-tool-errors")) as session:
+            args = {"script": script.name}
+            call = asyncio.create_task(session.call_tool("run_action_script", args))
+            assert await asyncio.to_thread(peer.command, "capture", 1) == b"X"
+            peer.command("reset")
+            failed = data(await call)
+            assert failed["state"] == "unknown" and failed["error"]["type"] == "DriverError"
+            assert "tcp_read" not in json.dumps(failed)
+            assert data(await session.call_tool("run_action_script", args))["state"] == "not_executed"
+            status = data(await session.call_tool("get_status", {}))["data"]
+            assert status["faulted"] and status["fault_receipt"]["state"] == "unknown"
+        assert "tcp_read" in diagnostics[0]
+        assert not peer.accepted[1].is_set()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        peer.close()
 
 
 def test_paths_allowlists_and_unknown_tools_are_rejected(tmp_path):

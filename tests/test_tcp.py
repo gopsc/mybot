@@ -2,9 +2,11 @@
 from contextlib import contextmanager
 import errno
 import json
+import os
 from pathlib import Path
 import queue
 import socket
+import struct
 import threading
 import time
 
@@ -22,7 +24,7 @@ from pymybot.runtime import LuaState
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "assets" / "modules"
 WAIT = 3
-TCP_IO = {"tcp_open", "tcp_read", "tcp_write", "close_handle"}
+TCP_IO = {"tcp_open", "tcp_probe", "tcp_read", "tcp_write", "close_handle"}
 
 
 class LoopbackPeer:
@@ -88,6 +90,12 @@ class LoopbackPeer:
                             result = bytes(result)
                         elif operation == "eof":
                             conn.shutdown(socket.SHUT_WR)
+                            result = None
+                        elif operation == "reset":
+                            # Abort an established stream after the last acknowledged command.
+                            linger = struct.pack("hh" if os.name == "nt" else "ii", 1, 0)
+                            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+                            conn.close()
                             result = None
                         elif operation == "closed":
                             result = conn.recv(1)
@@ -281,6 +289,27 @@ def test_connected_read_is_metadata_only(monkeypatch, peer):
             assert not {"recv_hex", "recv_str", "received", "status", "data"} & metadata.keys()
             assert attempts == []
         assert_received(mt(robot, recv_hex=1), "recv_hex", "FF", 1)
+
+
+def test_explicit_connect_preserves_buffered_reply_before_eof(peer):
+    with make_robot(peer.port) as robot:
+        fd = mt(robot, connect=1)["fd"]
+        peer.command("send", b"reply")
+        peer.command("eof")
+        assert mt(robot, connect=1)["fd"] == fd
+        assert_received(mt(robot, recv_str=1), "recv_str", "reply", 5)
+        assert_received(mt(robot, recv_str=1), "recv_str", "", 0, "eof")
+
+
+def test_explicit_connect_does_not_silently_drop_partial_utf8(peer):
+    with make_robot(peer.port) as robot:
+        mt(robot, connect=1)
+        peer.command("send", b"\xe4")
+        assert_received(mt(robot, recv_str=1), "recv_str", "", 1)
+        peer.command("eof")
+        with pytest.raises(DriverError, match="Incomplete UTF-8"):
+            mt(robot, connect=1)
+        assert not robot.hal._handles
 
 
 def test_driver_read_timeout_vs_eof_and_explicit_reconnect():
@@ -582,8 +611,10 @@ class FakeSocket:
         assert 0 <= action <= len(data)
         return action
 
-    def recv(self, count):
+    def recv(self, count, flags=0):
         self.calls.append(("recv", count))
+        if flags == socket.MSG_PEEK and self.reads:
+            return self.reads[0][:count]
         action = self.reads.pop(0) if self.reads else BlockingIOError(errno.EWOULDBLOCK, "not ready")
         if isinstance(action, BaseException):
             raise action
@@ -681,7 +712,7 @@ def test_direct_hal_has_no_runtime_permission_gate(manager, fake_socket):
     assert ("connect_ex", ("192.0.2.1", 80)) in fake_socket.calls
 
 
-@pytest.mark.parametrize("operation", ["tcp_open", "tcp_read", "tcp_write"])
+@pytest.mark.parametrize("operation", ["tcp_open", "tcp_probe", "tcp_read", "tcp_write"])
 @pytest.mark.parametrize("state_class", [PythonState, LuaState])
 def test_runtime_cancel_after_hal_return_closes_stream(monkeypatch, manager, fake_socket, operation, state_class):
     state = state_class([MODULES], manager, threading.Event())
@@ -701,6 +732,8 @@ def test_runtime_cancel_after_hal_return_closes_stream(monkeypatch, manager, fak
 
         monkeypatch.setattr(manager, "call", cancel_after_call)
         args = ("127.0.0.1", 12345) if fd is None else (float(fd), [65] if operation == "tcp_write" else 1)
+        if operation == "tcp_probe":
+            args = (float(fd),)
         with pytest.raises(BudgetExceeded):
             runtime_call(state, operation, *args)
         assert fake_socket.closed

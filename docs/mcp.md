@@ -35,7 +35,7 @@ stdout 只承载 MCP JSON-RPC；诊断、Lua 输出和警告全部走 stderr。�
 
 | 工具 | 作用 | 激活硬件 |
 | --- | --- | --- |
-| `get_status` | 读取加载/激活/故障状态和最近一次回执 | 否 |
+| `get_status` | 读取加载/激活/故障状态、最近一次回执及引发故障的回执 | 否 |
 | `list_hardware` | 列出声明的硬件，不激活驱动 | 否 |
 | `list_action_scripts` | 列出可信脚本根内的 `.mt` 相对路径，并附带每个脚本首个连续 `#` 注释块（`descriptions`，路径→说明）；`_` 开头的 `.mt` 是 Include/Merge/Replay 片段，不列出（仍可读、可按路径运行） | 否 |
 | `read_action_script` | 读取一个 `.mt` 原文，不执行 | 否 |
@@ -73,6 +73,7 @@ stdout 只承载 MCP JSON-RPC；诊断、Lua 输出和警告全部走 stderr。�
 | `--allow-hardware` | 关 | 打开物理总线、非回环 HTTP 和 Shell 驱动；要求同时给出 `--allow-execution` |
 | `--read-var NAME` | 空 | 允许 `read_variables` 读取该变量；可重复 |
 | `--camera-var NAME` | 空 | 允许从该 `Camera` 变量抓图；可重复 |
+| `--debug-tool-errors` | 关 | 在 stderr 输出限长的驱动错误详情，可能含敏感信息。MCP 回执仍隐藏驱动原文 |
 | `--var NAME=VALUE` / `--var-env NAME=ENVVAR` | 空 | 激活前的结构 `Alias`/`Vars` 覆盖与动作绑定 |
 
 `--allow-hardware` 是能力开关，不是安全认证。Lua 驱动是可信代码；Shell 驱动不是沙箱。
@@ -106,12 +107,27 @@ Claude Desktop（`claude_desktop_config.json`）或 Cursor（`.cursor/mcp.json`�
 Source checkout 中可用 `python -m pymybot` 代替 `pymybot`，并用绝对路径避免
 客户端工作目录不同。一个服务进程只控制一个结构文件；多机器人请启动多个条目。
 
+### 取消、断开与重连
+
+客户端可用 `notifications/cancelled` 取消指定请求。取消排队中的请求或只读查询不会
+中断其他动作。动作一旦派发，取消会请求协作停止。结果不确定时，执行器锁存故障，
+`get_status` 的 `fault_receipt` 保留该动作的 `unknown` 回执，即使后续请求已更新
+`last_receipt`。操作者应先检查设备。重新发送 `initialize` 或调用 `deactivate` 均不能清除故障。
+
+关闭 stdin、断开的输出管道或终止信号会结束会话。即使 stdout 已满，服务端也会停止
+等待输出并清理驱动。客户端需要启动新进程并重新初始化。新进程没有旧回执，不会重放旧动作。
+若断开前没收到回执，请将已派发动作视为结果未知。
+
+机器人使用的 TCP 与 MCP 的 stdio 相互独立。若设备会在若干次请求后断开，请在每次
+独立交换前显式执行 `net.connect=1`。配套的 [TCP.py](../tests/fixtures/assets/modules/TCP.py)
+会在连接时检查旧套接字，发现 EOF 或重置才重新连接。已部署的驱动（含 dnfs 中的副本）
+需与主程序一起更新。发送或接收期间断开不会触发自动重试。
+
 ### 限制
 
 - 仅 stdio；不提供 HTTP/SSE 监听，远程访问需要自行加传输层代理。
 - 不提供会话转录；`--no-session-log` 不适用于 `mcp`。
 - 协作者无法中断阻塞中的原生驱动调用；`deactivate` 也只释放空闲会话。
-- 取消请求由 MCP 客户端关闭连接实现，服务端随后清理已激活的驱动。
 
 ## 2. Agent 调用外部 MCP 服务
 
@@ -155,6 +171,8 @@ pymybot --no-gui agent \
 
 - 返回给模型的结果按 64 KiB / 单字符串 32 KiB / 单图 2 MiB 限界；
 - 传输或服务端异常返回 `state: "unknown"`，不自动重试；
+- 子进程退出后，新一轮对话可重新连接。同一 Agent 会话中，模型再次请求结果未知的相同操作时，
+  即使启用 `--allow-mcp-tools` 也须操作者单独确认。仅修改动作超时时间仍视为同一操作；
 - 工具名、参数和结果写入会话转录（`tool_call`/`tool_result`），密钥不会从环境读取进转录。
 
 ### `serve` 与 GUI

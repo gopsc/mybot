@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from contextlib import contextmanager
 import math
 import os
 import sys
@@ -33,7 +32,8 @@ except ImportError:  # MCP SDK 2.x renamed the class.
     from mcp.shared.exceptions import MCPError as McpError
 
 from . import __version__
-from .agent_executor import EXECUTION_TOOLS, MAX_LIST, RobotExecutor
+from .agent_executor import EXECUTION_TOOLS, MAX_LIST, ExecutorRequest, RobotExecutor
+from .mcp_output import protocol_output
 from .security import MAX_BODY, dumps
 
 MAX_LINE = MAX_BODY + 1024 * 1024
@@ -65,7 +65,7 @@ def tool_definitions(timeout):
     script = {"type": "string", "minLength": 1, "maxLength": 4096}
     seconds = {"type": "number", "exclusiveMinimum": 0, "maximum": timeout}
     entries = [
-        ("get_status", "Read current state and the last receipt, including while faulted.", {}, []),
+        ("get_status", "Read current state, the last receipt and any latched fault receipt.", {}, []),
         ("list_hardware", "List declared hardware without activating drivers.", {}, []),
         ("list_action_scripts", "List relative .mt paths inside the trusted scripts directory, with each script's leading '#' comment block as a description. Files whose name starts with '_' are Include/Merge/Replay fragments and are omitted.", {}, []),
         ("read_action_script", "Read one trusted .mt script without executing it.",
@@ -122,6 +122,28 @@ def create_server(executor, *, timeout=180, allow_execution=False):
     tools = tool_definitions(timeout)
     definitions = {tool.name: tool for tool in tools}
     resource_map = {}
+    owner = asyncio.Lock()
+
+    async def request(name, arguments, seconds):
+        # Queue here so a cancelled waiter never submits work to the robot
+        # thread. Keep the original deadline, including time spent in line.
+        pending = ExecutorRequest()
+        async with owner:
+            await anyio.lowlevel.checkpoint_if_cancelled()
+            if name == "deactivate":
+                operation = executor.deactivate()
+            else:
+                operation = executor.call(name, arguments, timeout=seconds, request=pending)
+            # AnyIO repeatedly delivers cancellation at each await. Isolate
+            # the owner's wait, signal exactly this request, then join it.
+            task = asyncio.create_task(operation)
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                pending.cancel()
+                with anyio.CancelScope(shield=True):
+                    await task
+                raise
 
     async def list_tools():
         return tools
@@ -139,16 +161,14 @@ def create_server(executor, *, timeout=180, allow_execution=False):
         elif name in EXECUTION_TOOLS and not allow_execution:
             receipt = _not_executed(
                 "Execution is disabled; the operator must restart with --allow-execution")
-        elif name == "deactivate":
-            receipt = await executor.deactivate()
         else:
-            receipt = await executor.call(name, arguments, timeout=seconds)
+            receipt = await request(name, arguments, seconds)
         # The SDK must observe cancellation instead of replying a second time.
         await anyio.lowlevel.checkpoint()
         return tool_result(receipt)
 
     async def resource_data(name, arguments):
-        result = await executor.call(name, arguments, timeout=timeout)
+        result = await request(name, arguments, timeout)
         await anyio.lowlevel.checkpoint()
         if not result["ok"] or result.get("truncated"):
             raise _resource_error("Resource unavailable, busy or exceeds the output limit")
@@ -161,7 +181,7 @@ def create_server(executor, *, timeout=180, allow_execution=False):
             uri = "mybot://scripts/" + quote(script, safe="/")
             entries.append(types.Resource(uri=uri, name=script, mimeType="text/plain"))
             mapping[uri] = ("read_action_script", {"script": script})
-        skills = await executor.call("list_skills", {}, timeout=timeout)
+        skills = await request("list_skills", {}, timeout)
         await anyio.lowlevel.checkpoint()
         if skills["ok"]:
             for skill in skills["data"]["skills"]:
@@ -235,14 +255,20 @@ def _resource_error(message):
 class _Input:
     """Async line iterator over a raw descriptor; never holds a buffered lock."""
 
-    def __init__(self, fd):
+    def __init__(self, fd, on_disconnect):
         self.queue = asyncio.Queue()
         self.loop = asyncio.get_running_loop()
+        self.on_disconnect = on_disconnect
         threading.Thread(target=self._read, args=(fd,), name="mcp-stdin", daemon=True).start()
 
     def _put(self, value):
         try:
-            self.loop.call_soon_threadsafe(self.queue.put_nowait, value)
+            if value is None:
+                # The SDK may be blocked handing off a response and no longer
+                # pulling stdin. EOF still has to stop the owner and writer.
+                self.loop.call_soon_threadsafe(self.on_disconnect)
+            else:
+                self.loop.call_soon_threadsafe(self.queue.put_nowait, value)
         except RuntimeError:
             pass  # The session exited while the reader was still blocked.
 
@@ -284,30 +310,12 @@ class _Input:
         return self
 
     async def __anext__(self):
-        value = await self.queue.get()
-        if value is None:
-            raise StopAsyncIteration
-        if isinstance(value, ValueError):
-            raise value
-        return value
-
-
-@contextmanager
-def _protocol_output():
-    """Point fd 1 at stderr; yield the private protocol stream."""
-    sys.stdout.flush()
-    protocol_fd = os.dup(1)
-    os.dup2(2, 1)
-    out = open(os.dup(protocol_fd), "w", encoding="utf-8", newline="\n")
-    try:
-        yield out
-    finally:
-        # Keep fd 1 redirected: native buffers may flush only at process exit.
-        try:
-            sys.stdout.flush()
-        finally:
-            out.close()
-            os.close(protocol_fd)
+        while True:
+            value = await self.queue.get()
+            if not isinstance(value, ValueError):
+                return value
+            # A bad frame must not tear down the whole robot session.
+            print(f"pymybot mcp: stdin: {value}", file=sys.stderr)
 
 
 async def _run(out, stop, *, timeout, allow_execution, **config):
@@ -318,17 +326,24 @@ async def _run(out, stop, *, timeout, allow_execution, **config):
         if context.get("ok") is False:
             raise RuntimeError("Cannot load robot, scripts or reference skills; check local configuration")
         async with anyio.create_task_group() as group:
+            def disconnect():
+                executor.cancel()
+                out.stop()
+                group.cancel_scope.cancel()
+
             async def watch_stop():
                 while not stop.is_set():
                     await anyio.sleep(0.05)
-                executor.cancel()
-                group.cancel_scope.cancel()
+                disconnect()
 
+            out.on_disconnect = disconnect
             group.start_soon(watch_stop)
             try:
-                async with stdio_server(stdin=_Input(sys.stdin.fileno()),
-                                        stdout=anyio.wrap_file(out)) as streams:
-                    await server.run(*streams, server.create_initialization_options())
+                async with stdio_server(stdin=_Input(sys.stdin.fileno(), disconnect), stdout=out) as streams:
+                    try:
+                        await server.run(*streams, server.create_initialization_options())
+                    finally:
+                        out.stop()
             finally:
                 group.cancel_scope.cancel()
     finally:
@@ -338,7 +353,7 @@ async def _run(out, stop, *, timeout, allow_execution, **config):
 
 def run_server(stop, *, robot_path, scripts_dir, module_paths=None, camera_src_root=None,
                vars=None, allow_execution=False, allow_hardware=False, read_vars=(), camera_vars=(),
-               timeout=180, skills_dir=None, structure_base=None):
+               timeout=180, skills_dir=None, structure_base=None, debug_tool_errors=False):
     """Serve MCP on stdout; exits with a stderr diagnostic instead of JSON."""
     if allow_hardware and not allow_execution:
         raise ValueError("--allow-hardware requires --allow-execution")
@@ -350,12 +365,12 @@ def run_server(stop, *, robot_path, scripts_dir, module_paths=None, camera_src_r
         print(f"pymybot mcp: cannot load skills: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
     try:
-        with _protocol_output() as out:
+        with protocol_output() as out:
             asyncio.run(_run(out, stop, timeout=timeout, allow_execution=allow_execution,
                              robot_path=robot_path, scripts_dir=scripts_dir, structure_base=structure_base,
                              module_paths=module_paths, camera_src_root=camera_src_root,
                              vars=vars, allow_hardware=allow_hardware, read_vars=read_vars,
-                             camera_vars=camera_vars, skills=skills))
+                             camera_vars=camera_vars, skills=skills, debug_stderr=debug_tool_errors))
     except KeyboardInterrupt:
         # The CLI installs SIGINT/SIGTERM handlers that set stop; a direct or
         # embedded Ctrl+C still reaches this branch after asyncio has cleaned up.

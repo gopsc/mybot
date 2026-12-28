@@ -296,6 +296,47 @@ def test_concurrent_prepare_uses_private_staging(dnfs_server, tmp_path):
     assert not list(cache.parent.glob("demo.*.tmp"))
 
 
+def test_concurrent_refresh_publishes_identical_cache_only_once(dnfs_server, tmp_path, monkeypatch):
+    a, _ = make_source(dnfs_server, tmp_path, refresh=True)
+    b = DnfsSource(a.config, refresh=True)
+    cache = a._robot_cache_dir("demo")
+    marker = cache / ".fingerprint"
+    missed = threading.Event()
+    published = threading.Event()
+    installs = []
+    is_file = Path.is_file
+    replace = os.replace
+
+    def check_marker(path):
+        found = is_file(path)
+        if path == marker and not found and not missed.is_set():
+            # Let the other refresh publish between the marker check and
+            # cache.exists() if it can. A serialized publisher must wait.
+            missed.set()
+            published.wait(timeout=1)
+        return found
+
+    def record_install(src, dst):
+        replace(src, dst)
+        if dst == cache:
+            installs.append(src)
+            published.set()
+
+    monkeypatch.setattr(Path, "is_file", check_marker)
+    monkeypatch.setattr(os, "replace", record_install)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(a.prepare, "demo")
+        if not missed.wait(timeout=5):
+            pytest.fail("first refresh did not check the cache marker")
+        second = pool.submit(b.prepare, "demo")
+        layouts = first.result(), second.result()
+    # Removing a winning snapshot can strand its reader between loading the
+    # SQL structure and checking for LoopbackProbe.py.
+    assert len(installs) == 1
+    for layout in layouts:
+        assert (layout.module_paths[0] / "LoopbackProbe.py").read_text(encoding="utf-8") == DRIVER_PY
+
+
 def test_install_retries_transient_permission_error(dnfs_server, tmp_path, monkeypatch):
     # Windows delete-pending names raise WinError 5 on replace; retry instead of failing.
     source, _ = make_source(dnfs_server, tmp_path)

@@ -163,7 +163,7 @@ def describe(servers):
     return "\n".join(lines) + "\n"
 
 
-def build_toolsets(servers, make_process, *, timeout):
+def build_toolsets(servers, make_process, *, timeout, resources=None):
     """Create PydanticAI MCP toolsets; servers start lazily inside the run.
 
     ``make_process(server)`` returns the per-server tool hook. The hook sees the
@@ -179,13 +179,18 @@ def build_toolsets(servers, make_process, *, timeout):
     # Explicitly disable framework retries: an MCP tool can have side effects,
     # and the project never replays a possibly dispatched action.
     read_timeout = max(1.0, min(float(timeout), 180.0))
-    return tuple(
-        MCPToolset(
-            StdioTransport(command=server.command, args=list(server.args),
-                           env=server.env, cwd=server.cwd),
+    toolsets = []
+    for server in servers:
+        # FastMCP can keep the subprocess between runs. Give it exactly the
+        # lifetime of its owning agent session, including on a GUI reset.
+        transport = StdioTransport(command=server.command, args=list(server.args),
+                                   env=server.env, cwd=server.cwd, keep_alive=resources is not None)
+        if resources is not None:
+            resources.push_async_callback(transport.close)
+        toolsets.append(MCPToolset(
+            transport,
             id=server.name, max_retries=0, tool_error_behavior="failed",
             process_tool_call=make_process(server),
             init_timeout=max(1.0, min(float(timeout), 30.0)), read_timeout=read_timeout,
-        ).prefixed(server.name)
-        for server in servers
-    )
+        ).prefixed(server.name))
+    return tuple(toolsets)

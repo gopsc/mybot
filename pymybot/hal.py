@@ -161,7 +161,7 @@ class HALManager:
     _OPERATIONS = {
         "i2c_open", "i2c_transfer", "spi_open", "spi_setup", "spi_transfer",
         "uart_open", "uart_write", "uart_read", "uart_flush", "virt_attach",
-        "tcp_open", "tcp_write", "tcp_read",
+        "tcp_open", "tcp_probe", "tcp_write", "tcp_read",
         "udp_open", "udp_endpoint", "udp_sendto", "udp_recvfrom",
         "http_open", "http_request",
         "shell_open", "shell_run",
@@ -750,6 +750,25 @@ class HALManager:
         finally:
             if not registered:
                 device.close()
+
+    def _tcp_probe(self, handle):
+        """Check an existing nonblocking stream before an explicit connect.
+
+        Return 0 for observed EOF/reset, 1 for unread data or an idle socket.
+        This cannot guarantee that a subsequent send will reach the peer.
+        """
+        resource = self._get(handle, "tcp")
+        with resource.lock:
+            self._live(resource)
+            self._tick_cancel()
+            if resource.device is None:
+                return 0
+            try:
+                return int(bool(resource.device.recv(1, socket.MSG_PEEK)))
+            except BlockingIOError:
+                return 1
+            except (ConnectionResetError, ConnectionAbortedError):
+                return 0
 
     def _tcp_write(self, handle, data, timeout_ms=1000):
         payload = self._bytes(data, self.TCP_MAX_BYTES)
