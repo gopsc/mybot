@@ -208,8 +208,9 @@ class DriverRuntime:
             opened = operation in {"tcp_open", "udp_open", "camera_open"}
             handle = result if opened else values[0] if values else None
             if (opened and type(handle) is int and handle >= 0
-                    or operation in {"tcp_read", "tcp_write"} and values):
-                # Bypass the cancelled runtime check: consumed stream bytes cannot be replayed.
+                    or operation in {"tcp_probe", "tcp_read", "tcp_write"} and values):
+                # The TCP driver invalidates its handle on interruption. Release
+                # it even if the runtime's next cancellation check would fail.
                 self.hal.call("close_handle", handle)
             raise
 

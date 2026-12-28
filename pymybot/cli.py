@@ -313,6 +313,8 @@ def parser():
             command.add_argument("--allow-execution", action="store_true",
                                  help="permit action scripts, variable reads and camera capture; "
                                       "static tools stay available either way")
+            command.add_argument("--debug-tool-errors", action="store_true",
+                                 help="include bounded driver diagnostics on stderr only (may contain secrets)")
             command.add_argument("--allow-hardware", action="store_true",
                                  help="permit physical devices; requires --allow-execution")
             command.add_argument("--read-var", type=safe_ident, action="append", default=[], metavar="NAME",
@@ -1280,6 +1282,7 @@ def execute(args, stop):
                           vars=bindings, allow_execution=args.allow_execution,
                           allow_hardware=args.allow_hardware, read_vars=args.read_var,
                           camera_vars=args.camera_var, timeout=args.timeout,
+                          debug_tool_errors=args.debug_tool_errors,
                           skills_dir=args.skills_dir, structure_base=getattr(args, "structure_base", None))
     bindings = session_bindings(args)
     if getattr(args, "source", "filesystem") == "dnfs":

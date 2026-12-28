@@ -241,6 +241,7 @@ class _Scripts:
                 allowed.append(name)
             dirs[:] = sorted(allowed)
             for name in sorted(files):
+                check()
                 if not name.endswith(".mt") or name.startswith("_"):
                     # A leading underscore marks an Include/Merge/Replay fragment:
                     # it is not an entry script, so the agent should not see it listed.
@@ -412,6 +413,39 @@ def _lift_images(outputs):
     return visit(outputs), images, omitted
 
 
+class ExecutorRequest:
+    """Track queue time and cancellation across the owner thread boundary.
+
+    Only cancellation between dispatch and completion may signal the robot's
+    permanent stop event. A late cancellation must not affect the next call.
+    """
+
+    def __init__(self):
+        self.began = time.monotonic()
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._stop = None
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled = True
+            if self._stop is not None:
+                self._stop.set()
+
+    def check(self):
+        if self._cancelled:
+            raise BudgetExceeded("Request cancelled")
+
+    def dispatch(self, stop):
+        with self._lock:
+            self.check()
+            self._stop = stop
+
+    def finish(self):
+        with self._lock:
+            self._stop = None
+
+
 class RobotExecutor:
     """Own one Robot on one worker; use from a single asyncio event loop.
 
@@ -425,7 +459,7 @@ class RobotExecutor:
     def __init__(self, robot_path, *, module_paths=None, camera_src_root=None,
                  scripts_dir, allow_hardware=False, read_vars=(), camera_vars=(),
                  stop_event=None, robot_factory=Robot, skills=None, workspace_dir=None, enable_shell=False,
-                 vars=None, sim=None, sandbox="off", debug_tool_errors=False, structure_base=None,
+                 vars=None, sim=None, sandbox="off", debug_tool_errors=False, debug_stderr=False, structure_base=None,
                  start_streams=False, shared_owner=None, parallel_depth="shared", parallel_yield="row",
                  parallel_wait="blocking", event_scripts_dir=None):
         self._event_scripts_dir = Path(event_scripts_dir).absolute() if event_scripts_dir else None
@@ -446,6 +480,7 @@ class RobotExecutor:
             raise ValueError("sandbox must be one of off, auto or bwrap")
         self._sandbox = sandbox
         self._debug_tool_errors = debug_tool_errors is True
+        self._debug_stderr = debug_stderr is True or self._debug_tool_errors
         self._vars = _session_vars(vars)
         self._workspace_dir = Path(workspace_dir).absolute() if workspace_dir is not None else None
         self._enable_shell = enable_shell is True
@@ -477,6 +512,7 @@ class RobotExecutor:
         self._close_task = None
         self.records: list = []
         self._records_lock = threading.Lock()
+        self._fault_receipt = None
 
     def protect_prompts(self, paths):
         """Opt AgentSession into prompt protection before start()/call().
@@ -574,6 +610,8 @@ class RobotExecutor:
         with self._records_lock:
             self.records.append({"tool": name if known else "unknown",
                                  **{k: result[k] for k in ("state", "ok", "executed")}})
+            if result["state"] == "unknown":
+                self._fault_receipt = self.records[-1].copy()
             self.records[:] = self.records[-MAX_LIST:]
         return result
 
@@ -830,9 +868,10 @@ class RobotExecutor:
         """Cheap status snapshot; safe to call while an owner-thread call is queued."""
         with self._records_lock:
             last = self.records[-1] if self.records else None
+            fault = self._fault_receipt
         return {"loaded": self._ready, "active": self._active,
                 "faulted": self._faulted, "interrupted": self._interrupted,
-                "last_receipt": last}
+                "last_receipt": last, **({"fault_receipt": fault} if fault is not None else {})}
 
     def _deactivate(self):
         self._owner()
@@ -983,15 +1022,22 @@ class RobotExecutor:
             self._needs_cleanup = False
             self._active = False
 
-    def _call(self, name, arguments, deadline):
+    def _call(self, name, arguments, deadline, request=None):
         executed = False
+
+        def check():
+            self._check(deadline)
+            if request is not None:
+                request.check()
 
         def started():
             nonlocal executed
+            if request is not None:
+                request.dispatch(self._stop)
             executed = True
 
         try:
-            self._check(deadline)
+            check()
             if self._faulted:
                 raise SecurityError("Executor faulted")
             self._arguments(name, arguments)
@@ -1001,7 +1047,7 @@ class RobotExecutor:
             if name == "list_hardware":
                 data = self._hardware()
             elif name == "list_action_scripts":
-                data = self._scripts.listing(lambda: self._check(deadline), with_descriptions=True)
+                data = self._scripts.listing(check, with_descriptions=True)
             elif name == "read_action_script":
                 path = self._scripts.path.joinpath(*_relative(arguments["script"]).split("/"))
                 self._scripts.check(path)
@@ -1026,17 +1072,16 @@ class RobotExecutor:
             elif name in WORKSPACE_TOOLS:
                 if self._workspace is None:
                     raise SecurityError("Workspace tools are not configured")
-                data = self._workspace.call(name, arguments, lambda: self._check(deadline), started)
+                data = self._workspace.call(name, arguments, check, started)
             else:
                 self._preflight_io(name, arguments)
                 bindings = None
                 if name == "run_action_script":
                     # Operator-provided bindings win over model-supplied ones.
                     bindings = {**arguments.get("vars", {}), **self._vars}
-                    script, base = self._scripts.prepare(
-                        arguments["script"], lambda: self._check(deadline), bindings)
+                    script, base = self._scripts.prepare(arguments["script"], check, bindings)
                 self._check(deadline)
-                executed = True  # active() may already have written before raising.
+                started()  # active() may already have written before raising.
                 self._activate(deadline)
                 if name == "run_action_script":
                     self._scripts.check()
@@ -1052,24 +1097,20 @@ class RobotExecutor:
                 else:
                     value = self._read([arguments["name"]], deadline)[arguments["name"]]
                     data, image = _image(value)
-            self._check(deadline)
+            check()
             ok = data["exit_code"] == 0 if name == "shell" else True
             result = _bounded({"ok": ok, "executed": executed, "state": "completed", "data": data})
+            if request is not None:
+                request.finish()
             self._check(deadline)
             if image is not None:
                 result["image"] = image
             if images:
                 result["images"] = images
         except BaseException as exc:
-            reason = _error_reason(exc)
+            if request is not None:
+                request.finish()
             if executed:
-                # Operator-only diagnostics: the model normally receives a vague
-                # unknown receipt because driver text may contain secrets or user
-                # data. With debug_tool_errors the operator opts into a bounded,
-                # whitespace-collapsed reason on stderr and in the receipt.
-                suffix = f": {reason}" if (self._debug_tool_errors and reason) else ""
-                hint = "" if self._debug_tool_errors else "; rerun with --debug-tool-errors for the driver message"
-                print(f"pymybot: {name} failed after dispatch: {type(exc).__name__}{suffix}{hint}", file=sys.stderr)
                 self._interrupted = self._stop.is_set()
                 self._faulted = True
                 self.cancel()
@@ -1088,6 +1129,7 @@ class RobotExecutor:
                         self._cleanup()
                 except BaseException:
                     pass  # close will retry cleanup, never the action.
+            reason = _error_reason(exc)
             result = self._failure(exc, executed)
             # A request that provably did not run may say why: the reason comes
             # from the model's own arguments (bad SQL, denied variable, bad
@@ -1106,10 +1148,21 @@ class RobotExecutor:
                 reason = " ".join(str(exc).split())[:300]
                 if reason:
                     result["error"]["message"] = reason
+            if executed:
+                # Diagnostics must never prevent fault latching or cleanup.
+                # MCP only opts into details on stderr, never on the wire.
+                self._record(name, result)
+                suffix = f": {reason}" if (self._debug_stderr and reason) else ""
+                hint = "" if self._debug_stderr else "; --debug-tool-errors enables driver diagnostics"
+                try:
+                    print(f"pymybot: {name} failed after dispatch: {type(exc).__name__}{suffix}{hint}", file=sys.stderr)
+                except (OSError, ValueError):
+                    pass  # The client may have closed its diagnostic pipe too.
+                return result
         return self._record(name, result)
 
-    async def call(self, name, arguments: dict, *, timeout: float = 180) -> dict:
-        began = time.monotonic()
+    async def call(self, name, arguments: dict, *, timeout: float = 180, request: ExecutorRequest | None = None) -> dict:
+        began = request.began if request is not None else time.monotonic()
         if self._closing:
             return self._record(name, self._failure(SecurityError()))
         try:
@@ -1118,7 +1171,7 @@ class RobotExecutor:
             # Snapshot JSON arguments before queuing: caller mutation must not
             # change the operation that is awaiting its owner-thread preflight.
             arguments = copy.deepcopy(arguments)
-            future = self._pool.submit(self._call, name, arguments, began + timeout)
+            future = self._pool.submit(self._call, name, arguments, began + timeout, request)
         except Exception as exc:
             return self._record(name, self._failure(exc))
         return await self._wait(asyncio.wrap_future(future))

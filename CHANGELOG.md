@@ -67,6 +67,13 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Cancelling an MCP read or queued request no longer stops another robot action.
+  Interrupted actions retain their fault receipt. Disconnect and termination
+  can finish even with a full stdout pipe. The agent closes its MCP children
+  on reset and requires fresh approval to repeat an uncertain call.
+- The reference TCP driver now checks for EOF or reset on explicit `connect`
+  before reusing a socket. It never retries a send or replays an action.
+  Update the operator's `TCP.py` alongside the host for this behavior.
 - Camera-orbit bindings inject the view angles in the orbit frame the 3D
   gimbal already uses, so a head PTU turns the way the view turns; previously
   only the yaw was mirrored and it came out reversed.

@@ -32,7 +32,8 @@
 #
 # MT 字段：
 #   connect / close / recv_hex / recv_str
-#       1 = 执行，0 = 不执行；close 重复调用也成功，已连接时 connect 不重连。
+#       1 = 执行，0 = 不执行；close 重复调用也成功。connect 复用正常连接，
+#       探测到对端关闭或重置时才重新建立连接，不消费待收数据。
 #   timeout
 #       1..60000 毫秒，默认 1000；修改后用于后续连接、发送与接收。
 #   num_recv
@@ -202,6 +203,21 @@ class Driver:
             closed = self._close()
             return closed if closed is not None else self._metadata()
         if operation == "connect":
+            if self.fd >= 0:
+                # Only an explicit connect may replace a stale stream. Never
+                # retry a failed send, even if the OS reports zero bytes sent.
+                live = self._tcp_call("tcp_probe", self.fd)
+                if live == 0:
+                    incomplete = bool(self.utf8_pending)
+                    closed = self._close()
+                    if closed is not None:
+                        return closed
+                    if incomplete:
+                        return _error("Incomplete UTF-8 at EOF")
+                elif live != 1:
+                    message = self.context.call("last_error") or "Failed to probe TCP connection"
+                    self._close()
+                    return _error(message)
             if self.fd < 0:
                 opened = self._tcp_call("tcp_open", self.host, self.port, self.timeout)
                 if isinstance(opened, bool) or not isinstance(opened, int) or opened < 0:

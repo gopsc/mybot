@@ -849,6 +849,57 @@ def test_explicit_abort_latches_executor_and_robot(setup):
     asyncio.run(scenario())
 
 
+def test_request_cancel_during_preparation_or_after_completion_is_local(setup, monkeypatch):
+    original = executor_module._Scripts.prepare
+    pending = executor_module.ExecutorRequest()
+
+    def cancel_after_preparation(*args):
+        prepared = original(*args)
+        pending.cancel()
+        return prepared
+
+    async def scenario():
+        ex = setup.factory()
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(executor_module._Scripts, "prepare", cancel_after_preparation)
+                rejected(await ex.call("run_action_script", {"script": "action.mt"}, request=pending))
+            assert not ex.stop_event.is_set() and not ex.faulted
+            assert not any(name == "active" for name, _ in setup.trace)
+            completed = executor_module.ExecutorRequest()
+            assert (await ex.call("run_action_script", {"script": "action.mt"}, request=completed))["ok"]
+            completed.cancel()
+            assert (await ex.call("list_hardware", {}))["ok"]
+            assert sum(name == "run" for name, _ in setup.trace) == 1
+        finally:
+            await ex.close()
+
+    asyncio.run(scenario())
+
+
+def test_broken_diagnostics_cannot_prevent_abort_or_lose_receipt(setup, monkeypatch):
+    def stop(robot):
+        robot.stop_event.set()
+        return []
+
+    def broken(*args, **kwargs):
+        raise BrokenPipeError
+
+    setup.options.run = stop
+    monkeypatch.setattr(executor_module, "print", broken, raising=False)
+
+    async def scenario():
+        ex = setup.factory()
+        try:
+            unknown(await ex.call("run_action_script", {"script": "action.mt"}), "BudgetExceeded")
+            assert ex.faulted and ex.interrupted and setup.made[0].state == "Aborted"
+            assert ex.status()["fault_receipt"]["state"] == "unknown"
+        finally:
+            await ex.close()
+
+    asyncio.run(scenario())
+
+
 def test_cancelled_call_waits_for_native_io_and_cleanup(setup):
     entered, release = threading.Event(), threading.Event()
     def block(_):
