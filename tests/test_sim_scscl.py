@@ -5,7 +5,6 @@ real robot; only the UART path is ``sim://hero``. These tests cover the world
 spec wiring, the FT-SCS frame endpoint, the unmodified Lua driver over the sim
 UART backend, and the shipped walk script at full and quarter scale.
 """
-import math
 from pathlib import Path
 
 import pytest

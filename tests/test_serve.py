@@ -292,7 +292,9 @@ def test_gui_model_event_runs_on_only_the_requested_live_instance(tmp_path, clie
     state = client.call("gui.load", load)
     left, right, planter = state["instances"]
     assert [row["id"] for row in (left, right, planter)] == ["fuxi-left", "fuxi-right", "planter"]
-    assert left["rules"] == right["rules"] and len(left["rules"]) == 2
+    assert left["rules"] == right["rules"]
+    assert [(rule["key"], rule["script"]) for rule in left["rules"]] == [
+        ("Ctrl+1", "pose.mt"), ("Ctrl+2", "pose.mt"), ("Ctrl+3", "cross_arms.mt")]
     assert not planter["runnable"] and not planter["rules"]
     args = {"input": "pose.mt", "generation": 1, "timeout": 5, "vars": {"ANGLE": "135"}}
     assert "no active robot" in client.error("gui.run", dict(args, instance="planter"))["message"]
