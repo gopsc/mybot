@@ -66,8 +66,10 @@ rules do not change with the entry point. See [mcp.md](mcp.md).
 
 ## Quick start
 
-Python 3.11+ is required. Start with the base install; no hardware is needed to run
-the full chain.
+Use Python 3.11 or later. The test extra below includes the LLVM compiler for
+the default strict mode of `pymybot run` and `Robot.run`. For a smaller install,
+use `.[compiler]`. With only the base package, select `--backend interpreter`
+or pass `backend="interpreter"` explicitly. The example uses virtual hardware.
 
 ```sh
 git clone https://github.com/gopsc/mybot.git

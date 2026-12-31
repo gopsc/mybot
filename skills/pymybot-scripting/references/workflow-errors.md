@@ -63,11 +63,13 @@ HTTP/TCP 的回环主机（`127.0.0.1` / `localhost` / `[::1]`）默认可用，
 | `HTTP path must be relative to the declared base URL` | http_request 的 path 写了绝对/scheme-relative URL |
 | `login failed: HTTP 401 ...`（Qsont build） | user/pass 不对，或服务器不可达（看 status） |
 | `Invalid or non-finite numeric literal '...'` | MT 数据格写了裸文本或非法数值字面量；文本要写成 `$("...")` |
-| `@Action cell $(...) cannot produce a boolean result` | 参数表达式算出布尔；布尔只用于 `@if/@while` |
+| `LLVM execution requires pymybot[compiler]` | 安装编译依赖并检查系统是否允许 JIT。若要解释执行，指定 `--backend interpreter` |
+| `is a reserved boolean literal` | 把变量或 Reflex 参数改名，保留小写 `true` 和 `false` 作为布尔字面量 |
+| `Action parameter requires` 或 `@Action $(...) cannot produce a boolean result` | 数据格不能直接传布尔。用布尔值控制分支，或用 `$("ok=" + flag)` 生成文本 |
 | `expression '==' cannot compare a number with a text` | 跨类型比较；先统一类型 |
 | `Hardware 'x' returned a non-table or empty table` | 驱动返回 nil/空表；返回 `{result="OK", ...}` |
 | `Hardware 'x' failed: '...'` | 驱动返回 `result≠"OK"`；`'...'` 是 message |
-| `@if requires a closed condition without spaces` | 写成 `@if (x>0)` 了；条件须紧跟 `@if(` |
+| `@if requires a closed condition` | 检查括号是否配对，左括号紧跟 `@if`，例如 `@if(x > 0)` |
 | `proto=virt setup failed: ... no embedded <DRIVER>_VIRT model` | 驱动没内嵌虚拟模型 |
 | `Include path must be a relative .mt path ...` | 绝对路径/穿越/反斜杠/冒号 |
 | `Matrix line N: got M cells, expected K` | 数据行单元格数与表头不符 |
@@ -91,7 +93,7 @@ HTTP/TCP 的回环主机（`127.0.0.1` / `localhost` / `[::1]`）默认可用，
 | 数字（十进制/`0x`十六进制） | 直接作为参数值 |
 | `-` | 继承上一行；尚无继承来源则本拍不发该参数；整列全 `-` 时仍以参数值 0 调用 |
 | `?` | 回显：不发参数，仍调用该设备并立即 print 结果 JSON（`-` 可继承再回显） |
-| `$(表达式)` | 求值（数字或文本，禁布尔） |
+| `$(表达式)` | 数字或文本。对象和数组传给驱动时序列化为 JSON，传给图时保留结构。禁止直接传布尔和 null |
 | `$var=字段.路径` | 捕获该设备本次结果的字段 |
 
 **驱动入口**

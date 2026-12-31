@@ -29,10 +29,10 @@ The observable outputs $O$ of a run are:
 - **Encoding & size:** UTF-8 text without NUL bytes, at most **8 MiB**.
 - **Line endings:** `CRLF` and `LF` have identical meaning.
 - **Spans:** The fine-granularity lexer ([`pymybot/compiler/lexer.py`](../pymybot/compiler/lexer.py)) reports half-open byte ranges in the original input, with 1-based line numbers and Unicode code-point columns.
-- **Whitespace & comments:** Space, tab, CR, and LF separate cells (a newline separates cells; it does **not** terminate a row). Unquoted `#` starts a comment running to LF or EOF.
+- **Whitespace and comments**  Space, tab, CR and LF separate cells outside quotes and balanced `$(...)`, `@if(...)` and `@while(...)`. A newline does not end a row. Unquoted `#` starts a comment running to LF or EOF.
 - **Quoted segments:** Double quotes (`"..."`) protect delimiters (`;`, whitespace, `@`, `#`) inside a single cell. Inside quotes, `\` escapes the next character. A literal newline inside quotes is an error. Tokenization preserves quotes and escapes for the expression parser.
 - **Blocks & rows:**
-  - At the start of input, or after a block marker, `;`, or comment, `@` opens a block header (`@Name`), whose name runs until the next unquoted whitespace, comment, or EOF.
+  - At the start of input, or after a block marker, `;`, or comment, `@` opens a block header (`@Name`), whose name runs until the next whitespace outside strings and conditions, comment, or EOF.
   - A lone `@` closes the innermost open block.
   - Each nonempty row ends with an unquoted `;` before any block boundary; empty `;` rows are ignored.
   - At most **32** source blocks may be open simultaneously.
@@ -40,7 +40,7 @@ The observable outputs $O$ of a run are:
 
 ### Grammar (EBNF)
 
-In the grammar below, `{ ... }` denotes zero or more repetitions, `[ ... ]` denotes optional syntax, and `|` denotes alternatives. Cell scanning applies before `action-cell`, `ref`, and `expr` parsing; juxtaposed tokens inside a block name or cell have no unquoted whitespace between them.
+In the grammar below, `{ ... }` denotes zero or more repetitions, `[ ... ]` denotes optional syntax, and `|` denotes alternatives. Cell scanning applies before `action-cell`, `ref`, and `expr` parsing. Whitespace may separate tokens within grouped expressions.
 
 ```ebnf
 program       = { top } ;
@@ -60,7 +60,7 @@ reflex        = "@Reflex(" , device-id , ")" , { row | inner } , close ;
 
 alias         = "@Alias" , row , { row } , close ;
 vars          = "@Vars" , row , { row } , close ;
-struct        = "@Struct(" , id , ")" , header-tail , json-value , struct-end ;
+struct        = "@Struct(" , binding-id , ")" , header-tail , json-value , struct-end ;
 include       = "@Include" , { row } , close ;
 merge         = "@Merge" , { row } , close ;
 replay        = "@Replay" , { row } , close ;
@@ -71,7 +71,7 @@ struct-end    = line-prefix , "@" , { space | tab } , [ comment ] , (eol | eof) 
 
 row           = source-cell , { source-cell } , ";" ;
 source-cell   = segment , { segment } ;
-segment       = quoted | unquoted-nondelimiter ;
+segment       = wrapped | quoted | unquoted-nondelimiter ;
 quoted        = '"' , { nonquote-nonbackslash-nonlf | "\" , nonlf } , '"' ;
 
 action-header = name-part , "." , name-part ;
@@ -79,18 +79,21 @@ name-part     = literal-name | wrapped ;
 action-cell   = "-" | "?" | wrapped | capture | matrix-number ;
 wrapped       = "$(" , expr , ")" ;
 capture       = "$" , ref , "=" , receipt-key , { "." , receipt-key } ;
-ref           = id , { selector } ;
+ref           = binding-id , { selector } ;
 selector      = "." , id | "[" , expr , "]" ;
 
 expr          = disjunction ;
 disjunction   = conjunction , { "||" , conjunction } ;
-conjunction   = comparison , { "&&" , comparison } ;
-comparison    = sum , { ("==" | "!=" | "<" | "<=" | ">" | ">=") , sum } ;
+conjunction   = equality , { "&&" , equality } ;
+equality      = ordering , { ("==" | "!=") , ordering } ;
+ordering      = sum , { ("<" | "<=" | ">" | ">=") , sum } ;
 sum           = product , { ("+" | "-") , product } ;
 product       = unary , { ("*" | "/" | "%") , unary } ;
 unary         = { "+" | "-" | "!" } , primary , { selector } ;
-primary       = decimal | string | id | "(" , expr , ")" ;
+primary       = decimal | hexadecimal | boolean | string | binding-id | "(" , expr , ")" ;
+boolean       = "true" | "false" ;
 
+binding-id    = id - boolean ;
 id            = letter-or-underscore , { letter-or-underscore | digit } ;
 device-id     = letter-or-underscore , { letter-or-underscore | digit | "-" } ;
 matrix-number = [ "+" | "-" ] , ( decimal | hexadecimal ) ;
@@ -143,7 +146,7 @@ Let $\Gamma$ map variable names to binding kinds and possible JSON value tags. T
 | --- | --- | --- |
 | `N` | Finite IEEE-754 binary64 number | `42`, `-2.5`, `1e3` |
 | `T` | UTF-8 text string | `"servo0"`, `"a b"` |
-| `B` | Boolean | Result of `a < b`, `state.enabled` |
+| `B` | Boolean | `true`, `false`, `a < b`, `state.enabled` |
 | `O` | JSON object (`@Struct` member or root) | `{"x": 1}` |
 | `A` | JSON array (`@Struct` member or root) | `[10, 20]` |
 | `Z` | JSON null | `null` |
@@ -161,23 +164,25 @@ Let $\Gamma$ map variable names to binding kinds and possible JSON value tags. T
 
 ### Typing Rules
 
-- **Literals:** $\Gamma \vdash \text{decimal} : \text{N}$ and $\Gamma \vdash \text{string} : \text{T}$. There are **no** `true`/`false` keywords in `$(...)` (they parse as ordinary identifiers). Hexadecimal floats are valid only in bare matrix cells and `@Vars` literals, not inside `$(...)`.
+- **Literals**  Decimal and hexadecimal numbers denote finite binary64 values, rounded to nearest with ties to even. A `p` or `P` exponent scales by a power of two. For example, `$(0x1.8p+2)` evaluates to 6. Overflow is an error. Strings have tag `T`. The lowercase keywords `true` and `false` have tag `B`. They cannot name variables, capture roots or Reflex arguments. Fields such as `cfg.true` remain valid.
 - **Identifiers:** A variable takes the tag of its current binding. Drivers and daemons cannot be read directly inside expressions.
 - **Operators** (left-associative, evaluated left-to-right):
 
 | Operator(s) | Operand Signature(s) | Result | Runtime Notes |
 | --- | --- | :---: | --- |
 | `+`, `-`, `*`, `/`, `%` | `(N, N)` | `N` | `/` and `%` reject `+0.0` and `-0.0`; `%` is C-style truncating `fmod`; result must be finite |
-| `+` (concatenation) | `(T, T)`, `(N, T)`, `(T, N)` | `T` | Numbers render with `.15g`; booleans are rejected |
+| `+` (concatenation) | `(T,T)`, `(N,T)`, `(T,N)`, `(B,T)`, `(T,B)` | `T` | Numbers render with `.15g` and booleans as lowercase `true` or `false`. The result may contain up to 8 MiB of UTF-8 text. |
 | `<`, `<=`, `>`, `>=` | `(N, N)` | `B` | Numeric ordering only |
 | `==`, `!=` | `(X, X)` for $X \in \{\text{N}, \text{T}, \text{B}\}$ | `B` | Cross-type equality is an error |
 | `&&`, `\|\|` | `(B, B)` | `B` | Short-circuiting after verifying the left operand has tag `B` |
-| Unary `+`, `-` | `(N)` | `N` | Strict mode checks every prefix operator right-to-left (see dialect note below) |
+| Unary `+`, `-` | `(N)` | `N` | Strict mode checks every prefix operator right-to-left |
 | Unary `!` | `(B)` | `B` | Logical negation |
 | `v.k` | `v : O` | tag of `v[k]` | Reads JSON object key `k` only; missing key fails |
 | `v[i]` | `v : A`, `i : N` | tag of `v[i]` | `i` must be finite, integral, nonnegative, and in bounds |
 
-> **Strict vs. compatibility unary dialect:** Static checking (`pymybot check`) and AOT compilation (`pymybot compile`) enforce strict unary typing (`+`/`-` require `N`, `!` requires `B`, and unary operators count toward the 512-operator limit). Live execution (`Robot.run`) keeps compatibility parity folding for legacy scripts (where `--"abc"`, `+"abc"`, and `!!1` fold before type checking). Pass `compat=True` to `check_matrices()` to mirror the live dialect.
+**Precedence and conversion**  `a < b == c > d` means `(a < b) == (c > d)`. Ordering requires numbers, so `1 < x < 3` fails. Write `1 < x && x < 3` for an interval test. Addition groups to the left. `1 + 2 + "kg"` gives `"3kg"` and `"kg" + 1 + 2` gives `"kg12"`. Only concatenation with text converts a boolean. Both `true + 1` and `false + true` fail.
+
+**Execution mode**  `Robot.run` and `pymybot run` default to strict LLVM compilation. They check the whole expanded script before dispatch, including unreachable branches and uncalled Reflexes. This requires `pymybot[compiler]` and permission to run JIT code. Select `auto` to permit fallback when LLVM is unavailable or `interpreter` to check expressions as they execute. Each mode validates prefixes right to left and counts each toward the 512-operator budget. `!!1`, `+"abc"` and `--"abc"` fail. The low-level parser retains `compat=True` for legacy analysis.
 
 ### Rounding vs. Display Precision (`@Vars`)
 

@@ -29,10 +29,10 @@
 - **编码与上限：** 不含 NUL 字节的 UTF-8 文本，最大 **8 MiB**。
 - **换行符：** `CRLF` 与 `LF` 语义完全等价。
 - **源码位置：** 细粒度词法分析器（[`pymybot/compiler/lexer.py`](../pymybot/compiler/lexer.py)）记录原输入中的半开字节区间，行号与 Unicode 码点列号均从 1 开始。
-- **空白与注释：** 空格、Tab、CR、LF 用作单元格分隔符（换行仅分隔单元格，**不**结束数据行）。引号外的 `#` 到行尾或文件尾为注释。
+- **空白与注释**　配对的 `$(...)`、`@if(...)`、`@while(...)` 内允许空格、Tab、CR 和 LF。其他位置的空白分隔单元格，换行不结束数据行。引号外的 `#` 到行尾或文件尾为注释。
 - **双引号片段：** 双引号（`"..."`）内保护分隔符（`;`、空白、`@`、`#`），使整段作为一个单元格；引号内 `\` 转义紧随其后的字符，禁止出现字面换行。词法阶段保留引号与转义符供后续表达式解析器处理。
 - **块与行边界：**
-  - 在文件开头，或块标记、`;`、注释之后，`@` 开启一个块头（`@块名`），块名延续到下一个引号外空白、注释或 EOF。
+  - 在文件开头，或块标记、`;`、注释之后，`@` 开启一个块头（`@块名`），块名延续到条件或引号外的下一个空白、注释或 EOF。
   - 单独的 `@` 闭合最内层已打开的块。
   - 每个非空数据行在遇到块边界前必须以引号外 `;` 结束；空行（连续 `;`）被忽略。
   - 源码中最多同时打开 **32** 层块。
@@ -40,7 +40,7 @@
 
 ### 文法（EBNF）
 
-下文使用 `{ ... }` 表示零次或多次重复，`[ ... ]` 表示可选部分，`|` 表示分支。单元格切分优先于 `action-cell`、`ref` 与 `expr` 的解析；块名或单元格内并排出现的终结符属于同一个词元，中间不含未加引号的空白。
+下文使用 `{ ... }` 表示零次或多次重复，`[ ... ]` 表示可选部分，`|` 表示分支。单元格切分优先于 `action-cell`、`ref` 与 `expr` 的解析。表达式内允许在词元之间插入空白。
 
 ```ebnf
 program       = { top } ;
@@ -60,7 +60,7 @@ reflex        = "@Reflex(" , device-id , ")" , { row | inner } , close ;
 
 alias         = "@Alias" , row , { row } , close ;
 vars          = "@Vars" , row , { row } , close ;
-struct        = "@Struct(" , id , ")" , header-tail , json-value , struct-end ;
+struct        = "@Struct(" , binding-id , ")" , header-tail , json-value , struct-end ;
 include       = "@Include" , { row } , close ;
 merge         = "@Merge" , { row } , close ;
 replay        = "@Replay" , { row } , close ;
@@ -71,7 +71,7 @@ struct-end    = line-prefix , "@" , { space | tab } , [ comment ] , (eol | eof) 
 
 row           = source-cell , { source-cell } , ";" ;
 source-cell   = segment , { segment } ;
-segment       = quoted | unquoted-nondelimiter ;
+segment       = wrapped | quoted | unquoted-nondelimiter ;
 quoted        = '"' , { nonquote-nonbackslash-nonlf | "\" , nonlf } , '"' ;
 
 action-header = name-part , "." , name-part ;
@@ -79,18 +79,21 @@ name-part     = literal-name | wrapped ;
 action-cell   = "-" | "?" | wrapped | capture | matrix-number ;
 wrapped       = "$(" , expr , ")" ;
 capture       = "$" , ref , "=" , receipt-key , { "." , receipt-key } ;
-ref           = id , { selector } ;
+ref           = binding-id , { selector } ;
 selector      = "." , id | "[" , expr , "]" ;
 
 expr          = disjunction ;
 disjunction   = conjunction , { "||" , conjunction } ;
-conjunction   = comparison , { "&&" , comparison } ;
-comparison    = sum , { ("==" | "!=" | "<" | "<=" | ">" | ">=") , sum } ;
+conjunction   = equality , { "&&" , equality } ;
+equality      = ordering , { ("==" | "!=") , ordering } ;
+ordering      = sum , { ("<" | "<=" | ">" | ">=") , sum } ;
 sum           = product , { ("+" | "-") , product } ;
 product       = unary , { ("*" | "/" | "%") , unary } ;
 unary         = { "+" | "-" | "!" } , primary , { selector } ;
-primary       = decimal | string | id | "(" , expr , ")" ;
+primary       = decimal | hexadecimal | boolean | string | binding-id | "(" , expr , ")" ;
+boolean       = "true" | "false" ;
 
+binding-id    = id - boolean ;
 id            = letter-or-underscore , { letter-or-underscore | digit } ;
 device-id     = letter-or-underscore , { letter-or-underscore | digit | "-" } ;
 matrix-number = [ "+" | "-" ] , ( decimal | hexadecimal ) ;
@@ -143,7 +146,7 @@ json-ws       = { space | tab | cr | lf } ;
 | --- | --- | --- |
 | `N` | 有限 IEEE-754 binary64 浮点数 | `42`、`-2.5`、`1e3` |
 | `T` | UTF-8 文本字符串 | `"servo0"`、`"a b"` |
-| `B` | 布尔值 | `a < b` 的结果、`state.enabled` |
+| `B` | 布尔值 | `true`、`false`、`a < b`、`state.enabled` |
 | `O` | JSON 对象（`@Struct` 根或成员） | `{"x": 1}` |
 | `A` | JSON 数组（`@Struct` 根或成员） | `[10, 20]` |
 | `Z` | JSON `null` | `null` |
@@ -161,23 +164,25 @@ json-ws       = { space | tab | cr | lf } ;
 
 ### 类型判定与运算规则
 
-- **字面量：** $\Gamma \vdash \text{decimal} : \text{N}$，$\Gamma \vdash \text{string} : \text{T}$。表达式 `$(...)` 内**没有** `true`/`false` 关键字（会按普通标识符解析）。十六进制浮点字面量仅支持在裸矩阵格或 `@Vars` 字面值中使用，不支持在 `$(...)` 内使用。
+- **字面量**　十进制数及十六进制数（如 `$(0x1.8p+2)`，值为 6）均为有限二进制双精度数。指数 `p` 或 `P` 表示 2 的幂。溢出报错，舍入采用最近偶数规则。字符串为文本，`true` 和 `false` 为布尔值。小写布尔关键字不能作为变量、捕获目标根名或 Reflex 参数名，仍可使用 `cfg.true` 等字段名。
 - **标识符：** 变量具有其当前绑定的标签；驱动与守护进程不可在表达式中直接读取。
 - **运算符**（左结合，操作数从左到右求值）：
 
 | 运算符 | 操作数签名 | 结果 | 运行时规则 |
 | --- | --- | :---: | --- |
 | `+` `-` `*` `/` `%` | `(N, N)` | `N` | `/` 与 `%` 拒绝 `+0.0` 和 `-0.0`；`%` 为 C 语义截断取余 `fmod`；结果必须有限 |
-| `+`（文本拼接） | `(T, T)`、`(N, T)`、`(T, N)` | `T` | 数字按 `.15g` 渲染；禁止布尔值参与 |
+| `+`（文本拼接） | `(T,T)`、`(N,T)`、`(T,N)`、`(T,B)`、`(B,T)` | `T` | 数字按 `.15g` 渲染，布尔值转为小写 `true` 或 `false`。结果的 UTF-8 编码最多 8 MiB |
 | `<` `<=` `>` `>=` | `(N, N)` | `B` | 仅限数值大小比较 |
 | `==` `!=` | `(X, X)`，$X \in \{\text{N}, \text{T}, \text{B}\}$ | `B` | 跨类型比较报错 |
 | `&&` `\|\|` | `(B, B)` | `B` | 先校验左操作数标签为 `B`，再短路求值 |
-| 一元 `+` `-` | `(N)` | `N` | 严格模式由内向外逐个校验（见下方方言说明） |
+| 一元 `+` `-` | `(N)` | `N` | 严格模式由内向外逐个校验 |
 | 一元 `!` | `(B)` | `B` | 逻辑取反 |
 | `v.k` | `v : O` | `v[k]` 的标签 | 仅读取 JSON 对象键 `k`，缺键报错 |
 | `v[i]` | `v : A`, `i : N` | `v[i]` 的标签 | 下标须为有限、非负、整数且未越界 |
 
-> **严格模式与兼容一元方言：** 静态检查（`pymybot check`）与 AOT 编译（`pymybot compile`）执行严格一元类型规则（`+`/`-` 要求 `N`，`!` 要求 `B`，且一元运算符计入 512 限额）。在线执行（`Robot.run`）为兼容历史脚本保留一元奇偶折叠规则（例如 `--"abc"`、`+"abc"`、`!!1` 仍可执行）。如需在静态检查中匹配运行期兼容方言，可传 `compat=True`。
+**优先级与类型**　`a < b == c > d` 等价于 `(a < b) == (c > d)`。大小比较只接受数字，所以 `1 < x < 3` 会报错。区间判断应写成 `1 < x && x < 3`。加法从左向右结合，`1 + 2 + "kg"` 得到 `"3kg"`，`"kg" + 1 + 2` 得到 `"kg12"`。布尔值只在与文本拼接时转换。`true + 1` 和 `false + true` 均报错。
+
+**执行模式**　`Robot.run` 和 `pymybot run` 默认使用严格 LLVM 编译，派发前检查整个脚本，包括未调用的分支和 Reflex。需要安装 `pymybot[compiler]` 并允许 JIT。仅显式选择 `auto` 才能在无 LLVM 时回退，也可以直接选择 `interpreter`。解释器按执行路径检查表达式。所有模式都从右到左逐个校验前缀并计入 512 个运算符的限额。`!!1`、`+"abc"` 和 `--"abc"` 均报错。底层解析器的 `compat=True` 仅用于旧脚本分析。
 
 ### 舍入（`round`）与显示精度（`precision`）
 
