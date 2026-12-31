@@ -20,6 +20,8 @@ def specialize(graph, hints=None):
     for op, *args in graph.registers:
         if op == "F64":
             kind = "number"
+        elif op == "BOOL":
+            kind = "boolean"
         elif op == "READ":
             inputs[args[0]] = None
             kind = (hints or {}).get(args[0], "number")

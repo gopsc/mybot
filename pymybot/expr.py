@@ -39,8 +39,16 @@ def _evaluation_step():
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 _DECIMAL = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _HEX = re.compile(r"[+-]?0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)(?:[pP][+-]?[0-9]+)?")
-_PRECEDENCE = {"||": 1, "&&": 2, "<": 3, ">": 3, "<=": 3, ">=": 3,
-               "==": 3, "!=": 3, "+": 4, "-": 4, "*": 5, "/": 5, "%": 5}
+_BOOLEANS = {"true": True, "false": False}
+_PRECEDENCE = {"||": 1, "&&": 2, "==": 3, "!=": 3,
+               "<": 4, ">": 4, "<=": 4, ">=": 4,
+               "+": 5, "-": 5, "*": 6, "/": 6, "%": 6}
+
+
+def check_binding_name(name: str) -> None:
+    """A literal cannot be rebound. Object field names remain unrestricted."""
+    if name in _BOOLEANS:
+        raise ScriptError(f"'{name}' is a reserved boolean literal")
 
 
 def expr_body(text: str) -> str | None:
@@ -72,7 +80,7 @@ def render(value: ResolvedValue) -> str:
 
 
 def parse_number(text: str) -> float:
-    """Strict finite strtod-like literals for matrix cells (not expressions)."""
+    """Strict finite strtod-like literals shared by matrix cells and expressions."""
     raw = text.lstrip(" \t\r\n\v\f")
     decimal = raw[1:] if raw.startswith(("+", "-")) else raw
     try:
@@ -165,12 +173,17 @@ def _logical(value: ResolvedValue, op: str) -> bool:
     return value
 
 
+def _concat_fits(left_bytes: int, right_bytes: int) -> bool:
+    return left_bytes + right_bytes <= MAX_BODY
+
+
 def _binary(op: str, a: ResolvedValue, b: ResolvedValue) -> Value:
     a, b = _scalar(a), _scalar(b)
     if op == "+" and (isinstance(a, str) or isinstance(b, str)):
-        if isinstance(a, bool) or isinstance(b, bool):
-            raise ScriptError("expression '+' cannot be applied to a boolean operand")
-        return render(a) + render(b)
+        left, right = render(a), render(b)
+        if not _concat_fits(len(left.encode("utf-8")), len(right.encode("utf-8"))):
+            raise ScriptError("Concatenated text exceeds the 8 MiB limit")
+        return left + right
     if op in {"==", "!="}:
         if _kind(a) != _kind(b):
             raise ScriptError(f"expression '{op}' cannot compare a {_kind(a)} with a {_kind(b)}")
@@ -207,7 +220,7 @@ def _binary(op: str, a: ResolvedValue, b: ResolvedValue) -> Value:
 
 
 class _Parser:
-    def __init__(self, text: str, *, compat=True, locations=None):
+    def __init__(self, text: str, *, compat=False, locations=None):
         self.compat = compat
         self.locations = locations
         self.text, self.pos, self.depth, self.ops = text, 0, 0, 0
@@ -355,6 +368,7 @@ class _Parser:
                     if not match:
                         self.fail("reference must start with an identifier")
                     self.pos = match.end()
+                    check_binding_name(match.group())
                     self.identifiers.add(match.group())
                     nodes.append(self.mark(("variable", match.group()), start, self.pos))
                 elif not c:
@@ -366,17 +380,22 @@ class _Parser:
                     continue
                 elif c == '"':
                     nodes.append(self.mark(("literal", self.string()), start, self.pos))
-                elif match := _DECIMAL.match(self.text, self.pos):
+                elif match := _HEX.match(self.text, self.pos) or _DECIMAL.match(self.text, self.pos):
                     self.pos = match.end()
-                    value = float(match.group())
-                    if not math.isfinite(value):
+                    try:
+                        value = parse_number(match.group())
+                    except ScriptError:
                         self.fail("invalid numeric literal (non-finite)")
                     nodes.append(self.mark(("literal", value), start, self.pos))
                 elif match := _IDENT.match(self.text, self.pos):
                     # A hyphen is subtraction, never part of an identifier.
                     self.pos = match.end()
-                    self.identifiers.add(match.group())
-                    nodes.append(self.mark(("variable", match.group()), start, self.pos))
+                    name = match.group()
+                    if name in _BOOLEANS:
+                        nodes.append(self.mark(("literal", _BOOLEANS[name]), start, self.pos))
+                    else:
+                        self.identifiers.add(name)
+                        nodes.append(self.mark(("variable", name), start, self.pos))
                 else:
                     self.fail(f"unexpected character {c!r}")
                 todo.append(("postfix", signs))
@@ -405,7 +424,7 @@ class _Parser:
 
 
 class Expression:
-    def __init__(self, body: str, *, compat=True, locations=None):
+    def __init__(self, body: str, *, compat=False, locations=None):
         self.body = body
         parser = _Parser(body, compat=compat, locations=locations)
         parser.whitespace()
@@ -428,7 +447,7 @@ class Expression:
 class Reference:
     """An identifier and selectors, suitable for a capture assignment target."""
 
-    def __init__(self, text: str, *, compat=True, locations=None):
+    def __init__(self, text: str, *, compat=False, locations=None):
         parser = _Parser(text, compat=compat, locations=locations)
         self._root = node = parser.parse(reference=True)
         parser.whitespace()

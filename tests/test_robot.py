@@ -1296,7 +1296,8 @@ $(x+state.count);
         assert robot.registry.resolve("x") == 10
         assert robot.registry.get("state") is None
         assert robot.registry.get("step") is None
-        assert robot.registry["dev"].read()["count"] == 2
+        # Strict admission checks the last call before executing any row.
+        assert robot.registry["dev"].read()["count"] == (0 if fail else 2)
         with pytest.raises(ScriptError, match="step"):
             robot.run("@Action\nstep.x;\n1;\n@\n")
 
@@ -1529,3 +1530,51 @@ class Driver:
         assert world.targets[0] == pytest.approx(45.0)
     finally:
         robot.deactivate()
+
+
+def test_run_default_requires_llvm_and_never_retries_interpreted(modules, monkeypatch):
+    from pymybot.compiler import backend
+    source = "@Action\ndev.value; 1;\n@"
+    with Robot(probe_sql(), module_paths=modules) as robot:
+        monkeypatch.setattr(backend, "llvm_available", lambda: False)
+        with pytest.raises(ScriptError, match=r"pymybot\[compiler\]"):
+            robot.run(source)
+        assert robot.registry["dev"].read()["count"] == 0
+        assert robot.run(source, backend="auto")[0]["count"] == 1
+        assert robot.run(source, backend="interpreter")[0]["count"] == 2
+
+
+def test_strict_admission_checks_unreached_code_and_changed_session_before_io(modules):
+    with Robot(probe_sql(), module_paths=modules) as robot:
+        prefix = "@Action\ndev.value; 0;\n@\n"
+        for raw in ('+"abc"', '--"abc"', '!!1', 'true+1'):
+            with pytest.raises(ScriptError, match="operand types"):
+                robot.run(prefix + f"@if(false)\ndev.value; $({raw});\n@")
+        assert robot.registry["dev"].read()["count"] == 0
+        script = prefix + "@Action\ndev.value; $(x*2);\n@"
+        assert robot.run(script, vars={"x": "3"})[-1]["value"] == 6
+        for invalid in ({"x": "alias"}, {}, {"x": "$(!!1)"}):
+            with pytest.raises(ScriptError):
+                robot.run(script, vars=invalid)
+        assert robot.registry["dev"].read()["count"] == 2
+
+
+def test_default_jit_matches_interpreter_for_boolean_text_and_grouped_comparisons(modules, monkeypatch):
+    from pymybot.actions import ActionRunner
+    source = '''@Struct(s)
+{"flag":false,"x":3}
+@
+@if(0x1 < s.x == 0x1.8p+1 > 2)
+dev.value;
+$("alarm=" + s.flag);
+$(true + " " + 1 + 2);
+$((1 + 2) + " " + (s.x == 3));
+@
+'''
+    with Robot(probe_sql(), module_paths=modules) as robot:
+        def values(**options):
+            return [r["value"] for r in robot.run(source, **options)]
+        expected = ["alarm=false", "true 12", "3 true"]
+        assert values(backend="interpreter") == expected
+        monkeypatch.setattr(ActionRunner, "run", lambda *_: pytest.fail("unexpected interpreter dispatch"))
+        assert values() == values(backend="llvm") == expected

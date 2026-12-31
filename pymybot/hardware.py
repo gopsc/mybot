@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Callable
 
 from .errors import BudgetExceeded, DriverError, DriverNotReady, ScriptError
-from .expr import Expression, expr_body, parse_number, render, select_member
+from .expr import Expression, check_binding_name, expr_body, parse_number, render, select_member
 from .matrix import struct_json
 
 
@@ -129,6 +129,8 @@ class Variable:
 
     def __init__(self, name):
         self.name = safe_ident(name)
+        if self.kind in {"alias", "vars", "struct"}:
+            check_binding_name(name)
 
     def build(self):
         pass

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .actions import ActionRunner, check_parallel_depth, check_parallel_wait, check_parallel_yield
 from .errors import BudgetExceeded, DriverError, ScriptError
-from .expr import Expression, expr_body
+from .expr import Expression, check_binding_name, expr_body
 from .hardware import Alias, Budget, DriverVariable, FLOW, Metadata, NativeStopEvent, Number, Registry, parse_digits, safe_ident
 from .include import expand_includes, public_definitions, with_public_reflexes
 from .matrix import Matrix, parse_matrices
@@ -21,6 +21,20 @@ from .sql import apply_statement, load_structure, parse_sql
 
 MAX_SCRIPT_BYTES = 8 * 1024 * 1024
 MAX_BINDING_BYTES = 64 * 1024
+
+
+def _select_backend(backend, available):
+    """Only an explicit auto request may fall back on an unavailable JIT."""
+    if backend == "interpreter":
+        return backend
+    if backend not in {"auto", "llvm"}:
+        raise ScriptError(f"Unknown execution backend {backend!r}")
+    if available:
+        return "llvm"
+    if backend == "auto":
+        return "interpreter"
+    raise ScriptError("LLVM execution requires pymybot[compiler] and executable memory. "
+                      "Select backend='interpreter' explicitly to run without LLVM.")
 
 
 def check_script(text):
@@ -38,6 +52,7 @@ def check_bindings(values):
     result = {}
     for name, value in values.items():
         safe_ident(name)
+        check_binding_name(name)
         if not isinstance(value, str) or "\x00" in value:
             raise ScriptError(f"Binding for '{name}' must be text without NUL")
         if len(value.encode("utf-8")) > MAX_BINDING_BYTES:
@@ -192,6 +207,8 @@ class Robot:
             index = table.header.index("name")
             for row in range(1, len(table.rows)):
                 name = safe_ident(table.rows[row][index])
+                if table.name in {"Alias", "Vars"}:
+                    check_binding_name(name)
                 if name in result:
                     raise ScriptError(f"Duplicate hardware variable name '{name}'")
                 result[name] = (table, row)
@@ -678,9 +695,12 @@ class Robot:
             raise ScriptError(f"Scene instance {ident!r} has no active robot")
         return child
 
-    def run(self, script_text, *, base_dir=".", vars=None, timeout=180, cancel=None, backend="auto",
+    def run(self, script_text, *, base_dir=".", vars=None, timeout=180, cancel=None, backend="llvm",
             parallel_depth="shared", parallel_yield="row", parallel_wait="blocking"):
-        """Run MT. Opt in to parallel_wait='timer' only for pure Lua Timer drivers.
+        """Run MT with strict LLVM admission by default. Pass backend='auto'
+        for availability fallback or 'interpreter' to avoid the JIT.
+
+        Opt in to parallel_wait='timer' only for pure Lua Timer drivers.
 
         Their HAL sleeps defer receipt delivery, not arbitrary Lua code. Use
         parallel_yield='action' to skip redundant pure Reflex return turns.
@@ -689,21 +709,22 @@ class Robot:
             if self.state != "Active":
                 raise ScriptError("Robot is not active")
             check_script(script_text)
-            if backend not in {"auto", "interpreter", "llvm"}:
-                raise ScriptError(f"Unknown execution backend {backend!r}")
             check_parallel_depth(parallel_depth)
             check_parallel_yield(parallel_yield)
             check_parallel_wait(parallel_wait)
             executable = None
             budget = Budget(self.stop_event, timeout, cancel)
             budget.check()
-            if backend != "interpreter":
-                from .compiler.backend import llvm_available, prepare
-                if llvm_available():
-                    executable = prepare(script_text, self.tables, base_dir, vars,
-                                         parallel_depth=parallel_depth, parallel_yield=parallel_yield, parallel_wait=parallel_wait)
-                elif backend == "llvm":
-                    raise ScriptError("LLVM execution requires pymybot[compiler] and executable memory")
+            from .compiler.backend import llvm_available, prepare
+            selected = _select_backend(backend, backend in {"auto", "llvm"} and llvm_available())
+            if selected == "llvm":
+                # Include injected Structs and overridden SQL aliases without
+                # reading any driver or evaluating lazy numeric expressions.
+                scalars = tuple((name, var.kind, var.value if var.kind == "alias" else None)
+                                for name, var in self.registry.items() if var.kind in {"vars", "alias", "struct"})
+                executable = prepare(script_text, self.tables, base_dir, vars, compat=False, live_scalars=scalars,
+                                     parallel_depth=parallel_depth, parallel_yield=parallel_yield,
+                                     parallel_wait=parallel_wait)
             matrices = (executable.matrices if executable is not None else
                         expand_includes(parse_matrices(script_text), Path(base_dir), vars))
             if executable is None:

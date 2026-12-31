@@ -3,7 +3,7 @@
 [English](README.md) · [形式化规范](../docs/mt-formal-spec.zh-CN.md) · [原生运行时 ABI](../docs/mt-runtime-abi.zh-CN.md)
 
 `formal/` 模块基于 **Z3**（`z3-solver`）提供两层机器可检验的正确性保障：
-1. **46 条语言级安全证明义务**：覆盖 `.mt` 语义规则与编译器优化不变量；
+1. **54 条语言级安全证明义务**：覆盖 `.mt` 语义规则与编译器优化不变量；
 2. **逐程序翻译验证**（`pymybot compile --verify-z3`）：对具体机器人脚本产出的 **MT-CIR** 以及 **经 `-O2` 优化后的实际 LLVM IR** 进行 SMT 校验。
 
 ---
@@ -13,7 +13,7 @@
 ```sh
 python -m pip install -e ".[compiler,formal]"
 
-# 运行全部 46 条语言级 Z3 证明
+# 运行全部 54 条语言级 Z3 证明
 python -m formal.run_proofs
 
 # 运行正向证明与反向变异测试（验证破坏语义时必出反例）
@@ -31,12 +31,17 @@ pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z
 
 ---
 
-## 1. 语言级证明义务（共 `46` 条）
+## 1. 语言级证明义务（共 `54` 条）
 
-实现位于 [`theorems.py`](theorems.py) 与 [`scheduler.py`](scheduler.py)：
+实现位于 [`theorems.py`](theorems.py)、[`strict_expressions.py`](strict_expressions.py)、[`scheduler.py`](scheduler.py) 和 [`graph_theorems.py`](graph_theorems.py)。
 
 | 类别 | 证明名称 | 证明内容 |
 | --- | --- | --- |
+| **后端选择（1）** | `execution.strict_backend` | 检查 `Robot.run` 的默认参数和实际后端选择函数。若 LLVM 不可用，默认调用和显式 `llvm` 都报错，只有 `auto` 会回退到解释器。测试还在实际入口记录编译器和解释器调用，重复验证该规则，并检查编译器收到 `compat=False`。 |
+| **布尔字面量和优先级（2）** | `expression.boolean_literals`、`expression.comparator_hierarchy` | 检查两个字面量、CIR 的 `BOOL` 标签，以及以布尔字面量为左操作数的全部短路读取路径。对任意四个有限 binary64 输入，符号求值解析后的全部 32 种“大小比较、相等判断、大小比较”组合，覆盖有空格和无空格两种写法。 |
+| **十六进制转换（1）** | `expression.hex_binary64` | 用独立给出的二进制有理数和 Z3 舍入结果核对矩阵和表达式解析。33 个带不同符号的样例涵盖舍入中点、次正规数、负零、最大有限值和溢出。编译时还会逐一检查程序中的十六进制表达式字面量。 |
+| **加法与拼接（2）** | `expression.plus_conversion`、`resource.concat_bytes` | 检查覆盖六种标签的 100 对有序操作数，包含数值溢出、`.15g`、小写布尔文本以及应拒绝的组合。证明对于任意非负 UTF-8 字节长度，实际拼接检查等价于 8 MiB 上限。 |
+| **严格一元运算（2）** | `expression.strict_unary`、`resource.strict_unary` | 检查表达式和引用的严格模式默认值、所有单前缀和双前缀的从右向左指令顺序及标签约束。在已用运算符数为 0 到 512 的每个状态下检查解析器处理各前缀的一步转换。 |
 | **表达式类型系统（2）** | `expression.preservation`、`expression.frontend_table` | 在全部 6 种值标签（`N/T/B/O/A/Z`）与接收端上下文上，受检求值派发与类型判定一致；直接导入并穷举验证生产代码 [`operator_type()`](../pymybot/compiler/types.py) 的每条运算签名。 |
 | **IEEE-754 双精度与 `fmod`（6）** | `float64.guard`、`float64.divisor`、`float64.division`、`float64.dispatch_sink`、`float64.struct_sink`、`fmod.truncating_remainder` | 基于 Z3 `FPSort(11, 53)`（就近舍入偶）：有序区间检查 `[-DBL_MAX, +DBL_MAX]` 精确等价于有限编码；除数守卫同时拦截 `+0.0` 与 `-0.0`；受检写入在派发缓冲和 `@Struct` 叶节点上保持有限性不变式；在实数域精化截断取余 `fmod`。 |
 | **注册表、作用域与 `@Reflex`（4）** | `registry.protected_write`、`registry.protected_absorb`、`scope.exact_restoration`、`reflex.confinement` | 受保护的 `flow_refs` 与非标量硬件/守护不可被覆盖或遮蔽；词法块退出精确恢复声明名同时保留外部捕获；`@Reflex` 退出回滚整个调用方存储（含 `@Struct` 替换），仅调用处显式捕获可写入 `sink.last`。 |
@@ -58,7 +63,8 @@ pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z
 | `cir.budget_cycles` | 从 CIR 控制流图（含 `@while`、轨迹表循环、`@Parallel` 与全 Reflex 过近似调用边）移除预算检查节点后，证明剩余图严格无环。 |
 | `cir.row_atomicity` | 证明每一行中所有 `EVAL_*` / `PARAM_SET` / 捕获下标冻结均严格先于该行任何 `DISPATCH_DEVICE` / `CAPTURE_APPLY`。 |
 | `cir.row_and_branch_refinement` | 从展开源码树独立重建控制结构、表头激活位、继承源、精确 binary64 轨迹常量（含 `-0.0` 符号位）、捕获计划与分支/Reflex 顺序并逐点比对。 |
-| `cir.expression_graphs` | 校验单元格、动态表头、捕获下标与惰性 `@Vars` 初值对应的全部寄存器图与源 AST 及字面量位模式一致。 |
+| `cir.expression_graphs` | 逐一核对生成的寄存器图与源 AST，检查字面量的精确类型和位模式，禁止布尔有效载荷和数值有效载荷相互替代。 |
+| `cir.hex_literals` | 根据表达式中各十六进制字面量的源码区间独立还原绝对值，不依赖 `float.fromhex`。用 Z3 就近舍入到偶数并核对 binary64 位模式，覆盖动态表头、捕获下标和惰性初值。前缀正负号由单独的 CIR 指令处理。 |
 | `cir.constant_folds` | 对生产 `fold_constants()` 折叠的每棵子树在 Z3 binary64 中独立重算，验证精确 IEEE-754 位、有限性与解释器步数一致。 |
 
 ### 阶段 B：`-O2` 优化后的实际 LLVM IR（[`verify_llvm.py`](verify_llvm.py)、[`llvm_ssa.py`](llvm_ssa.py)）
@@ -78,6 +84,8 @@ pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z
 
 ## 3. 信任边界（TCB）与反向变异测试
 
+表达式验证使用实际的词法与语法分析器。有限样例的结论限于所列输入。语法识别、源码区间、十进制格式化，以及独立将十六进制数字转换成有界有效数的过程仍属信任边界。验证器保留前 15 个十六进制有效数字，并用一位记录余下数字中是否有非零位，足以区分 binary64 舍入中点与略高于中点的值。
+
 | 层级 | 保障方式 |
 | --- | --- |
 | 语言类型规则、binary64 守卫、作用域/Reflex/Parallel 模型、合并/继承归纳、缓存与回执记账 | **Z3 机器证明（`unsat`）** |
@@ -89,7 +97,7 @@ pymybot compile --robot robot.sql --input action.mt --emit ll --opt 2 --verify-z
 
 ## 4. 增益图的 Lean 4 证明来源与 Z3 对应关系
 
-当前版本原有 37 条证明义务，其中包括流式回执状态机。[graph_theorems.py](graph_theorems.py) 新增九条。数学依据为吴等人的 *Structural Balance of Complex Weighted Graphs and Multi-partite Consensus* 以及 *Consensus on Quaternion Gain Graphs: Strict Steps and the Aperiodicity Boundary*。在离散步长取到上界时，即使图满足结构平衡且有根，仍须检查非周期性。
+[graph_theorems.py](graph_theorems.py) 提供九条证明义务。数学依据为吴等人的 *Structural Balance of Complex Weighted Graphs and Multi-partite Consensus* 以及 *Consensus on Quaternion Gain Graphs: Strict Steps and the Aperiodicity Boundary*。在离散步长取到上界时，即使图满足结构平衡且有根，仍须检查非周期性。
 
 下表中的 Lean 名称相对于所提供的 `QuaternionConsensus-Artifact/lean` 目录内的 `QSBG` 命名空间。Lean 证明涉及一般有限网络以及指定的抛光网络。Z3 检查局部恒等式与具体编译实例的约束。两套验证分别运行。
 

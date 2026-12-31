@@ -372,9 +372,12 @@ def test_matrix_depth_limit_and_global_line_number(name):
     ("1<0||2>0&&3>4", False), ("1>0||2>0&&3>4", True),
     ('"x"=="x"', True), ("(1>0)==(2>1)", True), ("!(1>0)", False),
     ("1<0&&missing", False), ("1>0||1/0>0", True),
+    ("true", True), ("false", False), ("true || missing", True), ("false && 1/0 > 0", False),
+    ("1 < 2 == 3 > 4", False), ("1 <= 2 != 3 >= 4 && !false", True),
+    ("true == 2 + 1 < 4", True), ("2 < 1 == false", True),
+    ("0x10", 16.0), ("0X.Ap+2 * 0x2", 5.0), ("-0x1.8p-1", -0.75),
     (r'"a\n\t\r\\\""', 'a\n\t\r\\"'),
-    # Unary-run parity is deliberate compatibility with expr.cpp.
-    ("!!1", 1.0), ('+"x"', "x"), ("--1", 1.0),
+    ('(1>0)+"x"', "truex"), ('"x"+(1<0)', "xfalse"), ("--1", 1.0),
 ])
 def test_expression_grammar(text, expected):
     value = Expression(text).evaluate(lambda name: pytest.fail(f"Resolved skipped '{name}'"))
@@ -395,11 +398,51 @@ def test_expression_identifiers_hyphen_and_number_rendering():
     assert expr_body("$x") is None
 
 
+def test_boolean_keywords_and_hexadecimal_indices():
+    from pymybot.expr import Reference
+
+    expression = Expression("true && !false && cfg.true[0x1] == trueValue && false_1 == cfg.false")
+    assert expression.identifiers == {"cfg", "trueValue", "false_1"}
+    values = {"cfg": {"true": [2, 1], "false": False}, "trueValue": 1, "false_1": False}
+    assert expression.evaluate(values.__getitem__) is True
+    assert Reference("cfg.true[0x1]").resolve_path(None) == ("true", 1)
+
+
+@pytest.mark.parametrize("literal", [
+    "-0x0p0", "0x1p-1074", "0x1p-1075", "0x1.00000000000008p0", "0x1.fffffffffffffp1023",
+])
+def test_hex_expression_rounding_matches_bare_cells(literal):
+    from pymybot.expr import parse_number
+
+    assert Expression(literal).evaluate(None).hex() == parse_number(literal).hex()
+
+
+def test_spaced_guards_hex_and_boolean_dispatch():
+    driver = Driver()
+    source = """@Action
+@Vars
+name value;
+gain $( 0x1.8p-1 + 0x1p-2 );
+@
+@if(true && 0 < gain == 2 > 1)
+dev.$("axis" + 1);
+$(gain * ( 0X.8p+2 + 1 ));
+@
+@while(false && 1 / 0 > 0)
+dev.p; 0;
+@
+@
+"""
+    run(source, driver)
+    assert driver.calls == [{"axis1": 3.0}]
+
+
 @pytest.mark.parametrize("text", [
     "", "1+", "(1+2", "1 2", "1=2", "a.b", "[1]", "__import__('os')",
-    "1e309", '"unterminated', r'"bad\q"', "0x10", "1_000", "1e",
+    "1e309", '"unterminated', r'"bad\q"', "0x", "0x.p1", "0x1p+", "0x1p1024", "1_000", "1e",
+    "true == 1", "false < true", "true + 1", "0x1 < 2 < 3",
     "1/0", "1%0", "1&&2", "!1", '"x"-1', '1=="1"', "1<2<3",
-    "(1>0)+2", '(1>0)+"x"', "1e308*10>0", "1e308*1e308", '"a"+(1e308*10)',
+    "(1>0)+2", "!!1", '+"x"', '--"abc"', "1e308*10>0", "1e308*1e308", '"a"+(1e308*10)',
 ])
 def test_expression_rejects_invalid_or_ill_typed_input(text):
     with pytest.raises(ScriptError):
@@ -1873,7 +1916,7 @@ def test_expression_json_invalid_index_expressions(index):
 
 @pytest.mark.parametrize("text", [
     "state.", "state..x", "state.0", "state.[0]", "state[]", "state[1", "state[0]]",
-    "state[0:1]", "state[0,1]", "state[*i]", "state[0x0]", "state[0b0]",
+    "state[0:1]", "state[0,1]", "state[*i]", "state[0xg]", "state[0b0]",
     "state.items()", "state.__class__.__subclasses__()", '__import__("os")',
     "state[x for x in y]", "state[(i:=0)]", "state[lambda:0]", "state[{0:1}]",
     "state[[0]]", "state[i=0]", "state[0];x", "state[0] = 1",

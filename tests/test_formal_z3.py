@@ -35,6 +35,14 @@ def test_language_obligations():
         "float64.guard",
         "fmod.truncating_remainder",
         "expression.frontend_table",
+        "execution.strict_backend",
+        "expression.boolean_literals",
+        "expression.comparator_hierarchy",
+        "expression.hex_binary64",
+        "expression.plus_conversion",
+        "resource.concat_bytes",
+        "expression.strict_unary",
+        "resource.strict_unary",
         "scope.exact_restoration",
         "reflex.confinement",
         "parallel.pc_refinement",
@@ -46,6 +54,102 @@ def test_language_obligations():
         "resource.compact_json_size",
         "edge.streaming_receipt_equiv",
     } <= {p.name for p in proofs}
+
+
+def test_backend_policy_against_live_entry_point(monkeypatch, tmp_path):
+    """Run the same Z3 policy check with both actual Robot.run exits observed."""
+    from types import SimpleNamespace
+
+    from formal.strict_expressions import backend_selection
+    from pymybot.actions import ActionRunner
+    from pymybot.compiler import backend
+    from pymybot.robot import Robot
+
+    robot = Robot("", module_paths=[tmp_path])
+    robot.state = "Active"
+
+    def prepare(*args, compat, **kwargs):
+        assert compat is False
+        return SimpleNamespace(matrices=(), run=lambda runner: "llvm")
+
+    monkeypatch.setattr(backend, "prepare", prepare)
+    monkeypatch.setattr(ActionRunner, "run", lambda *args: "interpreter")
+
+    def probe(request, ready):
+        monkeypatch.setattr(backend, "llvm_available", lambda: ready)
+        return robot.run("", backend=request)
+
+    assert next(backend_selection(probe)).status == "unsat"
+    monkeypatch.setattr(backend, "llvm_available", lambda: True)
+    assert robot.run("") == "llvm"
+
+    def reject(*args, **kwargs):
+        raise ScriptError("compile rejected")
+
+    monkeypatch.setattr(backend, "prepare", reject)
+    with pytest.raises(ScriptError, match="compile rejected"):
+        robot.run("")
+
+
+def test_strict_backend_fallback_mutation(monkeypatch):
+    from formal.strict_expressions import backend_selection
+    from pymybot import robot
+
+    select = robot._select_backend
+    monkeypatch.setattr(robot, "_select_backend", lambda mode, ready: select("auto" if mode == "llvm" else mode, ready))
+    with pytest.raises(VerificationError, match="strict_backend: sat; counterexample"):
+        list(backend_selection())
+
+
+def test_literal_and_precedence_mutations(monkeypatch):
+    from formal.strict_expressions import boolean_literals, comparator_hierarchy, hexadecimal_literals
+    from pymybot import expr
+
+    monkeypatch.setitem(expr._BOOLEANS, "false", True)
+    with pytest.raises(VerificationError, match="boolean_literals: sat; counterexample"):
+        list(boolean_literals())
+    monkeypatch.setitem(expr._PRECEDENCE, "==", expr._PRECEDENCE["<"])
+    with pytest.raises(VerificationError, match="comparator_hierarchy: sat; counterexample"):
+        list(comparator_hierarchy())
+    parse = expr._Parser.parse
+
+    def flush_subnormal(self, *args, **kwargs):
+        if self.text == "0x1p-1074":
+            self.pos = len(self.text)
+            return "literal", 0.0
+        return parse(self, *args, **kwargs)
+
+    monkeypatch.setattr(expr._Parser, "parse", flush_subnormal)
+    with pytest.raises(VerificationError, match="hex_binary64: sat; counterexample"):
+        list(hexadecimal_literals())
+
+
+def test_plus_conversion_and_budget_mutations(monkeypatch):
+    from formal.strict_expressions import addition
+    from pymybot import expr
+
+    render = expr.render
+    monkeypatch.setattr(expr, "render", lambda x: str(x) if isinstance(x, bool) else render(x))
+    with pytest.raises(VerificationError, match="plus_conversion: sat; counterexample"):
+        list(addition())
+    monkeypatch.setattr(expr, "render", render)
+    monkeypatch.setattr(expr, "_concat_fits", lambda left, right: left + right < 8 * 1024 * 1024)
+    with pytest.raises(VerificationError, match="concat_bytes: sat; counterexample"):
+        list(addition())
+
+
+def test_strict_unary_mutations(monkeypatch):
+    from formal import strict_expressions
+    from pymybot import expr
+    from pymybot.compiler.expr_ir import lower_values
+
+    with monkeypatch.context() as context:
+        context.setattr(strict_expressions, "lower_values", lambda s, compat: lower_values(s, compat=True))
+        with pytest.raises(VerificationError, match="expression.strict_unary: sat; counterexample"):
+            list(strict_expressions.strict_prefixes())
+    monkeypatch.setattr(expr._Parser, "operator", lambda self: None)
+    with pytest.raises(VerificationError, match="resource.strict_unary: sat; counterexample"):
+        list(strict_expressions.strict_prefixes())
 
 
 def test_production_type_table_mutation(monkeypatch):
@@ -232,6 +336,79 @@ def _llvm_candidate(source, opt=2):
     p = compile_script(source)
     module = build_module(p, opt=opt)
     return p, module, binding
+
+
+@pytest.mark.parametrize("level", range(4))
+def test_strict_literals_and_mixed_comparisons_in_optimized_ir(level):
+    pytest.importorskip("llvmlite.binding")
+    from formal.verify_llvm import verify_llvm
+    from pymybot.compiler.llvm_ir import build_module
+
+    script = (
+        "@if(true&&a<b==c>d||false)\nprobe.phase probe.note;\n"
+        '$(0x1p-1074+0x1.8p1) $("alarm="+false);\n@\n'
+        "@if(!false)\nprobe.phase;\n$(0x1p-1074);\n@"
+    )
+    program = lower(parse_matrices(script), compat=False)
+    proofs = verify_program(program) + verify_llvm(program, build_module(program, opt=level))
+    assert {"cir.expression_graphs", "cir.constant_folds", "cir.hex_literals", "llvm.ssa_refinement"} <= {
+        p.name for p in proofs
+    }
+    assert all(p.status == "unsat" for p in proofs)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "@Action\na.$(0X.8P+1); 2;\n@",
+        "@Action\na.capture; $s[(0x1)]=v;\n@",
+        "@Vars\nname value; v $(-((0x1p-1074)));\n@\n@Action\na.p; $(v);\n@",
+        "@Action\na.p; $(0x1.00000000000008" + "0" * 5000 + "1p0);\n@",
+        "@Action\na.p; $(0x1p-" + "9" * 5000 + ");\n@",
+        "@Action\na.p; $(0x0p+" + "9" * 5000 + ");\n@",
+    ],
+    ids=["header", "capture", "initializer", "sticky-round-up", "deep-underflow", "zero"],
+)
+def test_hexadecimal_source_spans(script):
+    proofs = verify_program(lower(parse_matrices(script), compat=False))
+    assert "cir.hex_literals" in {p.name for p in proofs}
+
+
+def test_cir_rejects_common_parser_and_lowering_hex_error(monkeypatch):
+    from pymybot import expr
+
+    parse = expr.parse_number
+    token = "0x1.000000000000080000001p0"
+    # The AST and the CIR agree on the wrong value. The trailing nonzero
+    # bit should make this round up instead of going to the even neighbor.
+    monkeypatch.setattr(expr, "parse_number", lambda text: 1.0 if text == token else parse(text))
+    with pytest.raises(VerificationError, match="cir.hex_literals: sat; counterexample"):
+        verify_program(compile_script(f"@Action\na.p; $({token});\n@"))
+
+
+@pytest.mark.parametrize("payload", [False, 1])
+def test_cir_boolean_mutations(monkeypatch, payload):
+    from pymybot.compiler import cir
+    from pymybot.compiler.expr_ir import Values
+
+    monkeypatch.setattr(cir, "lower_values", lambda body, compat: Values((("BOOL", payload),)))
+    expected = "invalid BOOL payload" if type(payload) is int else "expression_graphs: sat; counterexample"
+    with pytest.raises(VerificationError, match=expected):
+        verify_program(compile_script("@if(true)\na.p; 1;\n@"))
+
+
+def test_postopt_false_boolean_result_mutation():
+    pytest.importorskip("llvmlite.binding")
+    from formal.verify_llvm import verify_llvm
+
+    program, module, llvm = _llvm_candidate("@if(!false)\na.p; 1;\n@")
+    body = str(module.get_function("mt_ssa_0"))
+    damaged = body.replace("store double 1.000000e+00,", "store double 0.000000e+00,")
+    assert body != damaged
+    candidate = llvm.parse_assembly(str(module).replace(body, damaged))
+    candidate.verify()
+    with pytest.raises(VerificationError, match="llvm.ssa_refinement: sat; counterexample"):
+        verify_llvm(program, candidate)
 
 
 @pytest.mark.parametrize("level", range(4))

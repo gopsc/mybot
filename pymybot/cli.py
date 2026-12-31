@@ -402,7 +402,8 @@ def parser():
             command.add_argument("--stats", action="store_true", help="include lowering counts and proof names in stdout JSON")
             command.add_argument("-o", "--output", help="output file (defaults to input with format suffix)")
         if name == "run":
-            command.add_argument("--backend", choices=("auto", "interpreter", "llvm"), default="auto")
+            command.add_argument("--backend", choices=("auto", "interpreter", "llvm"), default="llvm",
+                                 help="MT execution backend (default: strict llvm, auto allows availability fallback)")
         if name in {"run", "agent"}:
             schedule = command.add_argument_group("MT Parallel (operator settings for action scripts)")
             schedule.add_argument("--parallel-depth", choices=("shared", "path"),
@@ -1384,7 +1385,7 @@ def execute(args, stop):
         robot.active()
         if args.command == "run":
             return {"outputs": robot.run(action, base_dir=str(base_dir), vars=bindings, timeout=args.timeout,
-                                         backend=getattr(args, "backend", "auto"),
+                                         backend=getattr(args, "backend", "llvm"),
                                          parallel_depth=args.parallel_depth or "shared",
                                          parallel_yield=args.parallel_yield or "row",
                                          parallel_wait=args.parallel_wait or "blocking")}

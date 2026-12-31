@@ -17,6 +17,7 @@ _BINARY = {"+": "ADD_OR_CONCAT", "-": "SUB_F64", "*": "MUL_F64", "/": "DIV_F64",
 _UNARY = {"positive": "POS_F64", "negate": "NEG_F64", "not": "NOT_BOOL"}
 _BINARY_TREE = {value: key for key, value in _BINARY.items()}
 _UNARY_TREE = {value: key for key, value in _UNARY.items()}
+_LITERAL = {float: "F64", str: "TEXT", bool: "BOOL"}
 
 
 @dataclass(frozen=True)
@@ -31,7 +32,7 @@ class Values:
         for node in postorder(root):
             op = node[0]
             if op == "literal":
-                row = ("TEXT" if isinstance(node[1], str) else "F64", node[1])
+                row = (_LITERAL[type(node[1])], node[1])
             elif op == "variable":
                 row = ("READ", node[1])
             elif op == "field":
@@ -50,7 +51,7 @@ class Values:
         for op, *args in self.registers:
             if op == "ERROR":
                 raise ScriptError(args[0])
-            if op in {"TEXT", "F64"}:
+            if op in _LITERAL.values():
                 node = ("literal", args[0])
             elif op == "READ":
                 node = ("variable", args[0])

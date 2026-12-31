@@ -38,13 +38,14 @@ dependencies = [
 mujoco = ["mujoco>=3.3,<5"]
 compiler = ["llvmlite>=0.46,<0.51"]
 formal = ["z3-solver>=4.13,<6"]
-gui = ["PySide6>=6.10,<7"]
-test = ["pytest>=9.1.1,<10", "ruff>=0.17,<1", "PySide6>=6.10,<7"]
+gui = ["pymybot[compiler]", "PySide6>=6.10,<7"]
+test = ["pymybot[compiler]", "pytest>=9.1.1,<10", "ruff>=0.17,<1", "PySide6>=6.10,<7"]
 camera = ["av>=19.0.2,<20"]
 web = ["httpx>=0.28,<1", "beautifulsoup4>=4.12,<5"]
 # MCP 2 renamed the low-level Server API; the server targets the 1.x contract.
-mcp = ["mcp>=1.30,<3"]
+mcp = ["pymybot[compiler]", "mcp>=1.30,<3"]
 agent = [
+  "pymybot[compiler]",
   "pydantic-ai-slim[openai,anthropic,mcp]>=2.61,<3",
   "anthropic>=2.3,<3",
   # fastmcp-slim 4 requires mcp>=2.3, which renamed the low-level Server API used

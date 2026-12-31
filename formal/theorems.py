@@ -24,8 +24,8 @@ ADD, SUB, MUL, DIV, MOD, ORDER, EQUAL, LOGICAL, NEG, NOT, PARAM, COND, REFARG = 
 def expression_types():
     op, a, b = z.Ints("operator lhs_type rhs_type")
     numbers = z.And(a == NUM, b == NUM)
-    concat = z.And(among(a, [TXT, NUM]), among(b, [TXT, NUM]), z.Or(a == TXT, b == TXT))
     scalar = among(a, [NUM, TXT, BOOL])
+    concat = z.And(scalar, among(b, [NUM, TXT, BOOL]), z.Or(a == TXT, b == TXT))
 
     # Typing judgments state operand premises for each possible result.
     numeric_judgment = z.Or(z.And(among(op, [ADD, SUB, MUL, DIV, MOD]), numbers),
@@ -41,7 +41,7 @@ def expression_types():
 
     # Checked evaluator dispatch, organized by operation rather than by result.
     entries = [
-        (ADD, z.If(z.Or(a == TXT, b == TXT), z.If(concat, TXT, ERR), z.If(numbers, NUM, ERR))),
+        (ADD, z.If(numbers, NUM, z.If(z.Or(z.And(a == TXT, b <= BOOL), z.And(b == TXT, a <= BOOL)), TXT, ERR))),
         (SUB, z.If(numbers, NUM, ERR)), (MUL, z.If(numbers, NUM, ERR)),
         (DIV, z.If(numbers, NUM, ERR)), (MOD, z.If(numbers, NUM, ERR)),
         (ORDER, z.If(numbers, BOOL, ERR)), (EQUAL, z.If(z.And(scalar, a == b), BOOL, ERR)),
