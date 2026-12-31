@@ -23,6 +23,8 @@ SDIST_REQUIRED_FILES = (
     "docs/config.toml.example", "docs/dnfs.toml.example", "docs/sim-world-spec.example.toml",
     "demos/gain_workcells/register.mt", "demos/gain_workcells/wrist.mt", "demos/gain_workcells/robot.sql",
     "demos/gain_workcells/modules/WebPress.py", "demos/gain_workcells/modules/DrillWrist.py",
+    "demos/industrial_mt/verify_industrial_suite.py", "tools/bench_industrial_mt.py",
+    "tests/graph_edge_host.py", "demos/sim_spider/modules/Motion.py", "demos/sim_spider/modules/Steer.py",
     "demos/claw_world.toml", "demos/claw_block.toml",
     "demos/mujoco_collision_world.toml", "demos/collision_push.mt",
     "demos/sim_spider/spider_world.toml", "demos/sim_spider/spider_sim.sql",
@@ -73,7 +75,10 @@ def verify_sdist(path):
     """Check the offline examples and test data from the actual source archive."""
     with tarfile.open(path, "r:gz") as archive:
         files = {member.name.partition("/")[2] for member in archive if member.isfile()}
-    missing = sorted(set(SDIST_REQUIRED_FILES) - files)
+    root = Path(__file__).resolve().parents[1]
+    industrial = {p.relative_to(root).as_posix() for p in (root / "demos/industrial_mt").rglob("*")
+                  if p.suffix in {".mt", ".py", ".sql", ".toml", ".md"}}
+    missing = sorted((set(SDIST_REQUIRED_FILES) | industrial) - files)
     require(not missing, f"Source distribution is missing required files: {', '.join(missing)}")
 
 
