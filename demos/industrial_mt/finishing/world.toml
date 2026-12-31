@@ -1,0 +1,85 @@
+spec_version = 1
+name = "deburring"
+seed = 20261120
+dt = 0.02
+joints = []
+
+[physics]
+backend = "mujoco"
+model = "cartesian_wrist"
+up_axis = "z"
+gravity = 9.81
+friction = 0.25
+substep_hz = 1000
+max_torque = 3
+
+# First point on the programmed ZYX trajectory, metres and radians.
+[state]
+x = 0.055
+y = 0.0
+z = 0.055
+yaw = 2.9321531433504737
+pitch = 0.020389896722832864
+roll = 0.06981317007977318
+
+[[devices]]
+id = "root"
+type = "quat_imu"
+bus = "i2c"
+path = "sim://wrist"
+address = 0x10
+signature = [1, 0, 0, 0]
+sensor_index = 0
+noise_deg = 1
+flip_probability = 0.015
+
+[[devices]]
+id = "a"
+type = "quat_imu"
+bus = "i2c"
+path = "sim://wrist"
+address = 0x11
+signature = [0, 1, 0, 0]
+sensor_index = 1
+noise_deg = 2
+flip_probability = 0.035
+
+[[devices]]
+id = "b"
+type = "quat_imu"
+bus = "i2c"
+path = "sim://wrist"
+address = 0x12
+signature = [0, 0, 1, 0]
+sensor_index = 2
+noise_deg = 4
+flip_probability = 0.060
+
+# Evaluation only. Truth never enters the estimator or the control law.
+[[devices]]
+id = "truth"
+type = "quat_imu"
+bus = "i2c"
+path = "sim://wrist"
+address = 0x13
+
+[[devices]]
+id = "force"
+type = "force_sensor"
+bus = "i2c"
+path = "sim://wrist"
+address = 0x14
+
+[[devices]]
+id = "motors"
+type = "wrist_torque"
+bus = "i2c"
+path = "sim://wrist"
+address = 0x15
+
+[[devices]]
+id = "clock"
+type = "sim_clock"
+bus = "i2c"
+path = "sim://wrist"
+address = 0x16

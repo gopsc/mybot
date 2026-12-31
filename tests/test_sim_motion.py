@@ -200,12 +200,14 @@ def test_spider_and_formation_motion_device_inventory():
         text = path.read_text(encoding="utf-8")
         if 'type = "motion"' in text or "type = 'motion'" in text:
             declared.append(path.relative_to(ROOT / "demos").as_posix())
-    assert declared == ["sim_formation/formation_world.toml", "sim_spider/spider_world.toml"]
-    formation = load_world_spec(ROOT / "demos" / declared[0])
-    assert [(d.id, d.path, d.address) for d in formation.devices if d.type == "motion"] == [
-        ("motion_east", "sim://formation", 0x40),
-        ("motion_northwest", "sim://formation", 0x41),
-        ("motion_southwest", "sim://formation", 0x42)]
+    assert declared == ["industrial_mt/fleet/world.toml", "sim_formation/formation_world.toml",
+                        "sim_spider/spider_world.toml"]
+    for path in declared[:2]:
+        formation = load_world_spec(ROOT / "demos" / path)
+        assert [(d.id, d.path, d.address) for d in formation.devices if d.type == "motion"] == [
+            ("motion_east", "sim://formation", 0x40),
+            ("motion_northwest", "sim://formation", 0x41),
+            ("motion_southwest", "sim://formation", 0x42)]
     # Worlds that use the spider as their primary model inherit that single
     # device; hero_world keeps it on its structured child instance only.
     for entry in ("multi_model_world.toml", "weather_world.toml", "claw_world.toml"):
@@ -216,3 +218,39 @@ def test_spider_and_formation_motion_device_inventory():
     assert all(device.type != "motion" for device in hero.devices)
     spider = load_world_spec(ROOT / "demos" / "sim_spider" / "spider_world.toml")
     assert [device.type for device in spider.devices if device.id == "motion"] == ["motion"]
+
+
+def test_fleet_uses_distinct_free_joints_in_one_solver():
+    import struct
+
+    pytest.importorskip("mujoco")
+    root = ROOT / "demos/industrial_mt/fleet"
+    rig = build_rig_from_spec(load_world_spec(root / "world.toml"))
+    assert not rig.world.instance_worlds
+    path = "sim://formation"
+    motor = rig.device("i2c", 0x41, path)
+    assert not motor.i2c_write(0x41, [0x48, *_enc(1)])
+    assert motor.i2c_write(0x41, [0x42, *_enc(0.3)])
+    # The northwest vehicle starts at +40 degrees. Read back body-frame axes.
+    assert motor.i2c_read(0x41, 4) == _enc(0.3) + _enc(0)
+    assert motor.i2c_write(0x41, [0x44, *_enc(-0.08)])
+    assert motor.i2c_read(0x41, 4) == _enc(0.3) + _enc(-0.08)
+    assert motor.i2c_write(0x41, [0x44, *_enc(0)])
+    initial = rig.snapshot()["instance_poses"]
+    for _ in range(8):
+        assert rig.device("i2c", 0x20, path).i2c_write(0x20, [1])
+    actual = rig.snapshot()["instance_poses"]
+    for index, name in enumerate(("east", "northwest", "southwest")):
+        sensor = rig.device("i2c", 0x30 + index, path)
+        x, y, z, _ = struct.unpack(">4h", bytes(sensor.i2c_read(0x30 + index, 8)))
+        position = actual[name]["position"]
+        assert (x/1000, y/1000, z/1000) == pytest.approx(position, abs=0.00051)
+        distance = math.dist(initial[name]["position"], position)
+        assert distance == pytest.approx(0.12 if index == 1 else 0, abs=0.005)
+
+
+def test_fleet_rejects_static_drive_target():
+    root = ROOT / "demos/industrial_mt/fleet"
+    source = (root / "world.toml").read_text(encoding="utf-8")
+    with pytest.raises(WorldSpecError, match="dynamic body"):
+        parse_world_spec(source, model_resolver=lambda p: (root / p).read_text().replace('"dynamic"', '"static"'))

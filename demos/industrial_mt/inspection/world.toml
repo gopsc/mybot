@@ -1,0 +1,39 @@
+spec_version = 1
+name = "quality"
+seed = 101
+dt = 0.02
+joints = []
+
+[physics]
+backend = "mujoco"
+model = "cartesian_wrist"
+up_axis = "z"
+friction = 0.25
+substep_hz = 1000
+max_torque = 3
+
+[state]
+x = 0
+y = 0
+z = 0.03
+
+[[devices]]
+id = "load"
+type = "force_sensor"
+bus = "i2c"
+path = "sim://gauge"
+address = 0x14
+
+[[devices]]
+id = "pad"
+type = "wrist_torque"
+bus = "i2c"
+path = "sim://gauge"
+address = 0x15
+
+[[devices]]
+id = "clock"
+type = "sim_clock"
+bus = "i2c"
+path = "sim://gauge"
+address = 0x16
