@@ -18,12 +18,15 @@ import tempfile
 ASSET_SUFFIXES = {"modules": (".lua", ".py"), "robots": (".sql",), "scripts": (".mt",),
                   "skills": (".md",), "prompts": (".md", ".json")}
 GUI_ASSETS = ("gui/assets/logo.svg", "gui/assets/robot_scene.qml")
+SOURCE = Path(__file__).resolve().parents[1]
 SDIST_REQUIRED_FILES = (
     *(f"pymybot/{path}" for path in GUI_ASSETS),
     "docs/config.toml.example", "docs/dnfs.toml.example", "docs/sim-world-spec.example.toml",
     "demos/gain_workcells/register.mt", "demos/gain_workcells/wrist.mt", "demos/gain_workcells/robot.sql",
     "demos/gain_workcells/modules/WebPress.py", "demos/gain_workcells/modules/DrillWrist.py",
-    "demos/industrial_mt/verify_industrial_suite.py", "tools/bench_industrial_mt.py",
+    *(p.relative_to(SOURCE).as_posix() for p in sorted((SOURCE / "demos/industrial_mt").rglob("*"))
+      if p.suffix in {".mt", ".py", ".sql", ".toml", ".md"}),
+    "tools/bench_industrial_mt.py",
     "tests/graph_edge_host.py", "demos/sim_spider/modules/Motion.py", "demos/sim_spider/modules/Steer.py",
     "demos/claw_world.toml", "demos/claw_block.toml",
     "demos/mujoco_collision_world.toml", "demos/collision_push.mt",
@@ -75,10 +78,7 @@ def verify_sdist(path):
     """Check the offline examples and test data from the actual source archive."""
     with tarfile.open(path, "r:gz") as archive:
         files = {member.name.partition("/")[2] for member in archive if member.isfile()}
-    root = Path(__file__).resolve().parents[1]
-    industrial = {p.relative_to(root).as_posix() for p in (root / "demos/industrial_mt").rglob("*")
-                  if p.suffix in {".mt", ".py", ".sql", ".toml", ".md"}}
-    missing = sorted((set(SDIST_REQUIRED_FILES) | industrial) - files)
+    missing = sorted(set(SDIST_REQUIRED_FILES) - files)
     require(not missing, f"Source distribution is missing required files: {', '.join(missing)}")
 
 
