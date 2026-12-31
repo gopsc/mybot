@@ -1,6 +1,6 @@
 # LLVM 仿真结果
 
-[English](gain-simulations.md) · [原始计时、哈希与指标](gain-simulations.json) · [测试程序](../../tools/bench_gain_simulations.py)
+[English](gain-simulations.md) · [原始计时、哈希与指标](gain-simulations.json) · [测试程序](../../tools/bench_gain_simulations.py) · [34 个工业仿真](industrial-mt.zh-CN.md)
 
 四个闭环仿真在解释器、LLVM JIT 和从 LLVM IR 文件生成的本机程序上得到相同的数值结果。
 缓存编译结果后，四个场景的 JIT 中位耗时都缩短了。首次 JIT 编译加执行均比单次解释执行耗时更长。

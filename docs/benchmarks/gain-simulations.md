@@ -1,6 +1,6 @@
 # LLVM simulation results
 
-[简体中文](gain-simulations.zh-CN.md) · [Raw times, hashes and metrics](gain-simulations.json) · [Runner](../../tools/bench_gain_simulations.py)
+[简体中文](gain-simulations.zh-CN.md) · [Raw times, hashes and metrics](gain-simulations.json) · [Runner](../../tools/bench_gain_simulations.py) · [34 industrial simulations](industrial-mt.md)
 
 The four closed-loop simulations produced identical numerical results across the interpreter,
 LLVM JIT and native code built from serialized LLVM IR. Warm JIT reduced the median time

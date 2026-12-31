@@ -13,6 +13,11 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Concatenation with text renders booleans in lowercase on all three runtimes.
 - Eight new Z3 checks cover the execution policy, literals, operators and limits.
   Two weighted gain-graph simulations model print registration and drilling alignment.
+- [Ten MuJoCo workcells](demos/industrial_mt/README.md) exercise 34 MT programs,
+  including 14 fault or recovery cases. The [benchmark](docs/benchmarks/industrial-mt.md)
+  compares interpreter, JIT and standalone execution from verified LLVM IR.
+  Multiple mobile bodies can share one MuJoCo world with independent motion and
+  pose registers. Motion readback now accounts for the vehicle heading.
 
 - `pymybot mcp --transport http --host ADDR --port PORT` serves the standard MCP
   Streamable HTTP transport at `/mcp` (default `127.0.0.1:8765`); stdio remains
