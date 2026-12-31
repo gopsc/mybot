@@ -1,0 +1,15 @@
+spec_version = 1
+name = "agv"
+joints = []
+
+[physics.rigid_body]
+motion = "dynamic"
+shape = "box"
+size = [0.16, 0.06, 0.10]
+mass = 1.2
+friction = 0.15
+
+[view.body]
+primitive = "cube"
+scale = [1.6, 0.6, 1.0]
+color = "sky"

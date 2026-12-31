@@ -56,7 +56,7 @@ def _digest(data):
 
 
 def schema_digest(tables):
-    schema = [(key, matrix.rows, getattr(matrix, "column_types", None)) for key, matrix in sorted(tables.items())]
+    schema = [(key, matrix.rows, getattr(matrix, "column_types", None)) for key, matrix in sorted((tables or {}).items())]
     public = public_definitions(tables)
     if public:
         from dataclasses import asdict
@@ -71,7 +71,7 @@ def _compiler_version():
     # Editable installs must also invalidate bitcode after lowering/ABI changes.
     root = Path(__file__).parent
     digest = sha256(llvmlite.__version__.encode())
-    for path in sorted(root.glob("*.py")):
+    for path in [*sorted(root.glob("*.py")), root.parent / "expr.py"]:
         digest.update(path.read_bytes())
     return digest.hexdigest()
 
@@ -146,8 +146,8 @@ def _jit(program, key, cache_dir):
                       key.parallel_depth, key.parallel_yield, key.parallel_wait)
 
 
-def prepare(script, tables, base_dir=".", bindings=None, *, opt=2, compat=True, fuse_tables=True,
-            cache=CACHE, cache_dir=None, parallel_depth="shared", parallel_yield="row", parallel_wait="blocking"):
+def prepare(script, tables, base_dir=".", bindings=None, *, opt=2, compat=False, fuse_tables=True,
+            cache=CACHE, cache_dir=None, live_scalars=None, parallel_depth="shared", parallel_yield="row", parallel_wait="blocking"):
     """Reuse a compiled image only while every expanded input still matches its digest."""
     from ..actions import check_parallel_depth, check_parallel_wait, check_parallel_yield
     check_parallel_wait(parallel_wait)
@@ -161,22 +161,20 @@ def prepare(script, tables, base_dir=".", bindings=None, *, opt=2, compat=True, 
     triple = llvm.get_process_triple()
     schema = schema_digest(tables)
     public = public_definitions(tables)
-    source = (sha256(script.encode("utf-8")).hexdigest(), schema, triple, opt, compat, fuse_tables, ABI_VERSION, parallel_depth, parallel_yield, parallel_wait)
+    # Strict admission depends on session types and computed headers even
+    # without includes. Reuse the same image only after checking new bindings.
+    try:
+        binding_digest = _digest((sorted((bindings or {}).items()), live_scalars))
+    except (TypeError, ValueError) as exc:
+        raise ScriptError("Invalid session bindings") from exc
+    source = (sha256(script.encode("utf-8")).hexdigest(), schema, triple, opt, compat, fuse_tables,
+              ABI_VERSION, parallel_depth, parallel_yield, parallel_wait, binding_digest)
     with cache.lock:
-        existing = cache.lookup(cache.aliases.get(source))
-        if existing is not None:
-            return existing
-        # Bindings select dynamic Include/Merge paths. A standalone script may
-        # receive arbitrary run bindings, independently of the compiled image.
-        try:
-            expanded_source = (source, _digest(sorted((bindings or {}).items())))
-        except (TypeError, ValueError):
-            expanded_source = None
-        manifest = cache.aliases.get(expanded_source)
+        manifest = cache.aliases.get(source)
         if manifest is not None:
             key, files = manifest
             existing = cache.lookup(key)
-            if existing is not None and FileInputs(Path(base_dir)).matches(files):
+            if existing is not None and (files is None or FileInputs(Path(base_dir)).matches(files)):
                 return existing
         inputs = None
 
@@ -190,10 +188,11 @@ def prepare(script, tables, base_dir=".", bindings=None, *, opt=2, compat=True, 
         matrices = with_public_reflexes(matrices, public)
         program = lower(matrices, compat=compat)
         from .sema import check_matrices
-        # Live execution must retain effects before a reached error. Strict
-        # callers request admission up front. Fusion requires static admission.
+        # Only the opt-in legacy dialect defers admission errors to dispatch.
+        # Fusion requires static admission in either dialect.
         try:
-            check_matrices(matrices, tables or None, compat=compat)
+            check_matrices(matrices, tables if live_scalars is not None else tables or None,
+                           bindings, compat=compat, live_scalars=live_scalars)
         except ScriptError:
             if not compat:
                 raise
@@ -204,10 +203,7 @@ def prepare(script, tables, base_dir=".", bindings=None, *, opt=2, compat=True, 
             directory = os.environ.get("PYMYBOT_MT_CACHE") if cache_dir is None else cache_dir
             artifact = _jit(program, key, directory)
             cache.remember(key, artifact)
-        if inputs is None:
-            cache.alias(source, key)
-        elif expanded_source is not None:
-            cache.alias(expanded_source, (key, tuple(inputs.files)))
+        cache.alias(source, (key, None if inputs is None else tuple(inputs.files)))
         return artifact
 
 

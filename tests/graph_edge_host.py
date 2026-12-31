@@ -10,6 +10,7 @@ import pytest
 from pymybot.compiler.backend import emit
 from pymybot.include import expand_includes
 from pymybot.matrix import parse_matrices
+from pymybot.security import dumps
 from pymybot.sql import load_structure
 
 
@@ -22,7 +23,7 @@ _HOST = r"""
 
 static int32_t play(void *ud, const char *dev, size_t count, const mt_edge_param *params, mt_receipt *r) {
     (void)ud;
-    static char buffer[8192];
+    static char buffer[8 * 1024 * 1024 + 2]; /* Full JSON receipt, LF and NUL. */
     printf("D %s", dev);
     for (size_t i = 0; i < count; ++i) {
         mt_edge_value v = params[i].value;
@@ -42,8 +43,7 @@ static int32_t play(void *ud, const char *dev, size_t count, const mt_edge_param
 }
 static void output(void *ud, const char *text, size_t size, int echo) {
     (void)ud;
-    (void)echo;
-    printf("R ");
+    fputs(echo ? "E " : "R ", stdout);
     fwrite(text, 1, size, stdout);
     putchar('\n');
 }
@@ -70,6 +70,11 @@ def build_edge(folder, demo, program, sql):
     obj = folder / "demo.o"
     parsed = expand_includes(parse_matrices(program), demo)
     emit(parsed, load_structure(sql.read_text(encoding="utf-8"), base_dir=demo), {}, output=obj, kind="obj", opt=2)
+    return link_edge(folder, obj)
+
+
+def link_edge(folder, obj):
+    """Link an emitted MT object with the live simulation HAL."""
     (folder / "host.c").write_text(_HOST, encoding="utf-8")
     exe = folder / "edge"
     subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *sorted(folder.glob("*.c")),
@@ -78,21 +83,31 @@ def build_edge(folder, demo, program, sql):
 
 
 def edge_run(binary, robot, driver, *options):
+    with robot as bot:
+        return edge_run_active(binary, bot, driver, *options)
+
+
+def edge_run_active(binary, bot, driver=None, *options):
+    """Run on an active simulation. Omit driver for a multi-device structure."""
     output = []
-    with robot as bot, subprocess.Popen([binary, *options], stdin=subprocess.PIPE,
-                                          stdout=subprocess.PIPE, text=True) as process:
+    with subprocess.Popen([binary, *options], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
         try:
             for line in process.stdout:
                 if line.startswith("R "):
                     output.append(json.loads(line[2:]))
                     continue
+                if line.startswith("E "):
+                    print(line[2:], end="", flush=True)
+                    continue
                 tag, device, *pairs = line.split()
-                assert tag == "D" and device == driver
+                assert tag == "D" and (driver is None or device == driver)
                 args = {key: (float(raw[1:]) if raw[0] == "n" else bytes.fromhex(raw[1:]).decode())
                         for key, raw in zip(pairs[::2], pairs[1::2], strict=True)}
                 result = bot.registry.require(device).play(args)
-                print(json.dumps(result, separators=(",", ":")), file=process.stdin, flush=True)
-            assert process.wait(timeout=10) == 0
+                print(dumps(result), file=process.stdin, flush=True)
+            if process.wait(timeout=10):
+                raise subprocess.CalledProcessError(process.returncode, process.args)
         finally:
             if process.poll() is None:
                 process.kill()

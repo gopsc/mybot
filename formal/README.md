@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md) · [Formal Specification](../docs/mt-formal-spec.md) · [Native Runtime ABI](../docs/mt-runtime-abi.md)
 
 The `formal/` package uses **Z3** (`z3-solver`) to verify two layers of correctness:
-1. **46 language-level safety obligations** that hold across the `.mt` language semantics and optimization passes.
+1. **54 language-level safety obligations** that hold across the `.mt` language semantics and optimization passes.
 2. **Per-compilation translation validation** (`pymybot compile --verify-z3`) that verifies both the emitted **MT-CIR** and the **post-`-O2` optimized LLVM IR** for a specific robot action script.
 
 ---
@@ -13,7 +13,7 @@ The `formal/` package uses **Z3** (`z3-solver`) to verify two layers of correctn
 ```sh
 python -m pip install -e ".[compiler,formal]"
 
-# Run all 46 language-level Z3 proofs
+# Run all 54 language-level Z3 proofs
 python -m formal.run_proofs
 
 # Run positive + negative mutation tests
@@ -31,12 +31,17 @@ Every verification condition runs a **two-stage refutation check** with a 30-sec
 
 ---
 
-## 1. Language-Level Obligations (`46` Proofs)
+## 1. Language-Level Obligations (`54` Proofs)
 
-Implemented in [`theorems.py`](theorems.py) and [`scheduler.py`](scheduler.py):
+The proofs live in [`theorems.py`](theorems.py), [`strict_expressions.py`](strict_expressions.py), [`scheduler.py`](scheduler.py) and [`graph_theorems.py`](graph_theorems.py).
 
 | Category | Proof Names | What Is Proven |
 | --- | --- | --- |
+| **Backend selection (1)** | `execution.strict_backend` | Uses the `Robot.run` signature and production selection function. With LLVM unavailable, the default and explicit `llvm` fail. Only `auto` falls back. A test repeats the proof at the live entry point with instrumented compiler and interpreter exits and checks that `compat=False` reaches the compiler. |
+| **Boolean literals and precedence (2)** | `expression.boolean_literals`, `expression.comparator_hierarchy` | Checks both literal values, the CIR `BOOL` tag, and all short-circuit read traces for a literal on the left. Symbolically evaluates all 32 combinations of ordering, equality and ordering in parsed guards, with and without spaces, for any four finite binary64 inputs. |
+| **Hexadecimal conversion (1)** | `expression.hex_binary64` | Compares matrix and expression parsing against independently specified dyadic values rounded by Z3. The 33 signed cases include ties, subnormals, negative zero, maximum finite magnitude and overflow. Each compilation also checks its own expression tokens below. |
+| **Addition and concatenation (2)** | `expression.plus_conversion`, `resource.concat_bytes` | Checks 100 ordered pairs spanning all six tags, including numeric overflow, `.15g`, lowercase Boolean text and rejected operands. Proves the production guard matches the 8 MiB limit for arbitrary nonnegative UTF-8 byte lengths. |
+| **Strict unary operators (2)** | `expression.strict_unary`, `resource.strict_unary` | Checks strict expression and reference defaults, right-to-left opcode order and tag requirements for each single and paired prefix. Checks a parser step for each prefix at every incoming operator count from 0 through 512. |
 | **Expression Types (2)** | `expression.preservation`, `expression.frontend_table` | Checked primitive dispatch matches the typing judgment across all 6 tags (`N/T/B/O/A/Z`) and sink contexts; directly verifies production [`operator_type()`](../pymybot/compiler/types.py) across every concrete spelling and operand tag pair. |
 | **IEEE-754 Binary64 & `fmod` (6)** | `float64.guard`, `float64.divisor`, `float64.division`, `float64.dispatch_sink`, `float64.struct_sink`, `fmod.truncating_remainder` | Using Z3 `FPSort(11, 53)` (round-to-nearest-even): ordered bounds `[-DBL_MAX, +DBL_MAX]` accept *all and only* finite floats; divisor checks reject both `±0.0`; guarded writes preserve finite leaves at dispatch and `@Struct` sinks; exact Real refinement of truncating `fmod`. |
 | **Registry, Scope & `@Reflex` (4)** | `registry.protected_write`, `registry.protected_absorb`, `scope.exact_restoration`, `reflex.confinement` | Protected `flow_refs` and non-scalar hardware/daemons cannot be overwritten or shadowed; block exit restores *exact* declared names while preserving outer captures; `@Reflex` exit pops the entire caller store (even after `@Struct` mutations) with only explicit outer capture able to write `sink.last`. |
@@ -58,7 +63,8 @@ Implemented in [`theorems.py`](theorems.py) and [`scheduler.py`](scheduler.py):
 | `cir.budget_cycles` | Removes checked vertices from the CIR CFG (including `@while`, table loops, `@Parallel`, and overapproximated `@Reflex` calls) and proves no cycle remains. |
 | `cir.row_atomicity` | Proves every `EVAL_*` / `PARAM_SET` / capture-index freeze in every row strictly precedes every `DISPATCH_DEVICE` / `CAPTURE_APPLY`. |
 | `cir.row_and_branch_refinement` | Reconstructs structural control flow, headers, activation bits, inherited cell producers, binary64 trajectory tables (including `-0.0`), capture plans, and fork/Reflex order directly from the expanded source tree. |
-| `cir.expression_graphs` | Verifies every emitted register graph (cells, dynamic headers, capture indices, and lazy `@Vars` initializers) matches the source AST and literal bit patterns. |
+| `cir.expression_graphs` | Checks every emitted register graph against the source AST, including exact literal types and bits. A Boolean cannot stand in for a numeric payload or vice versa. |
+| `cir.hex_literals` | For hexadecimal literals in expressions, reconstructs the magnitude from each source span independently of `float.fromhex`. Checks the binary64 bits after Z3 nearest-even rounding, including dynamic headers, capture indices and lazy initializers. Prefix signs are separate CIR operations. |
 | `cir.constant_folds` | Independently recomputes every folded subtree from production `fold_constants()` in Z3 binary64 and verifies exact IEEE-754 bits, finiteness, and exact interpreter step count. |
 
 ### Stage B: Post-`-O2` Optimized LLVM IR ([`verify_llvm.py`](verify_llvm.py), [`llvm_ssa.py`](llvm_ssa.py))
@@ -78,6 +84,8 @@ Inspects the **actual verified, optimized LLVM module** after LLVM's pass pipeli
 
 ## 3. Trust Boundary & Mutation Testing
 
+The expression checks use the production scanner and parser. The finite cases exercise their documented inputs. Parser recognition, source spans, decimal formatting and the independent conversion of hex digits into a bounded significand remain trusted. The hex check keeps the first 15 significant hexadecimal digits and one bit indicating any nonzero tail, enough to distinguish a binary64 tie from a value above it.
+
 | Layer | Assurance Method |
 | --- | --- |
 | Language type rules, binary64 guards, scope/Reflex/Parallel models, merge/inheritance inductions, cache & receipt accounting | **Z3 proved (`unsat`)** |
@@ -89,7 +97,7 @@ Inspects the **actual verified, optimized LLVM module** after LLVM's pass pipeli
 
 ## 4. Lean 4 and Z3 provenance for gain graphs
 
-The checkout has 37 pre-existing obligations, including the streaming receipt status DFA. [graph_theorems.py](graph_theorems.py) adds nine. The underlying results come from Wu et al., *Structural Balance of Complex Weighted Graphs and Multi-partite Consensus*, and *Consensus on Quaternion Gain Graphs: Strict Steps and the Aperiodicity Boundary*. In particular, the discrete endpoint needs an aperiodicity check even when the graph is balanced and rooted.
+[graph_theorems.py](graph_theorems.py) contributes nine obligations. The underlying results come from Wu et al., *Structural Balance of Complex Weighted Graphs and Multi-partite Consensus*, and *Consensus on Quaternion Gain Graphs: Strict Steps and the Aperiodicity Boundary*. In particular, the discrete endpoint needs an aperiodicity check even when the graph is balanced and rooted.
 
 Lean identifiers below are relative to `QSBG` in the supplied `QuaternionConsensus-Artifact/lean` directory. The Lean development treats arbitrary finite networks and the specified polishing network. The Z3 obligations cover local identities and compilation-specific conditions. Each verifier runs independently.
 

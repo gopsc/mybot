@@ -2,7 +2,7 @@
 # Build with agent support: docker build --build-arg EXTRAS=agent -t pymybot:agent .
 FROM python:3.12-slim
 
-ARG EXTRAS=""
+ARG EXTRAS="compiler"
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1

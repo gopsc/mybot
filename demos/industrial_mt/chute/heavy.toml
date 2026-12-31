@@ -1,0 +1,15 @@
+spec_version = 1
+name = "heavy"
+joints = []
+
+[physics.rigid_body]
+motion = "dynamic"
+shape = "box"
+size = [0.040, 0.026, 0.035]
+mass = 0.044
+friction = 0.76
+
+[view.body]
+primitive = "cube"
+scale = [0.4, 0.26, 0.35]
+color = "cyan"

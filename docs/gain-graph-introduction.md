@@ -102,7 +102,7 @@ Check `all_participated` for missing sources and `age_ticks` for stale estimates
 
 ## Try the two simulations
 
-Run these commands in a Bash shell from the MyBot checkout, with its Python environment active. The formation uses the built-in simulator. The wrist also needs MuJoCo. To install the project with both, run `python -m pip install -e '.[mujoco]'`. The commands save JSON results in the current directory.
+Run these commands in a Bash shell from the MyBot checkout, with its Python environment active. The formation uses the built-in simulator. The wrist also needs MuJoCo. To install the project with both, run `python -m pip install -e '.[compiler,mujoco]'`. The commands save JSON results in the current directory.
 
 ### 1. Watch the triangle settle
 
@@ -110,7 +110,7 @@ Run these commands in a Bash shell from the MyBot checkout, with its Python envi
 demo=demos/sim_formation
 pymybot run --robot "$demo/formation.sql" --module-path "$demo/modules" \
   --world "$demo/formation_world.toml" --input "$demo/formation_run.mt" \
-  --backend interpreter > formation.json
+  --backend llvm > formation.json
 ```
 
 Open the [formation script](../demos/sim_formation/formation_run.mt). The row below passes the measured positions to `triangle` and saves its returned `states` in `goals`. The next action uses those goals to steer each robot.
@@ -127,7 +127,7 @@ demo=demos/sim_polishing
 for p in 0 1; do
   pymybot run --robot "$demo/polishing.sql" --module-path "$demo/modules" \
     --world "$demo/polishing_world.toml" --input "$demo/polishing_run.mt" \
-    --backend interpreter --var METHOD=aligned --var PRESET=retained_half \
+    --backend llvm --var METHOD=aligned --var PRESET=retained_half \
     --var PREDICT=$p > "wrist-$p.json"
 done
 ```

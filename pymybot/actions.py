@@ -483,7 +483,7 @@ class ActionRunner:
         name = matrix.name.strip()
         keyword = "while" if name == "while" or name.startswith("while(") else "if"
         if not name.startswith(keyword + "(") or not name.endswith(")"):
-            raise ScriptError(f"@{keyword} requires a closed condition without spaces: @{keyword}(x>0)")
+            raise ScriptError(f"@{keyword} requires a closed condition: @{keyword}(x > 0)")
         if not name[len(keyword) + 1:-1].strip():
             raise ScriptError(f"@{keyword}() has an empty condition")
         if matrix.rows:

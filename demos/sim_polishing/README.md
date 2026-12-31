@@ -8,7 +8,7 @@ Run from the checkout root with `pymybot[mujoco]` installed. For the LLVM backen
 pymybot run --robot demos/sim_polishing/polishing.sql \
   --module-path demos/sim_polishing/modules \
   --world demos/sim_polishing/polishing_world.toml \
-  --input demos/sim_polishing/polishing_run.mt --backend interpreter \
+  --input demos/sim_polishing/polishing_run.mt --backend llvm \
   --var METHOD=aligned --var PRESET=retained_half --var PREDICT=1 > polishing.json
 ```
 
@@ -37,7 +37,7 @@ The simulated I²C bus `sim://wrist` uses big-endian doubles. Select a byte offs
 To compare both predicted estimators and presets with all 32 sign-flipped trials in the local research artifact, run the following from the checkout. Set the argument to the directory containing `retained-series.npz` and `weighted-series.npz`.
 
 ```sh
-PYTHONPATH=. python demos/sim_polishing/replay_trials.py /path/to/QuaternionConsensus-Artifact
+PYTHONPATH=. python demos/sim_polishing/replay_trials.py /path/to/QuaternionConsensus-Artifact --backend llvm
 ```
 
 This reproduction checks the sampled simulated plant under the specified network conditions. It provides no real-hardware safety or timing guarantee.

@@ -1526,8 +1526,12 @@ def _build_spec(document, model_resolver, structure_resolver=None, texture_resol
         if "instance" in device.params:
             ident = device.params["instance"]
             actor = next((item for item in instances if item.id == ident), None)
+            if physics.backend == "mujoco":
+                if (actor is None or actor.structure or actor.scale != 1 or not actor.rigid_body
+                        or actor.rigid_body["motion"] != "dynamic"):
+                    raise WorldSpecError(f"{device.id}: {ident!r} must be an unscaled dynamic body without a structure")
+                continue
             if (actor is None or actor.structure or actor.rigid_body or actor.scale != 1
-                    or physics.backend != "kinematic"
                     or (actor.source_spec and actor.source_spec.shape.physics.backend != "kinematic")):
                 raise WorldSpecError(f"{device.id}: {ident!r} must be an unscaled kinematic instance without a structure")
 

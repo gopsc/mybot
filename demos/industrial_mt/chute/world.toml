@@ -1,0 +1,87 @@
+spec_version = 1
+name = "splitter"
+description = "Weighted base with two articulated pushers separating cartons on a low pallet."
+seed = 502
+dt = 0.01
+
+# The third tag per arm is an unused accessory channel. No claw is installed.
+joints = [
+  { id="port", index=0, neutral=90, role="hip" },
+  { id="elbowA", index=1, neutral=0, role="thigh" },
+  { id="auxA", index=2, neutral=0, role="aux" },
+  { id="starboard", index=3, neutral=90, role="hip", mirror=true },
+  { id="elbowB", index=4, neutral=0, role="thigh" },
+  { id="auxB", index=5, neutral=0, role="aux" }
+]
+legs = [
+  { id="armA", yaw=-5.7, hip_x=0.072, hip_z=0.088, joints=["port","elbowA","auxA"] },
+  { id="armB", yaw=5.7, hip_x=0.072, hip_z=-0.088, joints=["starboard","elbowB","auxB"] }
+]
+
+[state]
+y = 0.12
+
+[physics]
+backend = "mujoco"
+up_axis = "y"
+substep_hz = 500
+friction = 0.6
+hip_radius = 0.013
+thigh_radius = 0.010
+# Demonstration fixture. The base is supported by floor contacts.
+chassis_size = [0.16, 0.239, 0.20]
+chassis_mass = 2.0
+servo_kp = 32.0
+max_rate = 75
+
+[[devices]]
+id = "clock"
+type = "sim_clock"
+bus = "i2c"
+path = "sim://sort"
+address = 0x16
+
+[[devices]]
+id = "climate"
+type = "bme280"
+bus = "i2c"
+path = "sim://sort"
+address = 0x76
+temperature = 23
+humidity = 44
+
+[[devices]]
+id = "overhead"
+type = "bh1750"
+bus = "i2c"
+path = "sim://sort"
+address = 0x23
+lux = 480
+
+[[devices]]
+id = "shadow"
+type = "bh1750"
+bus = "i2c"
+path = "sim://sort"
+address = 0x5c
+lux = 36
+
+[[instances]]
+id = "light"
+model = "light.toml"
+position = [0.16, 0.013, 0.13]
+
+[[instances]]
+id = "heavy"
+model = "heavy.toml"
+position = [0.16, 0.013, -0.13]
+
+[[instances]]
+id = "bayA"
+model = "bay.toml"
+position = [0.116, 0, 0.201]
+
+[[instances]]
+id = "bayB"
+model = "bay.toml"
+position = [0.116, 0, -0.201]

@@ -164,6 +164,8 @@ def ssa_checks(program, graph):
             domain = z.BoolVal(True)
             if op == "F64":
                 result = number(args[0])
+            elif op == "BOOL":
+                result = z.BoolVal(args[0])
             elif op == "READ":
                 result = slots[names[args[0]]]
                 domain = finite(result)

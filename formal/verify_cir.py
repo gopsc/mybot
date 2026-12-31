@@ -388,7 +388,34 @@ def _check_rows(program):
                            "All expanded source rows, header activation, exact binary64 tables, fork/Reflex order")
 
 
-def _register_signature(root):
+def _hex_magnitude(token):
+    """Reconstruct a validated unsigned hexadecimal token independently of strtod."""
+    mantissa, _, exponent = token[2:].lower().partition("p")
+    whole, _, fraction = mantissa.partition(".")
+    digits = (whole + fraction).lstrip("0")
+    if not digits:
+        return z.fpPlusZero(z.Float64())
+    # A 9-digit exponent already exceeds any adjustment from an 8 MiB
+    # mantissa. Avoid materializing unbounded integers or powers of two.
+    power = int(exponent.lstrip("+-0")[:9] or "0")
+    if exponent.startswith("-"):
+        power = -power
+    leading = power + 4 * (len(digits) - len(fraction) - 1)
+    if leading > 1023:
+        return z.fpPlusInfinity(z.Float64())
+    if leading < -1078:  # Even a leading F.FFF... is below half the minimum subnormal.
+        return z.fpPlusZero(z.Float64())
+    # Starting at the first nonzero digit, 15 hex digits give at least 57
+    # bits. Preserve all 53 significand bits, the rounding bit and a sticky bit.
+    head = digits[:15]
+    sticky = int(bool(digits[15:].strip("0")))
+    significand = (int(head, 16) << 1) | sticky
+    shift = leading - 4 * (len(head) - 1) - 1
+    exact = z.RealVal(significand << max(shift, 0)) / (1 << max(-shift, 0))
+    return z.fpRealToFP(z.RNE(), exact, z.Float64())
+
+
+def _register_signature(root, text, locations, hex_literals):
     """Represent the source expression in postorder with exact literal bits."""
     # Independent of the producer's opcode and register mapping.
     ops = {"+": "ADD_OR_CONCAT", "-": "SUB_F64", "*": "MUL_F64", "/": "DIV_F64", "%": "FMOD_F64",
@@ -406,7 +433,17 @@ def _register_signature(root):
             continue
         if node[0] == "literal":
             val = node[1]
-            instruction = ("F64", pack(">d", val)) if type(val) is float else ("TEXT", val)
+            if type(val) is bool:
+                instruction = ("BOOL", val)
+            elif type(val) is float:
+                instruction = ("F64", pack(">d", val))
+                if locations is not None:
+                    start, end = locations[id(node)]
+                    token = text[start:end].strip("() \t\r\n")
+                    if token.startswith(("0x", "0X")):
+                        hex_literals[token, instruction[1]] = None
+            else:
+                instruction = ("TEXT", val)
         else:
             instruction = (ops[node[0]], *(ids[id(x)] if isinstance(x, tuple) else x for x in node[1:]))
         ids[id(node)] = len(regs)
@@ -414,7 +451,7 @@ def _register_signature(root):
     return tuple(regs)
 
 
-def _graph_trees(program, comparison):
+def _graph_trees(program, comparison, hex_literals):
     bodies, captures = set(), set()
     for function in program.functions:
         for ins in function.code:
@@ -445,24 +482,31 @@ def _graph_trees(program, comparison):
     _require(program.expressions.keys() == bodies and program.captures.keys() == captures,
              "incomplete expression or capture register map")
 
-    def check_graph(source, graph, label):
+    def check_graph(source, graph, label, text, locations):
+        # Python equality (and struct.pack) would silently accept True as 1.
+        literal_types = {"F64": float, "BOOL": bool, "TEXT": str}
+        for op, *args in graph.registers:
+            if op in literal_types:
+                _require(len(args) == 1 and type(args[0]) is literal_types[op], f"invalid {op} payload in {label}")
         actual = tuple((op, pack(">d", args[0])) if op == "F64" else (op, *args)
                        for op, *args in graph.registers)
-        comparison.compare(_register_signature(source), actual, label)
+        comparison.compare(_register_signature(source, text, locations, hex_literals), actual, label)
         # Invoke the same reconstruction as the emitter after checking refs.
         for idx, (op, *args) in enumerate(graph.registers):
-            if op in {"F64", "READ", "TEXT"}:
+            if op in literal_types or op == "READ":
                 continue
             for arg in args[:1] if op == "SELECT_FIELD" else args:
                 _require(type(arg) is int and 0 <= arg < idx, f"invalid register dependency in {label}")
         return graph.tree()
 
     for body in sorted(bodies):
-        source = Expression(body, compat=program.compat)._root
-        yield body, check_graph(source, program.expressions[body], f"expression {body}")
+        locations = {} if "0x" in body or "0X" in body else None
+        source = Expression(body, compat=program.compat, locations=locations)._root
+        yield body, check_graph(source, program.expressions[body], f"expression {body}", body, locations)
     for raw in sorted(captures):
         target, _, path = raw[1:].partition("=")
-        ref = Reference(target, compat=program.compat)
+        locations = {} if "0x" in target or "0X" in target else None
+        ref = Reference(target, compat=program.compat, locations=locations)
         capture = program.captures[raw]
         _require(capture.error is None, f"invalid capture {raw}")
         expected = tuple((op, expr if op == "field" else None) for op, expr in ref._selectors)
@@ -470,18 +514,19 @@ def _graph_trees(program, comparison):
         comparison.compare((ref.name, path, expected), (capture.name, capture.path, actual), raw)
         for idx, ((op, key), (actual_op, graph)) in enumerate(zip(ref._selectors, capture.selectors)):
             if op == actual_op == "index":
-                yield raw, check_graph(key, graph, f"capture {raw} index {idx}")
+                yield raw, check_graph(key, graph, f"capture {raw} index {idx}", target, locations)
 
 
 def _validate_folds(program):
     from pymybot.compiler.optimizations import fold_constants
 
     comparison = _Comparison()
+    hex_literals = {}
     obligations = []
     location = z.Int("fold_ordinal")
     fp = z.Float64()
     ops = {"+": z.fpAdd, "-": z.fpSub, "*": z.fpMul}
-    for body, root in _graph_trees(program, comparison):
+    for body, root in _graph_trees(program, comparison, hex_literals):
         candidate = fold_constants(root)
         if not candidate:
             continue
@@ -514,6 +559,15 @@ def _validate_folds(program):
         _require(candidate.keys() <= reference.keys(), "fold references a missing or impure expression")
     if comparison.pairs:
         yield comparison.check("cir.expression_graphs", "Source AST and emitted registers for cells, headers, frozen indices and lazy initializers")
+    if hex_literals:
+        ordinal = z.Int("hex_ordinal")
+        claims = []
+        for i, (token, bits) in enumerate(hex_literals):
+            rounded = _hex_magnitude(token)
+            expected = z.BitVecVal(int.from_bytes(bits, "big"), 64)
+            claims.append(z.Implies(ordinal == i, z.And(finite(rounded), z.fpToIEEEBV(rounded) == expected)))
+        yield prove("cir.hex_literals", [], z.And(*claims),
+                    "Expression hex magnitudes reconstructed from source spans and rounded to binary64 by Z3")
     if obligations:
         yield prove("cir.constant_folds", [], z.And(*obligations),
                     "Every production fold on every distinct emitted expression; binary64 bits and eval-step count")
