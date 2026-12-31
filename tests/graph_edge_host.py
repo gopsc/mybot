@@ -70,6 +70,11 @@ def build_edge(folder, demo, program, sql):
     obj = folder / "demo.o"
     parsed = expand_includes(parse_matrices(program), demo)
     emit(parsed, load_structure(sql.read_text(encoding="utf-8"), base_dir=demo), {}, output=obj, kind="obj", opt=2)
+    return link_edge(folder, obj)
+
+
+def link_edge(folder, obj):
+    """Link an emitted MT object with the live simulation HAL."""
     (folder / "host.c").write_text(_HOST, encoding="utf-8")
     exe = folder / "edge"
     subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *sorted(folder.glob("*.c")),
