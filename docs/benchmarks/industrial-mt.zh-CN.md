@@ -2,6 +2,8 @@
 
 [English](industrial-mt.md) · [工业仿真](../../demos/industrial_mt/README.zh-CN.md) · [本次复测](industrial-mt.json) · [初次测量](industrial-mt-initial.json) · [基准程序](../../tools/bench_industrial_mt.py)
 
+复现这 34 个用例时请使用版本 `61b0ed3`。新增两个增益图工作站的测试结果见[40 个用例的复测报告](industrial-gains.zh-CN.md)。
+
 按每个用例的耗时中位数计算，执行 34 个用例需要 **5.047 秒**（解释器）、**4.526 秒**（预热后的 LLVM JIT）
 和 **3.459 秒**（从 LLVM IR 生成并链接 C11 运行时的独立程序）。码垛和精加工两组用例贡献了独立程序总节省时间的 85%。
 抓取和滑槽两组的六个程序均由解释器更快完成。

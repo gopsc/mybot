@@ -1,6 +1,6 @@
 # Industrial Matrix Action workcells
 
-[简体中文](README.zh-CN.md) · [Benchmark results](../../docs/benchmarks/industrial-mt.md) · [Verifier](verify_industrial_suite.py)
+[简体中文](README.zh-CN.md) · [Benchmark results](../../docs/benchmarks/industrial-gains.md) · [Verifier](verify_industrial_suite.py)
 
 Twelve MuJoCo workcells run **40 programs**, including 18 fault or recovery cases. Each `.mt` program defines the sequence and interlocks. Files starting with `_` are shared fragments. The first five cells use `world.toml` and simulated I²C. The other seven build headless MJCF models in trusted local Python drivers.
 

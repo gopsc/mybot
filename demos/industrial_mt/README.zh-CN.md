@@ -1,6 +1,6 @@
 # 工业矩阵动作工作站
 
-[English](README.md) · [基准测试结果](../../docs/benchmarks/industrial-mt.zh-CN.md) · [验证程序](verify_industrial_suite.py)
+[English](README.md) · [基准测试结果](../../docs/benchmarks/industrial-gains.zh-CN.md) · [验证程序](verify_industrial_suite.py)
 
 12 个 MuJoCo 工作站共运行 **40 个程序**，其中 18 个覆盖故障或恢复场景。各 `.mt` 程序定义工序顺序和联锁条件，以 `_` 开头的文件是共享片段。前五个工作站使用 `world.toml` 和模拟 I²C，其余七个由受信任的本地 Python 驱动构建无界面的 MJCF 模型。
 

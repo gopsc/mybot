@@ -2,6 +2,8 @@
 
 [简体中文](industrial-mt.zh-CN.md) · [Workcells](../../demos/industrial_mt/README.md) · [PR run](industrial-mt.json) · [Initial run](industrial-mt-initial.json) · [Benchmark code](../../tools/bench_industrial_mt.py)
 
+For this 34-case run use revision `61b0ed3`. See the [40-case follow-up](industrial-gains.md) for the two new gain-graph workcells.
+
 Running all 34 cases once at their median times took **5.047 s** in the interpreter,
 **4.526 s** with warm LLVM JIT and **3.459 s** from saved LLVM IR linked with the C11
 runtime. The palletizer and finishing cells accounted for 85% of the standalone time

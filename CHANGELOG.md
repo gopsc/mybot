@@ -17,6 +17,8 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   including 18 fault or recovery cases. A four-jack lift uses complex consensus
   to limit skew, and a camera gimbal uses quaternion fusion to gate exposures.
   The verifier checks that graph outputs reach the simulated actuators.
+  The [benchmark](docs/benchmarks/industrial-gains.md) compares interpreter,
+  LLVM JIT and standalone execution of verified IR.
   Multiple mobile bodies can share one MuJoCo world with independent motion and
   pose registers. Motion readback now accounts for the vehicle heading.
 

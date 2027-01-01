@@ -16,7 +16,8 @@
 | [How robots agree and move](gain-graph-introduction.md) · [简体中文](gain-graph-introduction.zh-CN.md) | learn complex and quaternion consensus through two worked robot simulations |
 | [MT formal specification](mt-formal-spec.md) · [简体中文](mt-formal-spec.zh-CN.md) | formal grammar, typing rules, operational semantics, and bounds of `.mt` |
 | [Industrial MT suite](../demos/industrial_mt/README.md) · [简体中文](../demos/industrial_mt/README.zh-CN.md) | reproduce 40 MuJoCo cases and all five verification gates |
-| [Industrial LLVM results](benchmarks/industrial-mt.md) · [简体中文](benchmarks/industrial-mt.zh-CN.md) | compare the original 34 programs with the interpreter, warm LLVM JIT and standalone code from verified IR |
+| [Gain graph feedback and LLVM timings](benchmarks/industrial-gains.md) · [简体中文](benchmarks/industrial-gains.zh-CN.md) | compare the lift and camera with feedback bypassed and inspect timings for the full 40-case suite |
+| [Original industrial LLVM results](benchmarks/industrial-mt.md) · [简体中文](benchmarks/industrial-mt.zh-CN.md) | compare the original 34 programs with the interpreter, warm LLVM JIT and standalone code from verified IR |
 | [Industrial gain graphs](../demos/gain_workcells/README.md) · [简体中文](../demos/gain_workcells/README.zh-CN.md) | reproduce the four-color register and spindle alignment experiments |
 | [Simulation timings](benchmarks/gain-simulations.md) · [简体中文](benchmarks/gain-simulations.zh-CN.md) | compare wall time and precision for the interpreter, JIT and saved LLVM IR |
 | [Quaternion polishing](../demos/sim_polishing/README.md) · [简体中文](../demos/sim_polishing/README.zh-CN.md) | run the Z-up MuJoCo wrist at 50 Hz and replay sensor loss and contact trials |
