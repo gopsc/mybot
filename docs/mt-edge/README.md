@@ -1,10 +1,10 @@
 # Compile MT on a workstation and run it on ARM
 
-[简体中文](README.zh-CN.md) · [Manifest schema](manifest.schema.json) · [Example](manifest.example.json) · [Runtime ABI](../mt-runtime-abi.md) · [Language](../mt-formal-spec.md)
+[简体中文](README.zh-CN.md) · [Prototype and QEMU results](prototype.md) · [Manifest schema](manifest.schema.json) · [Example](manifest.example.json) · [Runtime ABI](../mt-runtime-abi.md) · [Language](../mt-formal-spec.md)
 
 **Draft for review · prototype v1.** The workstation builds one native image per board profile from one checked `.mt` program. Each target runs its own control loop. An operator can install and start the same image locally or from a workstation. The first demonstration runs a lift and an inspection camera with real gain graph computations on the targets and simulated loads.
 
-The existing `pymybot compile` command produces objects. Packaging, device supervisors, board ports and the `edge` commands below are proposed. This design keeps `Robot.run`, the six DSL value types and native ABI v1 unchanged. It leaves synchronized multi-board scheduling and hard real-time certification to later work.
+The [implemented simulation prototype](prototype.md) adds signed packaging, four emulated ports and a Linux supervisor alongside `pymybot compile`. The requirements below describe the deployment design, including work that still requires physical boards. This design keeps `Robot.run`, the six DSL value types and native ABI v1 unchanged. It leaves synchronized multi-board scheduling and hard real-time certification to later work.
 
 ## 1. Execution boundary
 
@@ -109,7 +109,7 @@ Resolve and validate a row before its first dispatch. Preserve header order, per
 
 ### Proposed operator interface
 
-The following commands specify the interface for review. Only the object example in §2 works today. Profile names refer to local inventory entries. Each profile includes the board and I/O contract.
+The following commands illustrate the proposed inventory interface. For executable commands with explicit key, profile and connection options, use the [prototype guide](prototype.md). Profile names here refer to local inventory entries. Each profile includes the board and I/O contract.
 
 ```sh
 pymybot edge build --robot demos/industrial_mt/lift/robot.sql \

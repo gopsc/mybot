@@ -1,10 +1,10 @@
 # 在工作站上编译 MT，在 ARM 设备上运行
 
-[English](README.md) · [清单模式](manifest.schema.json) · [清单示例](manifest.example.json) · [运行时 ABI](../mt-runtime-abi.zh-CN.md) · [语言规范](../mt-formal-spec.zh-CN.md)
+[English](README.md) · [原型与 QEMU 结果](prototype.zh-CN.md) · [清单模式](manifest.schema.json) · [清单示例](manifest.example.json) · [运行时 ABI](../mt-runtime-abi.zh-CN.md) · [语言规范](../mt-formal-spec.zh-CN.md)
 
 **评审草案 · 原型 v1。** 工作站从同一个已通过检查的 `.mt` 程序出发，为每种开发板配置分别构建一个原生镜像。各目标设备独立执行控制循环。操作员可以在设备本地或从工作站安装并启动同一镜像。首个演示将控制升降台和检测相机，由目标设备实际执行增益图计算，负载由仿真提供。
 
-现有的 `pymybot compile` 命令可以生成目标文件。下文所述的打包机制、设备监控程序、开发板移植和 `edge` 命令仍处于设计阶段。本方案保持 `Robot.run`、DSL 的六种值类型和原生 ABI v1 不变。多板同步调度和硬实时认证留待后续工作。
+[仿真原型](prototype.zh-CN.md)已在 `pymybot compile` 的基础上实现签名打包、四种仿真平台和 Linux 监控程序。下文描述部署设计，其中部分要求仍需实板验证。本方案保持 `Robot.run`、DSL 的六种值类型和原生 ABI v1 不变。多板同步调度和硬实时认证留待后续工作。
 
 ## 1. 执行边界
 
@@ -109,7 +109,7 @@ HAL 契约列出允许使用的逻辑设备、按顺序排列的参数、类型�
 
 ### 拟议的操作员接口
 
-下列命令用于评审接口设计。目前仅第 2 节中生成目标文件的示例可用。配置名指向本地配置清单中的条目，每项均包含开发板信息和 I/O 契约。
+下列命令用于评审清单接口设计。带有密钥、配置和连接参数的可执行命令见[原型指南](prototype.zh-CN.md)。配置名指向本地配置清单中的条目，每项均包含开发板信息和 I/O 契约。
 
 ```sh
 pymybot edge build --robot demos/industrial_mt/lift/robot.sql \
