@@ -207,7 +207,8 @@ def run_bridge(argv=None, dispatch=None, *, process=None, timeout=60, fixture=Fa
 
     dispatch(device, params) returns a simulated receipt. Fixture mode never
     dispatches. An accepted process must have binary stdin/stdout pipes and a
-    separate session. A timeout kills its group even during blocked pipe I/O.
+    separate session on POSIX. A timeout kills the POSIX process group or
+    the individual client on Windows, even during blocked pipe I/O.
     """
     if not fixture and dispatch is None:
         raise ValueError("bridge requires a simulation callback")
@@ -217,11 +218,11 @@ def run_bridge(argv=None, dispatch=None, *, process=None, timeout=60, fixture=Fa
     with tempfile.TemporaryFile() as errors:
         if process is None:
             process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       stderr=errors, start_new_session=True)
+                                       stderr=errors, start_new_session=os.name == "posix")
         with process as proc:
             def terminate():
                 with suppress(ProcessLookupError):
-                    if os.getpgid(proc.pid) == proc.pid:
+                    if os.name == "posix" and os.getpgid(proc.pid) == proc.pid:
                         os.killpg(proc.pid, signal.SIGKILL)
                     else:
                         proc.kill()

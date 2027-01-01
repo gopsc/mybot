@@ -18,11 +18,16 @@ from . import canonical, package_bytes, unique
 def ssh_command(host, known_hosts, identity, port=22):
     if not host or host.startswith("-") or not known_hosts or not identity:
         raise ValueError("SSH requires a host, pinned known_hosts and operator identity")
+    # OpenSSH parses -o as a config line, including splitting a list of
+    # known-host files even when subprocess passed it as one argument.
+    pin = Path(known_hosts).resolve().as_posix()
+    if any(c in pin for c in '"\r\n'):
+        raise ValueError("unsupported known_hosts path")
     return ["ssh", "-T", "-F", "none", "-oBatchMode=yes", "-oIdentitiesOnly=yes",
-            "-oStrictHostKeyChecking=yes", "-oGlobalKnownHostsFile=/dev/null",
+            "-oStrictHostKeyChecking=yes", f"-oGlobalKnownHostsFile={os.devnull}",
             "-oClearAllForwardings=yes", "-oConnectTimeout=10", "-oConnectionAttempts=1",
             "-oServerAliveInterval=5", "-oServerAliveCountMax=2",
-            f"-oUserKnownHostsFile={Path(known_hosts).resolve()}", "-i", str(identity), "-p", str(port), host]
+            f'-oUserKnownHostsFile="{pin}"', "-i", str(identity), "-p", str(port), host]
 
 
 def frame(data):
@@ -55,7 +60,7 @@ class Client:
         identity = dict(v=1, op=op, device=self.device, request_id=secrets.token_hex(16))
         request = frame(canonical({**fields, **identity}))
         with subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              start_new_session=True) as proc:
+                              start_new_session=os.name == "posix") as proc:
             watchdog = threading.Timer(timeout, proc.kill)
             watchdog.start()
             try:
