@@ -12,8 +12,7 @@ from pathlib import Path
 
 from ..compiler.abi import ABI_VERSION, OPERATIONS
 from ..errors import ScriptError
-from . import MAX_IMAGE
-from .build import MCU_BOARDS, ROOT, _digest, _record
+from .contract import MAX_IMAGE, MCU_BOARDS, ROOT, _digest, _record
 
 # A successful subset cannot silently replace a required language, CIR or LLVM proof.
 REQUIRED_PROOFS = frozenset("""

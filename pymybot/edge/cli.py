@@ -1,4 +1,5 @@
 """Optional workstation commands. Imports of build dependencies stay lazy."""
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import secrets
@@ -43,6 +44,15 @@ def arguments(parser):
             cmd.add_argument("--after", default="0")
 
 
+@contextmanager
+def _trace(path):
+    if path:
+        with open(path, "xb") as stream:
+            yield stream
+    else:
+        yield None
+
+
 def execute(args):
     from . import digest, provision, unique
     from .client import Client, ssh_command
@@ -82,16 +92,15 @@ def execute(args):
     run = args.run or secrets.token_hex(16)
     ticket = args.ticket or f"{run}.ticket.json"
     if args.robot:
-        from contextlib import ExitStack
         from .build import hal_contract
         from ..robot import Robot
         from ..world_spec import load_world_spec
 
-        with ExitStack() as stack:
-            trace = stack.enter_context(open(args.trace, "xb")) if args.trace else None
-            plant = stack.enter_context(Robot.from_file(args.robot, module_paths=args.module_path,
-                                         world_spec=load_world_spec(args.world) if args.world else None,
-                                         allow_hardware=False))
+        world = load_world_spec(args.world) if args.world else None
+        with (
+            _trace(args.trace) as trace,
+            Robot.from_file(args.robot, module_paths=args.module_path, world_spec=world, allow_hardware=False) as plant,
+        ):
             result = client.start(args.package, run, ticket_path=ticket, trace=trace,
                                   hal_sha256=digest(hal_contract(args.robot)),
                                   dispatch=lambda device, params: plant.registry.require(device).play(params))

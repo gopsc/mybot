@@ -95,9 +95,10 @@ def setup(tmp_path):
                 options.active(self)
             return self
 
-        def run(self, script, *, base_dir, vars, timeout):
+        def run(self, script_text, *, base_dir=".", vars=None, timeout=180, cancel=None, backend="llvm",
+                parallel_depth="shared", parallel_yield="row", parallel_wait="blocking"):
             trace.append(("run", threading.get_ident()))
-            self.last_run = (script, base_dir, vars, timeout)
+            self.last_run = (script_text, base_dir, vars, timeout)
             if options.run:
                 return options.run(self)
             return [{"result": "OK", "value": 1}]

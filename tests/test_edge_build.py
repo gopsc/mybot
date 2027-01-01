@@ -187,6 +187,7 @@ def test_signed_static_image_and_archived_evidence(tmp_path, inputs, keys, port,
     assert compile_data["target"] == spec["target"]["triple"]
     assert compile_data["proofs"]["cir.hex_literals"] == "unsat"
     command = [qemu, dest / "image"]
-    assert subprocess.check_output(command, input=b"SELFTEST\n", timeout=15) == b"OK\n"
+    startup = subprocess.check_output(command, input=b"SELFTEST\n", timeout=15)
+    assert startup == b"OK\n"
     trace = run_bridge(command, fixture=True, timeout=15)
     assert trace["requests"] == fixture and trace["status"] == 0

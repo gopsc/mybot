@@ -13,7 +13,7 @@ MAX_COUNTER = 2**64 - 1
 
 
 def _obligations(mutant=False):
-    from pymybot.edge.build import TRIPLES, profile
+    from pymybot.edge.contract import TRIPLES, profile
 
     # Build the implementation relation from the workstation's profile table.
     # Compare it with the independently specified set of legal package shapes.

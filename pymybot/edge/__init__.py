@@ -5,22 +5,9 @@ import json
 from pathlib import Path
 import re
 
-MAX_IMAGE = 32 << 20
+from .contract import MAX_IMAGE, ROOT, canonical, digest, load_profile, unique
 
-
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
-
-
-def digest(value):
-    return sha256(canonical(value)).hexdigest()
-
-
-def unique(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate JSON key")
-    return result
+__all__ = ["MAX_IMAGE", "canonical", "digest", "package_bytes", "provision", "public_key", "unique", "verify_package"]
 
 
 def public_key(path):
@@ -59,7 +46,6 @@ def verify_package(path, *, key, profile, hal):
     """
     from cryptography.exceptions import InvalidSignature
     from jsonschema import Draft202012Validator
-    from .build import ROOT, load_profile
 
     profile = load_profile(profile)
     raw, signature, image = package_bytes(path)
@@ -84,7 +70,6 @@ def verify_package(path, *, key, profile, hal):
 
 def provision(root, *, device, key, profile, hal, runner=()):
     """Create a new private supervisor directory on a trusted host, once."""
-    from .build import load_profile
 
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", device):
         raise ValueError("invalid device ID")
