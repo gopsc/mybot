@@ -1,6 +1,6 @@
 # Signed MT programs on four emulated ARM targets
 
-[简体中文](prototype.zh-CN.md) · [Deployment design](README.md) · [Per-image results](qemu-results.json) · [MCU toolchains](../../edge/mcu/README.md)
+[简体中文](prototype.zh-CN.md) · [Transfer binaries](transfer.md) · [Deployment design](README.md) · [Per-image results](qemu-results.json) · [MCU toolchains](../../edge/mcu/README.md)
 
 The workstation compiles and verifies the action. A Linux supervisor installs its signed image and starts it from the console or through pinned OpenSSH. The ARM code runs the gain graphs, state, interlocks and driver calls. A bridge connects it to a fresh MuJoCo plant. A fixture runs offline with the calls and replies from a verified bridge run linked into the image.
 

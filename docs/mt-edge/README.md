@@ -1,6 +1,6 @@
 # Compile MT on a workstation and run it on ARM
 
-[简体中文](README.zh-CN.md) · [Prototype and QEMU results](prototype.md) · [Manifest schema](manifest.schema.json) · [Example](manifest.example.json) · [Runtime ABI](../mt-runtime-abi.md) · [Language](../mt-formal-spec.md)
+[简体中文](README.zh-CN.md) · [Transfer binaries](transfer.md) · [Prototype and QEMU results](prototype.md) · [Manifest schema](manifest.schema.json) · [Example](manifest.example.json) · [Runtime ABI](../mt-runtime-abi.md) · [Language](../mt-formal-spec.md)
 
 **Draft for review · prototype v1.** The workstation builds one native image per board profile from one checked `.mt` program. Each target runs its own control loop. An operator can install and start the same image locally or from a workstation. The first demonstration runs a lift and an inspection camera with real gain graph computations on the targets and simulated loads.
 

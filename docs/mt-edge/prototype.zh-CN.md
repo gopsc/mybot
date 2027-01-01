@@ -1,6 +1,6 @@
 # 在四种 ARM 仿真平台上运行签名 MT 程序
 
-[English](prototype.md) · [部署设计](README.zh-CN.md) · [逐镜像结果](qemu-results.json) · [MCU 工具链](../../edge/mcu/README.md)
+[English](prototype.md) · [传送签名程序包](transfer.zh-CN.md) · [部署设计](README.zh-CN.md) · [逐镜像结果](qemu-results.json) · [MCU 工具链](../../edge/mcu/README.md)
 
 工作站编译并验证动作程序。Linux 监控程序安装签名镜像，操作员可以通过本地控制台或固定主机密钥的 OpenSSH 连接启动。增益图、状态、联锁和驱动调用都在 ARM 上执行。桥接模式为每次运行新建 MuJoCo 仿真环境。离线模式把已验证的桥接调用和响应编入镜像，在每次调用时核对请求。
 

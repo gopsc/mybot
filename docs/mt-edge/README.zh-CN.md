@@ -1,6 +1,6 @@
 # 在工作站上编译 MT，在 ARM 设备上运行
 
-[English](README.md) · [原型与 QEMU 结果](prototype.zh-CN.md) · [清单模式](manifest.schema.json) · [清单示例](manifest.example.json) · [运行时 ABI](../mt-runtime-abi.zh-CN.md) · [语言规范](../mt-formal-spec.zh-CN.md)
+[English](README.md) · [传送签名程序包](transfer.zh-CN.md) · [原型与 QEMU 结果](prototype.zh-CN.md) · [清单模式](manifest.schema.json) · [清单示例](manifest.example.json) · [运行时 ABI](../mt-runtime-abi.zh-CN.md) · [语言规范](../mt-formal-spec.zh-CN.md)
 
 **评审草案 · 原型 v1。** 工作站从同一个已通过检查的 `.mt` 程序出发，为每种开发板配置分别构建一个原生镜像。各目标设备独立执行控制循环。操作员可以在设备本地或从工作站安装并启动同一镜像。首个演示将控制升降台和检测相机，由目标设备实际执行增益图计算，负载由仿真提供。
 
