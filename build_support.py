@@ -11,6 +11,15 @@ class BuildPy(build_py):
         destination = Path(self.build_lib) / "pymybot" / "assets"
         if destination.exists():
             rmtree(destination)
+        for name in ("edge/host.c", "docs/mt-edge/manifest.schema.json"):
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copy2(root / name, target)
+        for source in (root / "edge/mcu").rglob("*"):
+            if source.is_file() and source.suffix in {".py", ".ld", ".conf", ".txt", ".c"} and source.name != "test_mcu.py":
+                target = destination / source.relative_to(root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                copy2(source, target)
         for name, suffix in (
             ("modules", ".py"), ("modules", ".lua"),
             ("robots", ".sql"), ("scripts", ".mt"), ("skills", ".md"),
