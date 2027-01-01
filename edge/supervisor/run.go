@@ -34,7 +34,27 @@ func (r Run) wire(device string) []byte {
 
 // Store the exact target stream locally, independently of the lossy events
 // snapshot. Verify each ordered call and its receipt before confirming it.
-func exchange(ticket []byte, bridge bool, to io.Writer, from io.Reader, play *atomic.Int64, confirmed *atomic.Uint32) (t Trace, err error) {
+func (s *Service) exchange(r Run, to io.Writer, from io.Reader, play *atomic.Int64, confirmed *atomic.Uint32) (t Trace, err error) {
+	ticket := r.wire(s.policy.Device)
+	bridge := s.cfg.IO == "bridge"
+	// Reserve a dispatch under the same short lock as stop and renew. Do
+	// not hold it across peer I/O. An in-flight call can have taken effect.
+	checkpoint := func(complete uint32) error {
+		return locked(func(st *State) error {
+			last := st.Last
+			if last == nil || last.Ticket != r.Ticket || last.State != "running" {
+				return errors.New("inactive")
+			}
+			if reason := s.watch(last, play.Load()); reason != "" {
+				return errors.New(reason)
+			}
+			if complete > 0 {
+				last.Calls = complete
+				return st.save()
+			}
+			return nil
+		})
+	}
 	invalid := errors.New("invalid_trace")
 	start := append([]byte("FIXTURE\n"), ticket...)
 	if bridge {
@@ -51,6 +71,9 @@ func exchange(ticket []byte, bridge bool, to io.Writer, from io.Reader, play *at
 	defer log.Close()
 	hash := sha256.New()
 	trace := io.MultiWriter(log, hash)
+	if err = checkpoint(0); err != nil {
+		return t, err
+	}
 	if _, err = to.Write(start); err != nil {
 		return t, err
 	}
@@ -74,9 +97,15 @@ func exchange(ticket []byte, bridge bool, to io.Writer, from io.Reader, play *at
 			}
 			pending = true
 			play.Store(now())
+			if err = checkpoint(0); err != nil {
+				return t, err
+			}
 		case 'A':
 			if !pending || index != t.Calls+1 || len(data) > 69+16384 || (bridge && !bytes.Equal(data, reply)) {
 				return t, invalid
+			}
+			if err = checkpoint(t.Calls + 1); err != nil {
+				return t, err
 			}
 			t.Calls++
 			confirmed.Store(t.Calls)
@@ -106,6 +135,9 @@ func exchange(ticket []byte, bridge bool, to io.Writer, from io.Reader, play *at
 				reply, err = readFrame(os.Stdin, 69+16384)
 				if err != nil || len(reply) <= 69 || reply[0] != 'A' || !bytes.Equal(reply[1:69], data[1:69]) {
 					return t, invalid
+				}
+				if err = checkpoint(0); err != nil {
+					return t, err
 				}
 				if err = writeFrame(to, reply); err != nil {
 					return t, err
@@ -177,7 +209,7 @@ func (s *Service) execute(q Request, r Run, p Package) (Result, error) {
 		}
 		last.End = now()
 		last.Native = code
-		last.Calls = confirmed.Load()
+		last.Calls = max(last.Calls, confirmed.Load())
 		last.Records = result.Records
 		last.Trace = result.Hash
 		if stopped := s.watch(last, play.Load()); stopped != "" {
@@ -231,7 +263,7 @@ func (s *Service) run(ctx context.Context, cancel context.CancelFunc, r Run, p P
 	}
 	finished := make(chan report, 1)
 	go func() {
-		t, e := exchange(r.wire(s.policy.Device), s.cfg.IO == "bridge", in, rd, play, confirmed)
+		t, e := s.exchange(r, in, rd, play, confirmed)
 		finished <- report{t, e}
 	}()
 	ticker := time.NewTicker(10 * time.Millisecond)

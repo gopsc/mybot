@@ -148,7 +148,7 @@ func (s *Service) admit(p Package, id string) (int, string, error) {
 	var size int
 	hash := str(body, "sha256")
 	if err != nil || !fields(body, "kind", "bytes", "sha256") || str(body, "kind") != kind || !hexID(hash, 32) ||
-		json.Unmarshal(body["bytes"], &size) != nil || size < 1 || size > slotLimit {
+		json.Unmarshal(body["bytes"], &size) != nil || size < 1 || size > slotLimit || (kind == "firmware" && size > 4<<20) {
 		return 0, "", errors.New("invalid_payload")
 	}
 	return size, hash, nil

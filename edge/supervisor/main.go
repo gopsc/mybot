@@ -151,7 +151,7 @@ func (s *Service) serve() error {
 		out, err = s.request(q, &p)
 	}
 	if q.Op == "start" && s.cfg.IO == "bridge" && out != nil && out["attached"] == true {
-		if out["state"] != "succeeded" {
+		if err != nil || out["state"] != "succeeded" {
 			return errors.New("bridge_failed")
 		}
 		return nil

@@ -1,10 +1,11 @@
 """Cross-build, sign, verify, then run the graph workcells in ARM emulation."""
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from contextlib import redirect_stdout
 from copy import deepcopy
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -149,6 +150,7 @@ def verify(job):
             suite.compare(fixture, calls, tol=0)
         row = {"cell": cell, "case": name, "port": port, "board": board, "io": mode,
                "fault": cell != "gain_workcells" and name in suite.contracts(cell).FAULTS,
+               "host_glibc_tunables": os.environ.get("GLIBC_TUNABLES", ""),
                "package": suite.digest((package / "manifest.json").read_bytes()),
                "image_sha256": manifest["payload"]["sha256"], "image_bytes": manifest["payload"]["bytes"],
                "cir_sha256": manifest["cir_sha256"], "schema_sha256": manifest["schema_sha256"],
@@ -189,8 +191,22 @@ def main():
     if not __debug__ or args.jobs < 1 or not jobs:
         parser.error("enable Python assertions and select at least one job and one simulation")
     args.out.mkdir(parents=True, exist_ok=False)
-    with ProcessPoolExecutor(args.jobs) as pool:
-        rows = [row for batch in pool.map(verify, jobs) for row in batch]
+    # VFPv3 has no FMA. Select the matching glibc libm path for both the
+    # workstation reference and the simulated plant on every ARMv7-A run.
+    # The intentionally unstable delayed_hold case magnifies a one-ulp torque
+    # difference across hundreds of feedback steps. Keep the same tolerance.
+    # Spawn starts libc with that policy and gives each job a fresh Z3 context.
+    rows = []
+    for vfpv3 in (True, False):
+        group = [job for job in jobs if (job[2] == "linux-armv7hf") == vfpv3]
+        if not group:
+            continue
+        settings = {"GLIBC_TUNABLES": "glibc.cpu.hwcaps=-FMA"} if vfpv3 else {}
+        with patch.dict(os.environ, settings):
+            with get_context("spawn").Pool(min(args.jobs, len(group)), maxtasksperchild=1) as pool:
+                for batch in pool.imap_unordered(verify, group):
+                    rows.extend(batch)
+    rows.sort(key=lambda row: (row["cell"], row["case"], row["port"], row["io"]))
     for cell, name in {(r["cell"], r["case"]) for r in rows}:
         assert len({(r["cir_sha256"], r["schema_sha256"]) for r in rows
                     if r["cell"] == cell and r["case"] == name}) == 1

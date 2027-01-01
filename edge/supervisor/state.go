@@ -243,11 +243,12 @@ func (s *Service) request(q Request, upload *Package) (out Result, err error) {
 				}
 			}
 		case "renew":
-			if !r.Remote || r.Owner != s.owner || !r.active() || r.State == "stopping" || q.Counter <= r.Renew ||
-				now() >= r.Lease || now()-r.Started >= int64(s.cfg.Limits.Run) {
+			n := now()
+			if !s.remote || !r.Remote || r.Owner != s.owner || !r.active() || r.State == "stopping" || q.Counter <= r.Renew ||
+				n >= r.Lease || n-r.Started >= int64(s.cfg.Limits.Run) {
 				return errors.New("invalid_renewal")
 			}
-			r.Lease = now() + int64(s.cfg.Limits.Lease)
+			r.Lease = n + int64(s.cfg.Limits.Lease)
 			r.Renew = q.Counter
 			if e := st.save(); e != nil {
 				return e
