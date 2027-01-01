@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Benchmark results](../../docs/benchmarks/industrial-mt.md) · [Verifier](verify_industrial_suite.py)
 
-Ten MuJoCo workcells run **34 programs**, including 14 fault or recovery cases. Each `.mt` program defines the sequence and interlocks. Files starting with `_` are shared fragments. The first five cells use `world.toml` and simulated I²C. The other five build headless MJCF models in trusted local Python drivers.
+Twelve MuJoCo workcells run **40 programs**, including 18 fault or recovery cases. Each `.mt` program defines the sequence and interlocks. Files starting with `_` are shared fragments. The first five cells use `world.toml` and simulated I²C. The other seven build headless MJCF models in trusted local Python drivers.
 
 | Cell | Regular cases | Fault or recovery cases | Physical checks |
 | --- | --- | --- | --- |
@@ -16,6 +16,8 @@ Ten MuJoCo workcells run **34 programs**, including 14 fault or recovery cases. 
 | [Conveyor](conveyor/) | [commission](conveyor/commission.mt), [express](conveyor/express.mt), [standard](conveyor/standard.mt) | [overweight](conveyor/overweight.mt) | Measured load, ram contact, tray support and counter |
 | [Spot welder](weld/) | [reverse](weld/reverse.mt), [standard](weld/standard.mt) | [short_stroke](weld/short_stroke.mt) | Coupon selection, electrode pressure and pulse duration |
 | [CNC](cnc/) | [finish](cnc/finish.mt), [stock](cnc/stock.mt) | [jam](cnc/jam.mt) | Shuttle travel, door closure, spindle RPM and cutting force |
+| [Four-jack lift](lift/) | [nominal](lift/nominal.mt) | [recovery](lift/recovery.mt), [jam](lift/jam.mt) | Jack skew, deck tilt, drag recovery and early stop |
+| [Camera gimbal](gimbal/) | [nominal](gimbal/nominal.mt) | [recovery](gimbal/recovery.mt), [blur](gimbal/blur.mt) | Optical miss, settled dwell, exposure motion and shutter inhibition |
 
 ## Reproduce a CNC finishing cycle
 
@@ -48,9 +50,15 @@ Run the full suite or select specific cells for diagnostics. Reduce `--jobs` on 
 export QT_QPA_PLATFORM=offscreen
 out=$(mktemp -d)
 .venv/bin/python -m demos.industrial_mt.verify_industrial_suite --jobs 8 --output "$out/full"
-.venv/bin/python -m demos.industrial_mt.verify_industrial_suite --cell fleet --cell finishing --jobs 2 --output "$out/subset"
+.venv/bin/python -m demos.industrial_mt.verify_industrial_suite --cell lift --cell gimbal --jobs 2 --output "$out/subset"
+# Linux with a C11 compiler. Compare the same six programs on three backends.
+.venv/bin/python -m tools.bench_industrial_mt --cell lift --cell gimbal --jobs 2 --repeat 5 > "$out/timing.json"
 .venv/bin/python -m pytest -q tests/test_industrial_mt.py tests/test_sim_motion.py
 ```
+
+## How to check graph feedback
+
+Thirteen programs use gain graphs. The verifier and standalone benchmark record `graph_frames` and the smallest root coefficient (`min_weight`) for each. The cell assertions follow the graph output into the commands sent to the plant. In [four regression tests](../../tests/test_industrial_mt.py), the graph still runs while a fixed target, a single IMU or a disabled correction bypasses its output. Each replay must fail its corresponding feedback check.
 
 ## DSL coverage
 
@@ -67,6 +75,8 @@ out=$(mktemp -d)
 | SQL import, trigger, controller, daemon, recipe include and parallel positioning | [`weld/robot.sql`](weld/robot.sql), [`weld/_recipe.mt`](weld/_recipe.mt) |
 | Session override, spindle polling and retry | [`cnc/finish.mt`](cnc/finish.mt), [`cnc/jam.mt`](cnc/jam.mt) |
 | Quaternion fusion, packets, deadlines, prediction and hold | [`finishing/_controllers.mt`](finishing/_controllers.mt), [`finishing/_cycle.mt`](finishing/_cycle.mt) |
+| Weighted complex consensus and individual jack corrections | [`lift/_cycle.mt`](lift/_cycle.mt) |
+| Markley attitude fusion, body torque and shutter interlocks | [`gimbal/_inspect.mt`](gimbal/_inspect.mt) |
 | Complex phase and linear readouts, planar and LTI control | [`fleet/dock.mt`](fleet/dock.mt), [`fleet/stage.mt`](fleet/stage.mt), [`fleet/recover.mt`](fleet/recover.mt) |
 
 The masses, friction and servo gains are illustrative. Z3 checks language and translation properties. The physical assertions cover specific simulated trajectories and cannot establish safety on real machinery.
