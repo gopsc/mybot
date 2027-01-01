@@ -1,6 +1,6 @@
 # Native MT Action Runtime ABI
 
-[简体中文](mt-runtime-abi.zh-CN.md) · [Formal Specification](mt-formal-spec.md) · [Formal Verification](../formal/README.md) · [Benchmarks](benchmarks/mt-compiler.md)
+[简体中文](mt-runtime-abi.zh-CN.md) · [Formal Specification](mt-formal-spec.md) · [Formal Verification](../formal/README.md) · [Benchmarks](benchmarks/mt-compiler.md) · [ARM deployment proposal](mt-edge/README.md)
 
 A compiled `.mt` action object is a self-contained native module compiled by LLVM. It cleanly separates **control flow and checked math** (owned by the compiled code) from **variable storage, receipts, budgets, and hardware I/O** (owned by the host):
 

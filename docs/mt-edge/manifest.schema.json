@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mybot edge package manifest v1",
+  "description": "One compiled program for one board and port. Execution policy and artifact verification are separate checks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format", "abi", "program", "cir_sha256", "schema_sha256", "inputs_sha256",
+    "profile_sha256", "hal_sha256", "evidence_sha256", "target", "payload", "limits", "io"
+  ],
+  "properties": {
+    "format": { "const": "mybot.edge/1" },
+    "abi": { "const": 1 },
+    "program": { "type": "string", "minLength": 1, "description": "Logical program identifier." },
+    "cir_sha256": { "$ref": "#/$defs/sha256" },
+    "schema_sha256": { "$ref": "#/$defs/sha256" },
+    "inputs_sha256": { "$ref": "#/$defs/sha256" },
+    "profile_sha256": { "$ref": "#/$defs/sha256" },
+    "hal_sha256": { "$ref": "#/$defs/sha256" },
+    "evidence_sha256": { "$ref": "#/$defs/sha256" },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port", "board", "triple"],
+      "properties": {
+        "port": { "type": "string" },
+        "board": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "not": { "pattern": "[^a-z0-9-]" }
+        },
+        "triple": { "type": "string" }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "port": { "const": "linux-armv7hf" },
+            "triple": { "const": "armv7-unknown-linux-gnueabihf" }
+          }
+        },
+        {
+          "properties": {
+            "port": { "const": "linux-aarch64" },
+            "triple": { "const": "aarch64-unknown-linux-gnu" }
+          }
+        },
+        {
+          "properties": {
+            "port": { "const": "bare-v7em" },
+            "triple": { "const": "thumbv7em-none-eabi" }
+          }
+        },
+        {
+          "properties": {
+            "port": { "const": "rtos-v8m" },
+            "triple": { "const": "thumbv8m.main-none-eabi" }
+          }
+        }
+      ]
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "bytes", "sha256"],
+      "properties": {
+        "kind": { "enum": ["elf", "firmware"] },
+        "bytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_ms", "play_ms", "lease_ms", "stack_bytes", "heap_bytes", "output_bytes", "receipts"],
+      "properties": {
+        "run_ms": { "$ref": "#/$defs/positive_uint32" },
+        "play_ms": { "$ref": "#/$defs/positive_uint32" },
+        "lease_ms": { "$ref": "#/$defs/positive_uint32" },
+        "stack_bytes": { "$ref": "#/$defs/positive_uint32" },
+        "heap_bytes": { "$ref": "#/$defs/positive_uint32" },
+        "output_bytes": { "$ref": "#/$defs/positive_uint32", "maximum": 8388608 },
+        "receipts": { "$ref": "#/$defs/positive_uint32", "maximum": 10000 }
+      }
+    },
+    "io": { "enum": ["fixture", "bridge", "hardware"] }
+  },
+  "if": {
+    "properties": {
+      "target": { "properties": { "port": { "enum": ["linux-armv7hf", "linux-aarch64"] } } }
+    }
+  },
+  "then": {
+    "properties": { "payload": { "properties": { "kind": { "const": "elf" } } } }
+  },
+  "else": {
+    "properties": { "payload": { "properties": { "kind": { "const": "firmware" } } } }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "maxLength": 64,
+      "description": "The all-zero example placeholder must be rejected before execution."
+    },
+    "positive_uint32": { "type": "integer", "minimum": 1, "maximum": 4294967295 }
+  }
+}
