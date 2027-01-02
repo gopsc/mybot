@@ -2,13 +2,13 @@
 
 [简体中文](README.zh-CN.md) · [Graph control specification](../../docs/mt-formal-spec.md)
 
-Run from the checkout root. This kinematic experiment needs no MuJoCo installation. Use `--backend llvm` with the `compiler` extra to run the same program through the JIT.
+Run from the checkout root. This kinematic experiment needs no MuJoCo installation. Install `pymybot[compiler]` for the default LLVM JIT or pass `--backend interpreter` for the base install.
 
 ```sh
 pymybot run --robot demos/sim_formation/formation.sql \
   --module-path demos/sim_formation/modules \
   --world demos/sim_formation/formation_world.toml \
-  --input demos/sim_formation/formation_run.mt --backend interpreter > formation.json
+  --input demos/sim_formation/formation_run.mt --backend llvm > formation.json
 ```
 
 Three independent mobile bodies share `sim://formation`. In the Y-up world their planar coordinates are X and Z in metres. Each pair of `pose_sensor` and `motion` devices selects one named `instance`. After the driver writes all three velocity commands, one write to the `sim_clock` device advances all bodies by 50 ms. This replaces wall-clock stepping.

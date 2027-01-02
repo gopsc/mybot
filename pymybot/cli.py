@@ -126,6 +126,7 @@ def parser():
     commands = p.add_subparsers(dest="command", required=True)
     descriptions = {
         "check": "Statically validate structure SQL and action syntax, types and references",
+        "edge": "Build, install or run signed ARM simulation packages",
         "compile": "Compile an action script for an edge controller without activating hardware",
         "discover": "Enumerate host UART/FTDI/I2C/SPI devices read-only and suggest structure SQL",
         "hardware": "List declared hardware without probing or activating it",
@@ -151,6 +152,10 @@ def parser():
     for name, description in descriptions.items():
         command = commands.add_parser(name, help=description, description=description, allow_abbrev=False)
         p.subparsers[name] = command
+        if name == "edge":
+            from .edge.cli import arguments
+            arguments(command)
+            continue
         if name == "config":
             command.add_argument("--no-agent", action="store_true",
                                  help="accepted for CLI consistency; config never uses a model")
@@ -402,7 +407,8 @@ def parser():
             command.add_argument("--stats", action="store_true", help="include lowering counts and proof names in stdout JSON")
             command.add_argument("-o", "--output", help="output file (defaults to input with format suffix)")
         if name == "run":
-            command.add_argument("--backend", choices=("auto", "interpreter", "llvm"), default="auto")
+            command.add_argument("--backend", choices=("auto", "interpreter", "llvm"), default="llvm",
+                                 help="MT execution backend (default: strict llvm, auto allows availability fallback)")
         if name in {"run", "agent"}:
             schedule = command.add_argument_group("MT Parallel (operator settings for action scripts)")
             schedule.add_argument("--parallel-depth", choices=("shared", "path"),
@@ -627,7 +633,7 @@ def parse_args(argv=None):
     if arguments in (["--version"], ["-V"]):
         print(f"pymybot {__version__}")
         raise SystemExit(0)
-    commands = {"compile", "check", "hardware", "scripts", "query", "run", "sample", "apply-sql",
+    commands = {"edge", "compile", "check", "hardware", "scripts", "query", "run", "sample", "apply-sql",
                  "agent", "gui", "serve", "mcp", "doctor", "sessions", "prompts", "roles", "new",
                  "discover", "assets", "dnfs", "config"}
     # --no-gui is a top-level switch: the GUI is the default entry, so drop it
@@ -1228,6 +1234,9 @@ def config_command(args):
 
 
 def execute(args, stop):
+    if args.command == "edge":
+        from .edge.cli import execute as edge_command
+        return edge_command(args)
     if args.command == "new":
         from .scaffold import create_robot
         return create_robot(args.dir, args.name, force=args.force)
@@ -1384,7 +1393,7 @@ def execute(args, stop):
         robot.active()
         if args.command == "run":
             return {"outputs": robot.run(action, base_dir=str(base_dir), vars=bindings, timeout=args.timeout,
-                                         backend=getattr(args, "backend", "auto"),
+                                         backend=getattr(args, "backend", "llvm"),
                                          parallel_depth=args.parallel_depth or "shared",
                                          parallel_yield=args.parallel_yield or "row",
                                          parallel_wait=args.parallel_wait or "blocking")}
@@ -1476,7 +1485,7 @@ def main(argv=None):
         if protocol:
             return 0
         output = dumps({"ok": True, "command": args.command, **result})
-        code = 0
+        code = 1 if args.command == "edge" and result.get("ok") is False else 0
     except (KeyboardInterrupt, AgentInterrupted) as exc:
         stop.set()
         if protocol:
@@ -1490,6 +1499,8 @@ def main(argv=None):
         if protocol:
             return code
         extra = {key: getattr(exc, key) for key in ("tool_events", "cleanup_errors") if hasattr(exc, key)}
+        if getattr(args, "command", None) == "edge" and args.operation == "start":
+            extra["state"] = "unknown"
         output = dumps({"ok": False, "error": {"type": type(exc).__name__, "message": str(exc)}, **extra})
     finally:
         for sig, handler in handlers.items():

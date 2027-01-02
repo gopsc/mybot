@@ -1,0 +1,71 @@
+spec_version = 1
+name = "claw-transfer"
+description = "One floating base, three supports and a two-finger manipulator. Units are metres and kilograms."
+seed = 501
+dt = 0.01
+
+# Calibrations follow the built-in spider demo. These are simulation parameters.
+joints = [
+  { id="slew", index=0, neutral=90, role="hip" },
+  { id="lift", index=1, neutral=0, role="thigh" },
+  { id="jaw",  index=2, neutral=25, role="claw" },
+  { id="hip1", index=3, neutral=90, role="hip", mirror=true },
+  { id="leg1", index=4, neutral=0, role="thigh" },
+  { id="pad1", index=5, neutral=25, role="claw" },
+  { id="hip2", index=6, neutral=90, role="hip" },
+  { id="leg2", index=7, neutral=0, role="thigh" },
+  { id="pad2", index=8, neutral=25, role="claw" },
+  { id="hip3", index=9, neutral=90, role="hip", mirror=true },
+  { id="leg3", index=10, neutral=0, role="thigh" },
+  { id="pad3", index=11, neutral=25, role="claw" }
+]
+legs = [
+  { id="pick", yaw=-5.7, hip_x=0.072, hip_z=0.088, joints=["slew","lift","jaw"] },
+  { id="lb", yaw=-174.3, hip_x=-0.072, hip_z=0.088, joints=["hip1","leg1","pad1"] },
+  { id="lf", yaw=174.3, hip_x=-0.072, hip_z=-0.088, joints=["hip2","leg2","pad2"] },
+  { id="rf", yaw=5.7, hip_x=0.072, hip_z=-0.088, joints=["hip3","leg3","pad3"] }
+]
+
+[state]
+y = 0.12
+
+[physics]
+backend = "mujoco"
+up_axis = "y"
+substep_hz = 500
+hip_radius = 0.013
+thigh_radius = 0.010
+
+[physics.claw]
+length = 0.026
+radius = 0.003
+outset = 0.016
+mass = 0.004
+friction = 1.1
+max_torque = 0.08
+kp = 0.35
+kv = 0.009
+
+[[devices]]
+id = "clock"
+type = "sim_clock"
+bus = "i2c"
+path = "sim://pickup"
+address = 0x16
+
+[[instances]]
+id = "stock"
+model = "stock.toml"
+position = [0.197, 0, 0.1005]
+yaw_deg = -5.7
+
+# Paint marks have no collision geometry. Both destinations are on the floor.
+[[instances]]
+id = "near"
+model = "zone.toml"
+position = [0.229, 0, 0.150]
+
+[[instances]]
+id = "far"
+model = "zone.toml"
+position = [0.198, 0, 0.199]

@@ -38,7 +38,7 @@ pymybot 想解决的就是这一段。我们用一张结构 SQL 描述机器人�
 
 ## 快速开始
 
-要求 Python 3.11+。先装基础依赖，不接硬件也能把链路跑通。
+要求 Python 3.11+。下方的测试依赖包含 LLVM 编译器，支持 `pymybot run` 和 `Robot.run` 默认的严格编译模式。也可以只安装 `.[compiler]`。仅安装基础包时，请显式指定 `--backend interpreter` 或传入 `backend="interpreter"`。示例无需连接硬件。
 
 ```sh
 git clone https://github.com/gopsc/mybot.git

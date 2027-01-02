@@ -16,7 +16,7 @@ def operator_type(op: str, left: str, right: str | None = None) -> str | None:
         return "boolean" if left == right == "boolean" else None
     if op in {"==", "!="}:
         return "boolean" if left == right and left in SCALARS else None
-    if op == "+" and left in NAMES and right in NAMES and "text" in (left, right):
+    if op == "+" and left in SCALARS and right in SCALARS and "text" in (left, right):
         return "text"
     if left == right == "number":
         if op in {"<", "<=", ">", ">="}:

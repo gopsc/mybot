@@ -58,8 +58,8 @@ INSERT INTO TCP (name, host, port) VALUES ('net', '127.0.0.1', 9000);
 | `net.recv_str` | `1` 接收 UTF-8，回执含 `recv_str`、`received` 与 `status` |
 
 操作旗标为 `0` 时不执行；一次派发最多一个有效操作，可附带 `timeout` / `num_recv` 设置。
-MT 普通单元格只接受数字，文本须使用 `$("...")` 或字符串表达式；表达式内不能包含
-实际空白，含空白的文本可放在 `@Struct` JSON 字段中再通过表达式引用。接收字段可按普通
+MT 中的文本使用 `$("...")` 或字符串表达式。引号中的空格会保留，例如 `$("hello world")`。
+接收字段可按普通
 MT 捕获规则读取，例如 `net.recv_hex net.reply; 1 $reply=recv_hex;`。
 
 TCP 是字节流：接收最多读取 `num_recv` 字节，不保证填满或返回一个完整报文。

@@ -19,7 +19,7 @@ SQL = (HERE / "polishing.sql").read_text(encoding="utf-8")
 
 
 def simulate(job):
-    trial, method, preset = job
+    trial, method, preset, backend = job
     spec = load_world_spec(HERE / "polishing_world.toml")
     for device in spec.devices:
         if device.type == "quat_imu":
@@ -28,7 +28,7 @@ def simulate(job):
     update, = parse_sql(f"UPDATE Polisher SET trial={trial} WHERE name='rig';")
     apply_statement(robot.tables, update, allow_mutations=True)
     with robot:
-        output = robot.run(SCRIPTS, base_dir=HERE, backend="interpreter",
+        output = robot.run(SCRIPTS, base_dir=HERE, backend=backend,
                            vars={"METHOD": method, "PRESET": preset, "PREDICT": "1"})
     frames = [r for r in output if "participants" in r]
     samples = [r for r in output if "sample" in r]
@@ -44,7 +44,7 @@ def simulate(job):
                 root_weights=[r["weights"] for r in frames])
 
 
-def replay(executor, file, preset):
+def replay(executor, file, preset, backend="llvm"):
     with np.load(file, allow_pickle=False) as data:
         profile = data["profiles"].tolist().index("burst_cap2")
         path = data["paths"].tolist().index("cascade")
@@ -57,9 +57,9 @@ def replay(executor, file, preset):
         loads = data["normal_force_n"][:, :, profile, path, prediction, signs]
         sources = data["acquisition_index"][:, path]
         weights = data["final_weights"][:, profile, :, 0]
-    jobs = [(i, m, preset) for i in range(32) for m in methods]
+    jobs = [(i, m, preset, backend) for i in range(32) for m in methods]
     errors = {}
-    for (i, method, _), actual in zip(jobs, executor.map(simulate, jobs), strict=True):
+    for (i, method, _, _), actual in zip(jobs, executor.map(simulate, jobs), strict=True):
         j = methods.index(method)
         expected = dict(attitude_error_deg=observed[i, j], normal_force_n=loads[i, j],
                         acquisition_index=sources[i], root_weights=weights[i])
@@ -73,8 +73,10 @@ def replay(executor, file, preset):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="QuaternionConsensus-Artifact directory")
+    parser.add_argument("--backend", choices=["llvm", "interpreter"], default="llvm")
+    parser.add_argument("--jobs", type=int, default=2)
     args = parser.parse_args()
-    with ProcessPoolExecutor(max_workers=2) as pool:
-        print(json.dumps({preset: replay(pool, args.archive / file, preset)
+    with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+        print(json.dumps({preset: replay(pool, args.archive / file, preset, args.backend)
                           for preset, file in (("retained_half", "retained-series.npz"),
                                                ("maximin_4link", "weighted-series.npz"))}))

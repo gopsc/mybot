@@ -14,7 +14,7 @@ from .types import KINDS, operator_results
 class ExprNode:
     kind: str
     span: Span
-    value: str | float | None
+    value: str | float | bool | None
     children: tuple[ExprNode, ...]
     result_types: frozenset[str]
 

@@ -102,7 +102,7 @@
 
 ## 动手跑两个仿真示例
 
-在 MyBot 仓库根目录激活 Python 环境，用 Bash 执行以下命令。编队使用内置仿真器，腕部抛光还需要 MuJoCo。可以运行 `python -m pip install -e '.[mujoco]'` 一并安装。命令会把 JSON 结果保存在当前目录。
+在 MyBot 仓库根目录激活 Python 环境，用 Bash 执行以下命令。编队使用内置仿真器，腕部抛光还需要 MuJoCo。可以运行 `python -m pip install -e '.[compiler,mujoco]'` 一并安装。命令会把 JSON 结果保存在当前目录。
 
 ### 1. 观察三角形怎样成形
 
@@ -110,7 +110,7 @@
 demo=demos/sim_formation
 pymybot run --robot "$demo/formation.sql" --module-path "$demo/modules" \
   --world "$demo/formation_world.toml" --input "$demo/formation_run.mt" \
-  --backend interpreter > formation.json
+  --backend llvm > formation.json
 ```
 
 打开[编队脚本](../demos/sim_formation/formation_run.mt)。下面这行把实测位置交给 `triangle`，将返回的 `states` 存到 `goals`。下一个动作就用这组目标指导各台机器人移动。
@@ -127,7 +127,7 @@ demo=demos/sim_polishing
 for p in 0 1; do
   pymybot run --robot "$demo/polishing.sql" --module-path "$demo/modules" \
     --world "$demo/polishing_world.toml" --input "$demo/polishing_run.mt" \
-    --backend interpreter --var METHOD=aligned --var PRESET=retained_half \
+    --backend llvm --var METHOD=aligned --var PRESET=retained_half \
     --var PREDICT=$p > "wrist-$p.json"
 done
 ```

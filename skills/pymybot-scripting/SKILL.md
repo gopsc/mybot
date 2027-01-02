@@ -45,7 +45,7 @@ references 内的相对路径均以仓库根 `mybot/` 为基准。
    Python 驱动走内存虚拟总线，无需内嵌模型。虚拟与真机用分别命名的 SQL。
 8. `destroy` 是尽力释放：资源不可用就跳过动作、仍返回 OK。可选 `safe(data)` 在 abort 时、`destroy`
    之前按激活逆序调用；它拿到 `mode="safe"`，但仍是协作式软件停止，不是硬件急停。
-9. `@if`/`@while` 条件写在块名内且中间无空格：`@if(x>0)`；Action、控制块和 Reflex body
+9. `@if`/`@while` 后紧跟左括号，括号内允许空白，如 `@if(x > 0 && enabled == true)`。Action、控制块和 Reflex body
    均可混排矩阵与嵌套 Action/if/while。Include 只在最外层，body 内 Merge 只合并其后的纯矩阵，不能横向合并嵌套块。
    只供引用的片段脚本用 `_` 开头的文件名——agent 的脚本清单会隐藏它们，仍可正常 `@Include`。
 10. 默认拒绝物理设备、非回环网络与宿主命令执行（`--allow-hardware` 才放开）；virt 总线、`loop://` 与回环 HTTP（127.0.0.1/localhost/[::1]）不需要该开关。
@@ -58,6 +58,9 @@ references 内的相对路径均以仓库根 `mybot/` 为基准。
     Reflex 体内每行也算一步），轮转顺序固定所以回执可复现，预算/取消与顺序执行共用；
     分支变量互相隔离、结束按完成顺序合并回外层；短分支自动退出，不能直接带自己的矩阵行。
     完整语义见 `references/action-mt.md` 第 4 节末。
+14. `Robot.run` 和 `pymybot run` 默认使用严格 LLVM 编译。安装 `pymybot[compiler]` 后运行，
+    或显式选择 `--backend interpreter`。`true`、`false` 是布尔字面量，变量需另取名。
+    `$(0x1.8p+2)` 等于 `6`。表达式类型、优先级和拼接规则见 `references/action-mt.md` 第 3 节。
 
 ## 验证闭环（在 `mybot/` 下执行）
 

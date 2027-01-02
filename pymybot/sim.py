@@ -265,8 +265,66 @@ def _pose_quaternion(pose):
     return list(_multiply_quaternions(_multiply_quaternions(qy, qx), qz))
 
 
+class _PlanarDrive:
+    def command_velocity(self, *, forward=None, right=None, yaw_rate=None):
+        """Set a body-frame velocity hold.
+
+        ``forward`` is +X in the body frame (m/s), ``right`` is +Z (the
+        model's lateral axis, m/s), and ``yaw_rate`` is radians per second --
+        the same unit as ``SimWorld.yaw`` and MuJoCo's angular velocity.
+        Omitting an axis leaves it unchanged. The hold is re-applied once per
+        world tick by the kinematic backend and fed into the free joint by
+        MuJoCo.
+        """
+        with self._lock:
+            heading = self.yaw
+            cos_y, sin_y = math.cos(heading), math.sin(heading)
+            if self._motion_hold is not None:
+                previous_forward = self._motion_hold[0] * cos_y + self._motion_hold[1] * sin_y
+                previous_right = -self._motion_hold[0] * sin_y + self._motion_hold[1] * cos_y
+            else:
+                previous_forward = self.vx * cos_y + self.vz * sin_y
+                previous_right = -self.vx * sin_y + self.vz * cos_y
+            local_forward = previous_forward if forward is None else float(forward)
+            local_right = previous_right if right is None else float(right)
+            if yaw_rate is not None:
+                local_yaw = float(yaw_rate)
+            elif self._motion_hold is not None:
+                local_yaw = self._motion_hold[2]
+            else:
+                local_yaw = self.yaw_rate
+            # Body-frame components pass through cos/sin when a hold exists, so
+            # a zero command can carry a tiny float residue; treat it as zero so
+            # clearing all three axes actually releases the hold.
+            if (abs(local_forward) < 1e-12 and abs(local_right) < 1e-12
+                    and abs(local_yaw) < 1e-12):
+                self.vx = self.vz = 0.0
+                self.yaw_rate = 0.0
+                self._motion_hold = None
+            else:
+                self.vx = local_forward * cos_y - local_right * sin_y
+                self.vz = local_forward * sin_y + local_right * cos_y
+                self.yaw_rate = local_yaw
+                self._motion_hold = (self.vx, self.vz, self.yaw_rate)
+
+
 @dataclass
-class SimWorld:
+class _BodyRegisters(_PlanarDrive):
+    """Sensor and drive state for one free joint in the parent solver."""
+    shape: BodyShape
+    _lock: object
+    yaw: float
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    vx: float = 0.0
+    vz: float = 0.0
+    yaw_rate: float = 0.0
+    _motion_hold: tuple | None = None
+
+
+@dataclass
+class SimWorld(_PlanarDrive):
     """A small deterministic world: pose, joint targets and a gimbal.
 
     The geometry comes from ``shape``: which joints exist, which legs they
@@ -622,47 +680,6 @@ class SimWorld:
         tolerance = self.shape.physics.stance_tolerance
         return [leg for leg in range(len(self.shape.legs))
                 if self._leg_support(leg) >= stance - tolerance]
-
-    def command_velocity(self, *, forward=None, right=None, yaw_rate=None):
-        """Set a body-frame velocity hold.
-
-        ``forward`` is +X in the body frame (m/s), ``right`` is +Z (the
-        model's lateral axis, m/s), and ``yaw_rate`` is radians per second --
-        the same unit as ``SimWorld.yaw`` and MuJoCo's angular velocity.
-        Omitting an axis leaves it unchanged. The hold is re-applied once per
-        world tick by the kinematic backend and fed into the free joint by
-        MuJoCo.
-        """
-        with self._lock:
-            heading = self.yaw
-            cos_y, sin_y = math.cos(heading), math.sin(heading)
-            if self._motion_hold is not None:
-                previous_forward = self._motion_hold[0] * cos_y + self._motion_hold[1] * sin_y
-                previous_right = -self._motion_hold[0] * sin_y + self._motion_hold[1] * cos_y
-            else:
-                previous_forward = self.vx * cos_y + self.vz * sin_y
-                previous_right = -self.vx * sin_y + self.vz * cos_y
-            local_forward = previous_forward if forward is None else float(forward)
-            local_right = previous_right if right is None else float(right)
-            if yaw_rate is not None:
-                local_yaw = float(yaw_rate)
-            elif self._motion_hold is not None:
-                local_yaw = self._motion_hold[2]
-            else:
-                local_yaw = self.yaw_rate
-            # Body-frame components pass through cos/sin when a hold exists, so
-            # a zero command can carry a tiny float residue; treat it as zero so
-            # clearing all three axes actually releases the hold.
-            if (abs(local_forward) < 1e-12 and abs(local_right) < 1e-12
-                    and abs(local_yaw) < 1e-12):
-                self.vx = self.vz = 0.0
-                self.yaw_rate = 0.0
-                self._motion_hold = None
-            else:
-                self.vx = local_forward * cos_y - local_right * sin_y
-                self.vz = local_forward * sin_y + local_right * cos_y
-                self.yaw_rate = local_yaw
-                self._motion_hold = (self.vx, self.vz, self.yaw_rate)
 
     def set_joint(self, index, degrees):
         index = int(index)
@@ -1066,9 +1083,10 @@ class MotionSim:
         world = self.world
         speed = min(self.max_speed, math.hypot(world.vx, world.vz))
         angle = math.atan2(world.vz, world.vx) if speed > 0 else 0.0
-        yaw = world.yaw
-        forward = speed * math.cos(angle + yaw)
-        right = -speed * math.sin(angle + yaw)
+        # Undo the body-to-world rotation used by command_velocity.
+        local_angle = angle - world.yaw
+        forward = speed * math.cos(local_angle)
+        right = speed * math.sin(local_angle)
         clearance = world.y - world.shape.physics.ground_height
         values = (forward, right, math.degrees(world.yaw_rate), clearance)
         registers = []
@@ -1106,6 +1124,8 @@ class MotionSim:
         elif register == 7:
             target = max(0.0, self._decode(data[1], data[2]))
             world = self.world
+            if isinstance(world, _BodyRegisters):
+                return False  # height comes from contacts in the common solver
             with world._lock:
                 world.y += target - (world.y - world.shape.physics.ground_height)
                 world.vy = 0.0
@@ -1623,19 +1643,26 @@ def build_rig_from_spec(spec, *, world=None, structure=None, bus_map=None,
     # A shared bus may address independent mobile actors without starting
     # child robots. SimWorld.step already advances every actor in lockstep.
     actors = {device.params["instance"] for device in spec.devices if "instance" in device.params}
+    endpoints = {}
     for item in spec.instances:
         if item.id in actors:
             source = item.source_spec
             shape = source.shape if source else BodyShape(joints=(), legs=(), physics=spec.shape.physics)
+            if spec.shape.physics.backend == "mujoco":
+                endpoint = _BodyRegisters(shape, world._lock, -math.radians(item.yaw_deg))
+                world._engine.bind_mobile(item.id, endpoint)
+                endpoints[item.id] = endpoint
+                continue
             x, y, z = item.position
             world.instance_worlds[item.id] = SimWorld(
                 dt=world.dt, shape=shape, view=source.view if source else ViewSpec(), x=x, y=y, z=z,
                 yaw=-math.radians(item.yaw_deg), gravity=shape.physics.gravity, friction=shape.physics.friction)
+            endpoints[item.id] = world.instance_worlds[item.id]
     for device in spec.devices:
         factory = COMPONENT_REGISTRY.get(device.type)
         if factory is None:
             raise WorldSpecError(f"unknown simulation component type: {device.type!r}")
-        actor = world.instance_worlds[device.params["instance"]] if "instance" in device.params else world
+        actor = endpoints[device.params["instance"]] if "instance" in device.params else world
         rig.attach_bus(device.bus, device.path, device.address, factory(actor, device, spec))
     structures = {}
     for item in spec.instances:

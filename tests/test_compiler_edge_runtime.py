@@ -328,6 +328,29 @@ def test_native_receipts_and_unwind(tmp_path, source):
         assert run(exe, stop) == reference(source, stop=stop)
 
 
+def test_boolean_and_hex_literals_in_dynamic_and_native_guards(tmp_path):
+    source = """@Struct(cfg)
+{"true":true,"false":false,"items":[0,5]}
+@
+@Vars
+name value;
+gain $( 0x1.8p-1 + 0x1p-2 );
+@
+@if(true && 0 < gain == 2 > 1)
+a.p; $(gain * ( 0X.8p+2 + 1 ));
+@
+@while(false && 1 / 0 > 0)
+a.p; 0;
+@
+@if(cfg.true == true && cfg.false == false)
+b.p; $(cfg.items[0x1] + 0x1p-2);
+@
+"""
+    expected = reference(source)
+    assert expected[0] == [("a", [("p", 3.0)]), ("b", [("p", 5.25)])]
+    assert run(build(tmp_path, source)) == expected
+
+
 def test_compile_and_runtime_bindings(tmp_path):
     tables = [Matrix("Vars", [["name", "value", "precision", "round"], ["N", "1.55", "3", "1"]]),
               Matrix("Alias", [["name", "alias"], ["device", "b"]])]
@@ -874,3 +897,22 @@ wrist.tick wrist.q wrist.source_tick wrist.q_d;
         expected = reference(source.replace("N 1;", f"N {case};"))
         assert expected == ([], [], [], 1)
         assert run(exe, bindings=case) == expected
+
+
+def test_text_plus_preserves_operand_order_and_scalar_spelling(tmp_path):
+    source = '''@Struct(s)
+{"flag":false,"digits":"03"}
+@
+@Action
+a.left a.right a.combo a.sum;
+$(true+"!") $("off="+s.flag) $(s.digits+1+true) $(1+2+"kg");
+$((1<2)+"!") $("off="+false) $("temp="+-0x0) $("bar="+(1/3));
+@
+'''
+    expected = reference(source)
+    assert expected[0] == [
+        ("a", [("left", "true!"), ("right", "off=false"), ("combo", "031true"), ("sum", "3kg")]),
+        ("a", [("left", "true!"), ("right", "off=false"), ("combo", "temp=-0"),
+               ("sum", "bar=0.333333333333333")]),
+    ]
+    assert run(build(tmp_path, source)) == expected

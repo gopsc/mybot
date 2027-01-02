@@ -33,6 +33,10 @@ def test_asset_plan_covers_all_runtime_roots():
 
 @pytest.mark.parametrize("missing", [
     "demos/claw_block.toml",
+    "demos/industrial_mt/inspection/_survey.mt",
+    "demos/industrial_mt/fleet/world.toml",
+    "demos/industrial_mt/weld/modules/Welder.py",
+    "tools/bench_industrial_mt.py",
     "tests/fixtures/sim_baseline.json",
     "docs/config.toml.example",
     "docs/dnfs.toml.example",

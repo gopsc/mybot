@@ -113,7 +113,7 @@ class Program:
     matrices: tuple[FrozenMatrix, ...]
     tables: tuple
     reflexes: tuple[tuple[str, int], ...]
-    compat: bool = True
+    compat: bool = False
     numeric_parameters: tuple[tuple[str, str | None], ...] = ()
     edge_devices: tuple | None = None
     edge_protected: tuple = ()
@@ -335,7 +335,7 @@ class Program:
         return hashlib.sha256(self.serialized.encode()).hexdigest()
 
 
-def lower(matrices, *, compat=True) -> Program:
+def lower(matrices, *, compat=False) -> Program:
     """Build CIR without evaluating cells or looking up devices.
 
     Syntax errors in executable statements become error instructions at the

@@ -8,6 +8,20 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- MT expressions support `true`, `false`, hexadecimal floats and whitespace inside
+  `$(...)`, `@if(...)` and `@while(...)`. Ordering binds more tightly than equality.
+  Concatenation with text renders booleans in lowercase on all three runtimes.
+- Eight new Z3 checks cover the execution policy, literals, operators and limits.
+  Two weighted gain-graph simulations model print registration and drilling alignment.
+- [Twelve MuJoCo workcells](demos/industrial_mt/README.md) exercise 40 MT programs,
+  including 18 fault or recovery cases. A four-jack lift uses complex consensus
+  to limit skew, and a camera gimbal uses quaternion fusion to gate exposures.
+  The verifier checks that graph outputs reach the simulated actuators.
+  The [benchmark](docs/benchmarks/industrial-gains.md) compares interpreter,
+  LLVM JIT and standalone execution of verified IR.
+  Multiple mobile bodies can share one MuJoCo world with independent motion and
+  pose registers. Motion readback now accounts for the vehicle heading.
+
 - `pymybot mcp --transport http --host ADDR --port PORT` serves the standard MCP
   Streamable HTTP transport at `/mcp` (default `127.0.0.1:8765`); stdio remains
   the default. Startup lines and the non-loopback unauthenticated warning go to
@@ -64,6 +78,10 @@ the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is in flight ends.
 
 ### Changed
+
+- `Robot.run` and the CLI default to strict LLVM compilation. Install `pymybot[compiler]`
+  or explicitly select `interpreter` or `auto`. Rename any scalar bindings named
+  `true` or `false`. Unary operators now check every operand and count toward the limit.
 
 - The GUI syncs the dnfs cache once at launch, then reads it: activation, chat
   turns, the editor's 检查 and the command panel no longer walk the remote tree.

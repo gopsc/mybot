@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20.0)
+find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
+project(mt_an521 C)
+target_sources(app PRIVATE main.c)
+target_link_libraries(app PUBLIC ${MT_OBJECTS})
+zephyr_ld_options(-Wl,--wrap=_read_r,--wrap=_write_r,--wrap=_sbrk_r)

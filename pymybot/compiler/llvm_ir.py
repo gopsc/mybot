@@ -415,6 +415,8 @@ class _Code:
                 if op == "literal":
                     if isinstance(node[1], str):
                         self.call("push_text", s=node[1], a=len(node[1].encode()))
+                    elif isinstance(node[1], bool):
+                        self.push(ir.Constant(ir.IntType(1), node[1]), logical=True)
                     else:
                         self.push(ir.Constant(D, node[1]))
                 elif op == "variable":
@@ -494,7 +496,7 @@ class _Code:
             self.steps(native_only=True)
             if phase == "visit":
                 if op == "literal":
-                    values[reg] = ir.Constant(D, node[1])
+                    values[reg] = ir.Constant(ir.IntType(1) if isinstance(node[1], bool) else D, node[1])
                 elif op == "variable":
                     values[reg] = inputs[node[1]]
                 else:

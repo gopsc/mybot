@@ -51,6 +51,38 @@ def test_classifies_cells_and_header_expressions():
     assert [e.value for e in action.rows[0][0].expressions] == ["dev", "msg"]
 
 
+def test_grouped_expression_spans_and_comparison_hierarchy():
+    text = ('# Ω\r\n@if(a < b == c > d &&\r\n true) # comment\r\n'
+            '$("d" + 1).$(");#\\"" + 2) d.y;\r\n$( 0x1.8p+2 ) $(0x1 +\r\n 2);\r\n@\r\n')
+    guard, = parse_source(text).blocks
+    eq, flag = guard.header.expressions[0].children
+    assert (eq.kind, eq.children[0].kind, eq.children[1].kind) == ("==", "<", ">")
+    assert flag.value is True and flag.result_types == {"boolean"}
+    assert (flag.span.line, flag.span.column) == (3, 2)
+    action, = guard.children
+    first, second = action.rows[1]
+    hex_number, = first.expressions
+    assert hex_number.value == 6.0
+    assert text.encode()[hex_number.span.start:hex_number.span.end] == b"0x1.8p+2"
+    assert second.span.end_line == 6
+    assert tuple(e.kind for e in action.rows[0][0].expressions) == ("+", "+")
+    assert parse_matrices(freeze_matrices(parse_matrices(text))) == parse_matrices(text)
+    with pytest.raises(ScriptError, match="Line 3: unterminated quoted string"):
+        parse_source('@Action\nd.p; $(1 +\n "missing);\n@')
+
+
+@pytest.mark.parametrize("source", [
+    "@Vars\nname value; true 1;\n@\n@Action\n@",
+    "@Alias\nname alias; false hi;\n@\n@Action\n@",
+    "@Struct(true)\n{}\n@\n@Action\n@",
+    "@Action\nd.x; $false=value;\n@",
+    "@Reflex(step)\n@\n@Action\nstep.true; 1;\n@",
+])
+def test_boolean_keywords_cannot_be_rebound(source):
+    with pytest.raises(ScriptError, match="reserved boolean literal"):
+        check_matrices(parse_matrices(source))
+
+
 def test_freezing_rejects_unexpanded_replay_directive():
     from pymybot.security import SecurityError
     with pytest.raises(SecurityError, match="Unexpanded file directive"):
@@ -93,7 +125,9 @@ def test_freezing_deep_implicit_actions_preserves_depth():
     ('@Alias\nname alias; dev emitter;\n@\n@Action\ndev.x; 1;\n@', "Scalar"),
     ('@Struct(s)\n{"x":null}\n@\n@Action\nd.x; $(s.x);\n@', "Action parameter"),
     ('@Struct(s)\n{"x":[]}\n@\n@Action\nd.x; $(s.x[1]);\n@', "out of bounds"),
-    ("@Action\nd.x; $(0x1);\n@", "trailing input"),
+    ("@Action\nd.x; $(0x1p);\n@", "trailing input"),
+    ("@Action\nd.x; $(true);\n@", "Action parameter"),
+    ("@Vars\nname value; x $(false);\n@\n@Action\n@", "@Vars expression"),
     ("@Action\nd.x; $x=y..a;\n@", "expected"),
 ])
 def test_check_rejects_static_errors_even_in_unused_definitions(source, message):
@@ -142,3 +176,20 @@ def test_check_uses_declarations_bindings_and_schema_without_drivers():
     with pytest.raises(ScriptError, match="duplicates"):
         check('$(a).x sensor.$("x")', "1 2", "@Alias\nname alias; a sensor;\n@\n")
     check("f.arg", '$("a")', "@Reflex(f)\n@Vars\nname value; arg 1;\n@\nsensor.x; $(arg);\n@\n")
+
+
+def test_concatenation_counts_utf8_bytes_before_join(monkeypatch):
+    from pymybot import expr
+    monkeypatch.setattr(expr, "MAX_BODY", 6)
+    assert Expression('"π"+true').evaluate(None) == "πtrue"
+    with pytest.raises(ScriptError, match="Concatenated text"):
+        Expression('false+"π"').evaluate(None)
+
+
+@pytest.mark.parametrize("body", ["true+false", "1+true", "false+0", 'cfg+"x"', '"x"+cfg.items', 'cfg.n+""'])
+def test_plus_rejects_nonscalars_and_boolean_arithmetic(body):
+    cfg = {"items": [], "n": None}
+    with pytest.raises(ScriptError):
+        Expression(body).evaluate(lambda name: cfg)
+    with pytest.raises(ScriptError, match="operand types"):
+        check_matrices(parse_matrices('@Struct(cfg)\n{"items":[],"n":null}\n@\n@Action\nd.p; $(' + body + ');\n@'))

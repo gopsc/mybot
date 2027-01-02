@@ -519,13 +519,16 @@ static int function_id(Edge *e, const char *name) {
 static Binding literal(MJ *v, int kind) {
     return (Binding){.kind = kind, .value = v, .lazy = -1, .precision = -1, .rounded = -1};
 }
+static int boolean_literal(const char *name) {
+    return !strcmp(name, "true") || !strcmp(name, "false");
+}
 static int records(Edge *e, State *f, MJ *rows, Scope *snapshot, int prepare, int budget) {
     if (!rows) {
         return 0;
     }
     for (size_t i = 0; i < rows->n; i++) {
         MJ *r = rows->values[i], *key = mj_at(r, 0), *kind = mj_at(r, 1), *value = mj_at(r, 2);
-        if (!key || !kind || !value || key->tag != MT_EDGE_TEXT) {
+        if (!key || !kind || !value || key->tag != MT_EDGE_TEXT || boolean_literal(key->str)) {
             return fail(e, -1, "Malformed edge declaration");
         }
         int isstruct = mj_equal_text(kind, "struct");
@@ -644,7 +647,7 @@ static int32_t run_enter(ARGS) {
     }
     for (size_t i = 0; i < e->host->binding_count && !status; i++) {
         const mt_edge_param *p = &e->host->bindings[i];
-        if (!p->name || !identifier(p->name, 1) || protected(e, p->name)) {
+        if (!p->name || !identifier(p->name, 1) || boolean_literal(p->name) || protected(e, p->name)) {
             return fail(e, -1, "Invalid runtime binding");
         }
         MJ *v = NULL;
@@ -717,6 +720,9 @@ static int32_t session_push(ARGS) {
     for (size_t i = 0; i < f->args.n; i++) {
         if (check(e)) {
             return -3;
+        }
+        if (boolean_literal(f->args.items[i].name)) {
+            return fail(e, -1, "Reflex argument is a reserved boolean literal");
         }
         if (protected(e, f->args.items[i].name)) {
             return fail(e, -1, "Reflex argument shadows a device");
@@ -843,10 +849,10 @@ static int32_t binary_value(ARGS) {
         int same = l->tag == MT_EDGE_BOOL ? l->num == r->num : l->n == r->n && !memcmp(l->str, r->str, l->n);
         v = mj_bool(!strcmp(s, "==") ? same : !same);
     } else if (!strcmp(s, "+") && (l->tag == MT_EDGE_TEXT || r->tag == MT_EDGE_TEXT) &&
-               (l->tag == MT_EDGE_TEXT || l->tag == MT_EDGE_NUM) &&
-               (r->tag == MT_EDGE_TEXT || r->tag == MT_EDGE_NUM)) {
+               (l->tag == MT_EDGE_TEXT || l->tag == MT_EDGE_NUM || l->tag == MT_EDGE_BOOL) &&
+               (r->tag == MT_EDGE_TEXT || r->tag == MT_EDGE_NUM || r->tag == MT_EDGE_BOOL)) {
         MJ *one = render(l, -1), *two = render(r, -1);
-        if (one && two && one->n <= MJ_LIMIT - two->n) {
+        if (one && two && two->n <= MJ_LIMIT && one->n <= MJ_LIMIT - two->n) {
             size_t n = one->n + two->n;
             char *both = malloc(n + 1);
             if (both) {

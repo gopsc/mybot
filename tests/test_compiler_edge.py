@@ -183,8 +183,15 @@ def test_explicit_robot_and_cli_backends(tmp_path, capsys, monkeypatch):
         monkeypatch.setattr(ActionRunner, "run", lambda *_: pytest.fail("LLVM replayed via the interpreter"))
         assert robot.run(source.read_text(), backend="llvm", vars={"n": "2"}) == expected
         assert robot.registry.get("n") is None
-    args = ["run", "--backend", "llvm", "--robot", str(sql), "--input", str(source),
+    args = ["run", "--robot", str(sql), "--input", str(source),
             "--module-path", str(modules), "--var", "n=2"]
-    assert main(args) == 0
-    output = capsys.readouterr().out
-    assert len(output.splitlines()) == 1 and json.loads(output)["outputs"] == expected
+    for options in ([], ["--backend", "llvm"]):
+        assert main([*args, *options]) == 0
+        output = capsys.readouterr().out
+        assert len(output.splitlines()) == 1 and json.loads(output)["outputs"] == expected
+    from pymybot.compiler import backend
+    monkeypatch.setattr(backend, "llvm_available", lambda: False)
+    assert main(args) != 0
+    error = capsys.readouterr().out
+    assert len(error.splitlines()) == 1 and not json.loads(error)["ok"]
+    assert "pymybot[compiler]" in error

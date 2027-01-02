@@ -37,14 +37,16 @@ dependencies = [
 [project.optional-dependencies]
 mujoco = ["mujoco>=3.3,<5"]
 compiler = ["llvmlite>=0.46,<0.51"]
+edge = ["pymybot[compiler,formal]", "cryptography>=41", "jsonschema>=4.18"]
 formal = ["z3-solver>=4.13,<6"]
-gui = ["PySide6>=6.10,<7"]
-test = ["pytest>=9.1.1,<10", "ruff>=0.17,<1", "PySide6>=6.10,<7"]
+gui = ["pymybot[compiler]", "PySide6>=6.10,<7"]
+test = ["pymybot[compiler]", "pytest>=9.1.1,<10", "ruff>=0.17,<1", "PySide6>=6.10,<7"]
 camera = ["av>=19.0.2,<20"]
 web = ["httpx>=0.28,<1", "beautifulsoup4>=4.12,<5"]
 # MCP 2 renamed the low-level Server API; the server targets the 1.x contract.
-mcp = ["mcp>=1.30,<3"]
+mcp = ["pymybot[compiler]", "mcp>=1.30,<3"]
 agent = [
+  "pymybot[compiler]",
   "pydantic-ai-slim[openai,anthropic,mcp]>=2.61,<3",
   "anthropic>=2.3,<3",
   # fastmcp-slim 4 requires mcp>=2.3, which renamed the low-level Server API used
@@ -56,7 +58,7 @@ agent = [
 # stays opt-in; smbus2 is pure Python and ships as a base Linux dependency.
 linux = ["spidev>=3.6,<4; sys_platform == 'linux'"]
 package = ["pyinstaller>=6.22,<7", "PySide6>=6.10,<7"]
-all = ["pymybot[gui,test,camera,web,mcp,agent,linux,package,compiler,formal,mujoco]"]
+all = ["pymybot[gui,test,camera,web,mcp,agent,linux,package,compiler,formal,mujoco,edge]"]
 
 [project.urls]
 Homepage = "https://github.com/gopsc/mybot"
@@ -70,7 +72,7 @@ pymybot = "pymybot.cli:main"
 mybot-gui = "pymybot.gui.__main__:main"
 
 [tool.setuptools]
-packages = ["pymybot", "pymybot.gui", "pymybot.compiler", "pymybot.compiler.c_runtime", "formal"]
+packages = ["pymybot", "pymybot.gui", "pymybot.edge", "pymybot.compiler", "pymybot.compiler.c_runtime", "formal"]
 
 [[tool.setuptools.ext-modules]]
 name = "pymybot._native_fastpaths"

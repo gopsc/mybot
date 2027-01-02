@@ -379,6 +379,7 @@ class MujocoBackend:
         except (ValueError, OSError) as exc:
             raise WorldSpecError(f"mujoco model: {exc}") from exc
         self.instances = {key: self.model.body(name).id for key, name in instances.items()}
+        self.mobile = {}
         self.instance_names = {body: name for name, body in self.instances.items()}
         self.primary_geoms = {i for i, body in enumerate(self.model.geom_bodyid)
                               if body and body not in self.instances.values()}
@@ -465,14 +466,33 @@ class MujocoBackend:
         return {key: {"position": self.data.xpos[i].tolist(), "quat": self.data.xquat[i].tolist()}
                 for key, i in self.instances.items()}
 
-    def _hold_motion(self, hold):
+    def bind_mobile(self, name, endpoint):
+        body = self.instances[name]
+        if self.model.body_dofnum[body] != 6:
+            raise WorldSpecError(f"{name}: motion requires a free joint")
+        self.mobile[body] = endpoint
+        self._publish_mobile(body, endpoint)
+
+    def _publish_mobile(self, body, endpoint):
+        endpoint.x, endpoint.y, endpoint.z = map(float, self.data.xpos[body])
+        matrix = self.data.xmat[body]
+        yaw = math.atan2(-matrix[2], matrix[8])
+        endpoint.yaw += math.remainder(yaw - endpoint.yaw, math.tau)
+        offset = self.model.body_dofadr[body]
+        velocity = self.data.qvel[offset:offset + 6]
+        endpoint.vx, endpoint.vz = float(velocity[0]), float(velocity[2])
+        endpoint.yaw_rate = -float(matrix[3:6] @ velocity[3:6])
+
+    def _hold_motion(self, hold, body=1):
         # Only the horizontal velocity and world yaw rate are prescribed.
         # Preserve the solver's vertical, roll and pitch velocities. The
         # angular part of a free joint is expressed in body coordinates.
         d = self.data
-        d.qvel[0], d.qvel[2] = hold[:2]
-        up = d.xmat[1, 3:6]
-        d.qvel[3:6] -= (hold[2] + up @ d.qvel[3:6]) * up
+        offset = self.model.body_dofadr[body]
+        velocity = d.qvel[offset:offset + 6]
+        velocity[0], velocity[2] = hold[:2]
+        up = d.xmat[body, 3:6]
+        velocity[3:6] -= (hold[2] + up @ velocity[3:6]) * up
 
     def step(self, world, dt):
         if not dt:
@@ -483,9 +503,12 @@ class MujocoBackend:
         d = self.data
         rates = [math.radians(world.joint_max_rate(joint.index) * span)
                  for joint in self.axes]
-        hold = world._motion_hold if self.free else None
-        if hold is not None:
-            self._hold_motion(hold)
+        holds = [(body, actor._motion_hold) for body, actor in self.mobile.items()
+                 if actor._motion_hold is not None]
+        if self.free and world._motion_hold is not None:
+            holds.append((1, world._motion_hold))
+        for body, hold in holds:
+            self._hold_motion(hold, body)
         for _ in range(count):
             for k, joint in enumerate(self.axes):
                 value = world.targets[joint.index]
@@ -496,11 +519,12 @@ class MujocoBackend:
                 rate = rates[k]
                 d.ctrl[k] += max(-rate, min(rate, delta))
             self.mj.mj_step(self.model, d)
-            if hold is not None:
+            if holds:
                 # Contact impulses act during integration. Restore the hold
                 # at every boundary, including the one observed by sensors.
                 self.mj.mj_kinematics(self.model, d)
-                self._hold_motion(hold)
+                for body, hold in holds:
+                    self._hold_motion(hold, body)
         # mj_step leaves derived transforms and contacts at the pre-integration pose.
         self.mj.mj_forward(self.model, d)
         self._publish(world)
@@ -511,6 +535,8 @@ class MujocoBackend:
 
     def _publish(self, world):
         d = self.data
+        for body, endpoint in self.mobile.items():
+            self._publish_mobile(body, endpoint)
         world.x, world.y, world.z = map(float, d.xpos[1])
         if self.free:
             world.vx, world.vy, world.vz = map(float, d.qvel[:3])

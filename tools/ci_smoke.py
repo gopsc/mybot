@@ -18,9 +18,16 @@ import tempfile
 ASSET_SUFFIXES = {"modules": (".lua", ".py"), "robots": (".sql",), "scripts": (".mt",),
                   "skills": (".md",), "prompts": (".md", ".json")}
 GUI_ASSETS = ("gui/assets/logo.svg", "gui/assets/robot_scene.qml")
+SOURCE = Path(__file__).resolve().parents[1]
 SDIST_REQUIRED_FILES = (
     *(f"pymybot/{path}" for path in GUI_ASSETS),
     "docs/config.toml.example", "docs/dnfs.toml.example", "docs/sim-world-spec.example.toml",
+    "demos/gain_workcells/register.mt", "demos/gain_workcells/wrist.mt", "demos/gain_workcells/robot.sql",
+    "demos/gain_workcells/modules/WebPress.py", "demos/gain_workcells/modules/DrillWrist.py",
+    *(p.relative_to(SOURCE).as_posix() for p in sorted((SOURCE / "demos/industrial_mt").rglob("*"))
+      if p.suffix in {".mt", ".py", ".sql", ".toml", ".md"}),
+    "tools/bench_industrial_mt.py",
+    "tests/graph_edge_host.py", "demos/sim_spider/modules/Motion.py", "demos/sim_spider/modules/Steer.py",
     "demos/claw_world.toml", "demos/claw_block.toml",
     "demos/mujoco_collision_world.toml", "demos/collision_push.mt",
     "demos/sim_spider/spider_world.toml", "demos/sim_spider/spider_sim.sql",
@@ -235,7 +242,22 @@ def installed_smoke(manifest_path):
     from pymybot.agent_skills import SkillsLibrary, default_skills_root
     from pymybot.cli import default_scripts_dir
     from pymybot.paths import asset_path
-    from pymybot.robot import module_roots
+    from pymybot.errors import ScriptError
+    from pymybot.robot import Robot, module_roots
+
+    # The base wheel remains usable without the compiler extra. An implicit
+    # downgrade here would mask a missing JIT on an operator's machine.
+    with Robot("", module_paths=[Path.cwd()]) as robot:
+        source = "@if(false)\n@"
+        require(robot.run(source, backend="interpreter") == [], "Interpreter unavailable in base wheel")
+        if importlib.util.find_spec("llvmlite") is None:
+            try:
+                robot.run(source)
+            except ScriptError as exc:
+                require("pymybot[compiler]" in str(exc), "Missing backend installation hint")
+            else:
+                raise RuntimeError("Default execution silently downgraded without LLVM")
+            require(robot.run(source, backend="auto") == [], "Explicit auto fallback failed")
 
     package = Path(pymybot.__file__).resolve().parent
     require(package.is_relative_to(Path(sys.prefix).resolve()) and not package.is_relative_to(source),

@@ -60,7 +60,7 @@ release; security and reproducibility work takes precedence.
 
 - [x] Formalized `.mt` action-DSL compiler lowering to LLVM IR (in-process JIT
   and AOT cross-compilation), with MT-CIR and a standalone C11 edge runtime.
-- [x] Z3 verification of 36 language-level obligations plus CIR and post-`-O2`
+- [x] Z3 verification of language-level obligations plus CIR and post-`-O2`
   LLVM translation checks, with bilingual specifications and benchmarks.
 
 ## 0.8.x — shared config and declarative worlds

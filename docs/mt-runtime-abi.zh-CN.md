@@ -1,6 +1,6 @@
 # 原生 MT 动作运行时 ABI
 
-[English](mt-runtime-abi.md) · [形式化规范](mt-formal-spec.zh-CN.md) · [形式化验证说明](../formal/README.zh-CN.md) · [性能基准报告](benchmarks/mt-compiler.zh-CN.md)
+[English](mt-runtime-abi.md) · [形式化规范](mt-formal-spec.zh-CN.md) · [形式化验证说明](../formal/README.zh-CN.md) · [性能基准报告](benchmarks/mt-compiler.zh-CN.md) · [ARM 部署草案](mt-edge/README.zh-CN.md)
 
 编译产出的 `.mt` 动作目标文件是由 LLVM 生成的自包含原生模块。它在架构上清晰划分了**控制流与受检数学运算**（由编译后的原生代码负责）与**变量存储、回执、预算和硬件 I/O**（由宿主运行时负责）：
 

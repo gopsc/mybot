@@ -7,7 +7,8 @@ import re
 
 from ..errors import ScriptError
 from ..expr import (
-    Expression, Reference, _array_index, _binary, _checked_value, _kind, expr_body, parse_number, render, select_member,
+    Expression, Reference, _array_index, _binary, _checked_value, _kind, check_binding_name,
+    expr_body, parse_number, render, select_member,
 )
 from ..graph_runtime import GraphDefinitions, declarations
 from ..hardware import FLOW, parse_digits, safe_ident
@@ -73,7 +74,7 @@ class _Binding:
 
 
 class _Checker:
-    def __init__(self, matrices, tables, compat):
+    def __init__(self, matrices, tables, compat, live_scalars=None):
         self.compat = compat
         self.has_schema = tables is not None
         self.reflexes = set()
@@ -91,6 +92,8 @@ class _Checker:
             index = table.require_col("name")
             for row_no, row in enumerate(table.data, 1):
                 name = safe_ident(row[index])
+                if table.name in {"Alias", "Vars"}:
+                    check_binding_name(name)
                 if name in self.base:
                     raise ScriptError(f"Duplicate hardware variable '{name}'")
                 if table.name == "Alias":
@@ -103,6 +106,12 @@ class _Checker:
                     self.protected.add(name)
                     if table.name != "Daemon":
                         self.reserved[name] = self.metadata_keys(table, row_no, scalar_names)
+        for name, kind, raw in live_scalars or ():
+            if kind == "alias":
+                value = _Value.known(raw)
+            else:
+                value = _NUMBER if kind == "vars" else _DYNAMIC
+            self.base[name] = _Binding(kind, value)
         for matrix in matrices:
             name = reflex_name(matrix.name)
             if name is not None:
@@ -209,7 +218,8 @@ class _Checker:
                 right = values[id(args[1])] if len(args) == 2 else None
                 possible = operator_results(op, left.kinds, right.kinds if right else {None})
                 if not possible:
-                    raise ScriptError(f"Invalid operand types for expression operator '{op}'")
+                    raise ScriptError(f"Invalid operand types for expression operator '{op}': "
+                                      "expected compatible scalar values")
                 literal = _constant(op, left.literal, right.literal if right else _UNKNOWN)
                 value = _Value(possible) if literal is _UNKNOWN else _Value.known(literal)
             values[id(node)] = value
@@ -257,19 +267,22 @@ class _Checker:
             if matrix.children:
                 raise ScriptError("Scalar declarations cannot contain child blocks")
             for name, binding in rows:
+                check_binding_name(name)
                 if name in self.protected:
-                    raise ScriptError(f"Declaration '{name}' would replace a driver, daemon or flow reference")
+                    if binding.kind == "struct" and not local:
+                        raise ScriptError(f"Duplicate Struct variable '{name}'")
+                    raise ScriptError(f"Cannot override hardware variable or protected name '{name}'")
                 if name in declared or (not local and name in env and binding.kind != "alias"):
                     raise ScriptError(f"Duplicate declaration '{name}'")
                 declared[name] = binding
         env.update(declared)
         return deferred
 
-    def header_part(self, raw, env, in_reflex, *, literal=False):
+    def header_part(self, raw, env, in_reflex, *, literal=False, device=False):
         body = expr_body(raw)
         if body is not None:
             value = self.expr(body, env, in_reflex)
-            value.require(NAMES, "Action header expression")
+            value.require(NAMES, "Action device expression" if device else "Action parameter name expression")
             return render(value.literal) if value.literal is not _UNKNOWN else None
         if not literal and raw in env and env[raw].kind != "device":
             value = env[raw].value
@@ -291,10 +304,14 @@ class _Checker:
         pairs, columns = set(), []
         for head in matrix.header:
             raw_dev, raw_param = split_action_column(head)
-            dev = self.header_part(raw_dev, env, in_reflex, literal=True)
+            dev = self.header_part(raw_dev, env, in_reflex, literal=True, device=True)
             binding = env.get(dev)
             if binding is not None and binding.kind not in {"device", "dynamic"}:
-                raise ScriptError(f"Scalar '{dev}' cannot name an @Action device; use $(alias).param for indirection")
+                if expr_body(raw_dev) is not None:
+                    raise ScriptError(f"Action device expression resolved to scalar '{dev}'; "
+                                      "aliases support only one level of indirection")
+                hint = f"write $({dev}).<parameter>" if binding.kind == "alias" else "use a device name"
+                raise ScriptError(f"Scalar '{dev}' cannot name an @Action device directly; {hint}")
             reflex = (binding is None or binding.kind == "dynamic") and dev in self.reflexes
             if dev is not None and self.has_schema and not reflex and dev not in self.graphs and binding is None:
                 raise ScriptError(f"Action target '{dev}' is not a registered device or Reflex")
@@ -350,8 +367,10 @@ class _Checker:
                         self.graph_arguments(dev, param, value)
                     if param in self.reserved.get(dev, ()):
                         raise ScriptError(f"Action parameter '{param}' overwrites reserved metadata of '{dev}'")
-                    if reflex and param in self.protected:
-                        raise ScriptError(f"Reflex argument '{param}' would replace a protected variable")
+                    if reflex and param is not None:
+                        check_binding_name(param)
+                        if param in self.protected:
+                            raise ScriptError(f"Reflex argument '{param}' cannot replace a protected variable")
                 except ScriptError as exc:
                     raise ScriptError(f"Action row {row_num}, column {col + 1}: {exc}") from exc
 
@@ -379,13 +398,18 @@ class _Checker:
         deferred = self.declarations(seq, env, local=local)
         for name, raw in (bindings or {}).items():
             safe_ident(name)
-            if name in self.protected or (name in env and env[name].kind == "struct"):
-                raise ScriptError(f"Session binding would replace protected name '{name}'")
+            check_binding_name(name)
+            if name in self.protected:
+                raise ScriptError(f"Cannot override hardware variable or protected name '{name}'")
+            if name in env and env[name].kind == "struct":
+                raise ScriptError(f"Cannot replace Struct '{name}' with a session binding")
             try:
                 if expr_body(str(raw)) is None:
                     parse_number(str(raw))
                 else:
-                    Expression(str(raw)[2:-1], compat=self.compat)
+                    body = str(raw)[2:-1]
+                    Expression(body, compat=self.compat)
+                    deferred.append(body)
                 env[name] = _Binding("vars", _NUMBER)
             except ScriptError:
                 env[name] = _Binding("alias", _TEXT if name in self.captured else _Value.known(str(raw)))
@@ -431,7 +455,7 @@ class _Checker:
         return executable
 
 
-def check_matrices(matrices: list[Matrix], tables=None, bindings=None, *, compat=False, library=False) -> None:
+def check_matrices(matrices: list[Matrix], tables=None, bindings=None, *, compat=False, library=False, live_scalars=None) -> None:
     """Validate expanded matrices and optional SQL tables without activating devices.
 
     Pass compat=True to check expressions with the execution parser's legacy unary
@@ -440,7 +464,7 @@ def check_matrices(matrices: list[Matrix], tables=None, bindings=None, *, compat
     if not library:
         from ..include import public_definitions, with_public_reflexes
         matrices = with_public_reflexes(matrices, public_definitions(tables))
-    checker = _Checker(matrices, tables, compat)
+    checker = _Checker(matrices, tables, compat, live_scalars)
     if not checker.sequence(matrices, checker.base, bindings=bindings) and not library:
         raise ScriptError("No @Action matrix or executable control block found in the script")
 

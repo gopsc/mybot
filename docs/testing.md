@@ -8,6 +8,7 @@
 | HAL | `tests/test_hal.py` | Bus framing, URL/gating, camera and shell boundaries |
 | Virtual devices | `tests/fixtures/virt/*.sql` + `*.mt` | Real driver build/call/destroy paths without hardware |
 | Robot integration | `tests/test_robot.py`, `tests/test_daemon.py` | Activation, inheritance, controllers, sampling |
+| Industrial MT | [40 workcell programs](../demos/industrial_mt/README.md) and `tests/test_industrial_mt.py` | Compare interpreter and LLVM receipts, echoes and simulated physics, including 18 fault or recovery cases |
 | Agent | `tests/test_agent*.py` | Offline model loop, approval, budgets, cleanup |
 | MCP | `tests/test_mcp_*.py` | Real stdio and Streamable HTTP clients, permissions, resources, cancellation, stalled output, TCP resets, process restart and replay prevention |
 | Transcripts | `tests/test_session_log.py` | JSONL bounds, permissions, list/prune safety |
@@ -39,6 +40,7 @@ python -m pytest --durations=10 -q
 | Channel | OS / Python | Purpose |
 | --- | --- | --- |
 | base | Ubuntu 3.11, 3.12, 3.13, 3.14 | No `pydantic_ai` installed; controller regression |
+| industrial replay | Ubuntu 3.12 | Install MuJoCo, replay all 40 cases, check motion registers and run the inspection, lift and gimbal cases through the standalone C11 host |
 | windows | Windows / 3.13 | faulthandler, UTF-8 and Qt behaviour |
 | macos | macOS / 3.13 | Base install, `--version` and `doctor` (the `time` `check`/`run` asset smoke was removed with the dnfs migration) |
 | agent | Ubuntu 3.11; Windows 3.13 | Offline model/agent integration + MCP server/client |

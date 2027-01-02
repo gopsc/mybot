@@ -8,7 +8,7 @@
 pymybot run --robot demos/sim_polishing/polishing.sql \
   --module-path demos/sim_polishing/modules \
   --world demos/sim_polishing/polishing_world.toml \
-  --input demos/sim_polishing/polishing_run.mt --backend interpreter \
+  --input demos/sim_polishing/polishing_run.mt --backend llvm \
   --var METHOD=aligned --var PRESET=retained_half --var PREDICT=1 > polishing.json
 ```
 
@@ -37,7 +37,7 @@ MuJoCo 模型采用 Z 轴向上的坐标系，包含三个笛卡尔位置伺服�
 如需对比本地研究材料中全部 32 次带符号翻转的试验，可在代码库根目录运行以下命令。测试覆盖两种估计器和两组权重，均启用预测。参数为包含 `retained-series.npz` 和 `weighted-series.npz` 的目录。
 
 ```sh
-PYTHONPATH=. python demos/sim_polishing/replay_trials.py /path/to/QuaternionConsensus-Artifact
+PYTHONPATH=. python demos/sim_polishing/replay_trials.py /path/to/QuaternionConsensus-Artifact --backend llvm
 ```
 
 这些结果仅适用于指定网络条件下的采样仿真，不能保证真实硬件的安全性或实时性。

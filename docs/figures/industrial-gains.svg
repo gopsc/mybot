@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 354" width="1600" height="566" role="img" aria-label="Jack skew and optical miss during recovery with and without gain graph feedback">
+<title>Jack skew and optical miss during recovery with and without gain graph feedback</title>
+<rect width="1000" height="354" fill="#F3F8F8"/>
+<g font-family="Noto Sans, Noto Sans CJK SC, Arial, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+<polyline points="52.00,25.00 82.00,25.00" fill="none" stroke="#006F6B" stroke-width="3.5"/>
+<text x="92.0" y="30.0" fill="#006F6B" font-size="16" font-weight="600" text-anchor="start">Gain graph feedback</text>
+<polyline points="320.00,25.00 350.00,25.00" fill="none" stroke="#B3461B" stroke-width="3.5"/>
+<text x="360.0" y="30.0" fill="#B3461B" font-size="16" font-weight="600" text-anchor="start">Feedback bypassed</text>
+<polyline points="595.00,25.00 625.00,25.00" fill="none" stroke="#435E72" stroke-width="2" stroke-dasharray="5 5"/>
+<text x="635.0" y="30.0" fill="#435E72" font-size="16" font-weight="600" text-anchor="start">Interlock threshold</text>
+<rect x="820.00" y="16.00" width="28.00" height="17.00" fill="#DDE8F4"/>
+<text x="856.0" y="30.0" fill="#435E72" font-size="16" font-weight="600" text-anchor="start">Load window</text>
+<text x="52.0" y="70.0" fill="#152D43" font-size="21" font-weight="700" text-anchor="start">Four-jack lift</text>
+<text x="470.0" y="69.0" fill="#435E72" font-size="16" font-weight="500" text-anchor="end">Jack skew (mm)</text>
+<rect x="52.00" y="93.00" width="418.00" height="185.00" fill="white"/>
+<rect x="135.60" y="93.00" width="167.20" height="185.00" fill="#DDE8F4"/>
+<polyline points="52.00,278.00 470.00,278.00" fill="none" stroke="#B9CED2" stroke-width="1"/>
+<text x="42.0" y="283.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="end">0</text>
+<polyline points="52.00,216.33 470.00,216.33" fill="none" stroke="#B9CED2" stroke-width="1"/>
+<text x="42.0" y="221.3" fill="#435E72" font-size="14" font-weight="400" text-anchor="end">1</text>
+<polyline points="52.00,154.67 470.00,154.67" fill="none" stroke="#B9CED2" stroke-width="1"/>
+<text x="42.0" y="159.7" fill="#435E72" font-size="14" font-weight="400" text-anchor="end">2</text>
+<polyline points="52.00,93.00 470.00,93.00" fill="none" stroke="#B9CED2" stroke-width="1"/>
+<text x="42.0" y="98.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="end">3</text>
+<polyline points="52.00,136.17 470.00,136.17" fill="none" stroke="#435E72" stroke-width="1.7" stroke-dasharray="5 5"/>
+<text x="468.0" y="130.2" fill="#435E72" font-size="14" font-weight="600" text-anchor="end">2.3 mm</text>
+<text x="52.0" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">0.9</text>
+<text x="135.6" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.0</text>
+<text x="219.2" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.1</text>
+<text x="302.8" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.2</text>
+<text x="386.4" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.3</text>
+<text x="470.0" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.4</text>
+<text x="261.0" y="332.0" fill="#435E72" font-size="16" font-weight="600" text-anchor="middle">Simulation time (s)</text>
+<polyline points="52.00,262.95 68.72,263.00 85.44,263.03 102.16,263.03 118.88,263.01 135.60,262.99 152.32,155.25 169.04,122.24" fill="none" stroke="#B3461B" stroke-width="3.3"/>
+<polyline points="169.04,122.24 184.04,107.24 197.04,107.24" fill="none" stroke="#B3461B" stroke-width="1.6"/>
+<circle cx="169.04" cy="122.24" r="5.3" stroke="white" stroke-width="1.6" fill="#B3461B"/>
+<text x="203.0" y="112.2" fill="#B3461B" font-size="15" font-weight="700" text-anchor="start">Stop at 1.04 s</text>
+<polyline points="52.00,266.95 68.72,266.98 85.44,267.00 102.16,266.99 118.88,266.98 135.60,266.96 152.32,159.23 169.04,160.72 185.76,161.30 202.48,167.99 219.20,169.44 235.92,167.90 252.64,166.86 269.36,167.15 286.08,167.55 302.80,167.36 319.52,268.39 336.24,273.12 352.96,272.81 369.68,266.39 386.40,264.98 403.12,266.39 419.84,267.29 436.56,266.95 453.28,266.58 470.00,266.83" fill="none" stroke="#006F6B" stroke-width="3.3"/>
+<text x="552.0" y="70.0" fill="#152D43" font-size="21" font-weight="700" text-anchor="start">Inspection camera</text>
+<text x="970.0" y="69.0" fill="#435E72" font-size="16" font-weight="500" text-anchor="end">Optical miss (mm)</text>
+<rect x="552.00" y="93.00" width="418.00" height="185.00" fill="white"/>
+<rect x="575.89" y="93.00" width="23.89" height="185.00" fill="#DDE8F4"/>
+<polyline points="552.00,278.00 970.00,278.00" fill="none" stroke="#B9CED2" stroke-width="1"/>
+<text x="542.0" y="283.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="end">0</text>
+<polyline points="552.00,225.14 970.00,225.14" fill="none" stroke="#B9CED2" stroke-width="1"/>
+<text x="542.0" y="230.1" fill="#435E72" font-size="14" font-weight="400" text-anchor="end">10</text>
+<polyline points="552.00,172.29 970.00,172.29" fill="none" stroke="#B9CED2" stroke-width="1"/>
+<text x="542.0" y="177.3" fill="#435E72" font-size="14" font-weight="400" text-anchor="end">20</text>
+<polyline points="552.00,119.43 970.00,119.43" fill="none" stroke="#B9CED2" stroke-width="1"/>
+<text x="542.0" y="124.4" fill="#435E72" font-size="14" font-weight="400" text-anchor="end">30</text>
+<polyline points="552.00,262.14 970.00,262.14" fill="none" stroke="#435E72" stroke-width="1.7" stroke-dasharray="5 5"/>
+<text x="968.0" y="256.1" fill="#435E72" font-size="14" font-weight="600" text-anchor="end">3 mm</text>
+<text x="552.0" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">0.8</text>
+<text x="611.7" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">0.9</text>
+<text x="671.4" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.0</text>
+<text x="731.1" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.1</text>
+<text x="790.9" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.2</text>
+<text x="850.6" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.3</text>
+<text x="910.3" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.4</text>
+<text x="970.0" y="302.0" fill="#435E72" font-size="14" font-weight="400" text-anchor="middle">1.5</text>
+<text x="761.0" y="332.0" fill="#435E72" font-size="16" font-weight="600" text-anchor="middle">Simulation time (s)</text>
+<polyline points="552.00,167.70 557.97,167.70 563.94,167.69 569.91,167.67 575.89,167.65 581.86,181.53 587.83,214.09 593.80,255.71 599.77,255.71 605.74,225.79 611.71,217.46 617.69,222.17 623.66,234.23 629.63,249.90 635.60,266.81 641.57,272.51 647.54,256.89 653.51,242.75 659.49,230.28 665.46,219.47 671.43,210.23 677.40,202.43 683.37,195.90 689.34,190.48 695.31,186.02 701.29,182.37 707.26,179.40 713.23,177.00 719.20,175.06 725.17,173.51 731.14,172.28 737.11,171.30 743.09,170.53 749.06,169.93 755.03,169.46 761.00,169.09 766.97,168.81 772.94,168.59 778.91,168.42 784.89,168.28 790.86,168.17 796.83,168.09 802.80,168.01 808.77,167.95 814.74,167.88 820.71,167.82 826.69,167.76 832.66,167.70 838.63,167.64 844.60,167.57 850.57,167.50 856.54,167.44 862.51,167.37 868.49,167.30 874.46,167.23 880.43,167.16 886.40,167.10 892.37,167.05 898.34,167.00 904.31,166.95 910.29,166.92 916.26,166.89 922.23,166.87 928.20,166.86 934.17,166.86 940.14,166.87 946.11,166.89 952.09,166.92 958.06,166.95 964.03,167.00 970.00,167.05" fill="none" stroke="#B3461B" stroke-width="3.3"/>
+<polyline points="552.00,267.08 557.97,267.04 563.94,266.98 569.91,266.93 575.89,266.88 581.86,275.26 587.83,242.72 593.80,201.09 599.77,156.48 605.74,126.52 611.71,118.15 617.69,122.82 623.66,134.84 629.63,150.47 635.60,167.33 641.57,183.95 647.54,199.51 653.51,213.58 659.49,225.99 665.46,236.74 671.43,245.92 677.40,253.67 683.37,260.14 689.34,265.51 695.31,269.94 701.29,273.56 707.26,276.52 713.23,277.09 719.20,275.15 725.17,273.59 731.14,272.33 737.11,271.32 743.09,270.51 749.06,269.86 755.03,269.33 761.00,268.91 766.97,268.56 772.94,268.27 778.91,268.04 784.89,267.84 790.86,267.67 796.83,267.52 802.80,267.39 808.77,267.27 814.74,267.17 820.71,267.08 826.69,266.99 832.66,266.92 838.63,266.85 844.60,266.79 850.57,266.73 856.54,266.69 862.51,266.65 868.49,266.62 874.46,266.60 880.43,266.59 886.40,266.59 892.37,266.60 898.34,266.61 904.31,266.63 910.29,266.66 916.26,266.70 922.23,266.74 928.20,266.79 934.17,266.83 940.14,266.89 946.11,266.94 952.09,266.99 958.06,267.04 964.03,267.09 970.00,267.14" fill="none" stroke="#006F6B" stroke-width="3.3"/>
+<polyline points="850.57,266.73 830.57,221.73 811.57,221.73" fill="none" stroke="#006F6B" stroke-width="1.6"/>
+<circle cx="850.57" cy="266.73" r="5.3" stroke="white" stroke-width="1.6" fill="#006F6B"/>
+<text x="805.6" y="226.7" fill="#006F6B" font-size="15" font-weight="700" text-anchor="end">Capture at 1.30 s</text>
+</g>
+</svg>

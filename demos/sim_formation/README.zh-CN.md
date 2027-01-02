@@ -2,13 +2,13 @@
 
 [English](README.md) · [图控制规范](../../docs/mt-formal-spec.zh-CN.md)
 
-在代码库根目录运行。此运动学实验无需安装 MuJoCo。安装 `compiler` 可选依赖后，可改用 `--backend llvm` 通过 JIT 运行相同程序。
+在代码库根目录运行。此运动学实验无需安装 MuJoCo。默认的 LLVM JIT 需要安装 `pymybot[compiler]`，仅安装基础包时请使用 `--backend interpreter`。
 
 ```sh
 pymybot run --robot demos/sim_formation/formation.sql \
   --module-path demos/sim_formation/modules \
   --world demos/sim_formation/formation_world.toml \
-  --input demos/sim_formation/formation_run.mt --backend interpreter > formation.json
+  --input demos/sim_formation/formation_run.mt --backend llvm > formation.json
 ```
 
 三个独立移动机器人共用 `sim://formation` 总线。世界坐标系采用 Y 轴向上，平面坐标为 X、Z，单位为米。每一对 `pose_sensor` 和 `motion` 设备通过 `instance` 指定一个机器人。驱动写入三个机器人的速度指令后，向 `sim_clock` 写入一次，所有机器人同步前进 50 ms。仿真时间由脚本控制。

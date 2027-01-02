@@ -2,7 +2,7 @@
 # Build with agent support: docker build --build-arg EXTRAS=agent -t pymybot:agent .
 FROM python:3.12-slim
 
-ARG EXTRAS=""
+ARG EXTRAS="compiler"
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
@@ -12,6 +12,10 @@ WORKDIR /app
 COPY pyproject.toml README.md LICENSE MANIFEST.in build_support.py ./
 COPY pymybot ./pymybot
 COPY formal ./formal
+# Required by build_support.BuildPy for the packaged edge runtime.
+COPY edge/host.c ./edge/
+COPY edge/mcu ./edge/mcu
+COPY docs/mt-edge/manifest.schema.json ./docs/mt-edge/
 COPY skills ./skills
 # robots/scripts/modules/prompts are migrated to dnfs and no longer shipped.
 

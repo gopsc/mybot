@@ -12,8 +12,9 @@ from ..errors import ScriptError
 # Offsets in this module are always relative to the original source, including CRLF.
 _STRUCT_CLOSE = re.compile(r"^[ \t\r]*(@)[ \t]*(?:#[^\n]*)?\r?(?:\n|$)", re.MULTILINE)
 _STRUCT_TAIL = re.compile(r"[ \t\r]*(?:#[^\n]*)?(?:\n|$)")
-_WORD = re.compile(r'(?:[^ \t\r\n;#"]+|"(?:[^"\\\n]|\\[^\n])*")+')
-_NAME = re.compile(r'(?:[^ \t\r\n#"]+|"(?:[^"\\\n]|\\[^\n])*")+')
+_QUOTED = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"')
+_WORD = re.compile(rf'(?:[^ \t\r\n;#"]+|{_QUOTED.pattern})+')
+_NAME = re.compile(rf'(?:[^ \t\r\n#"]+|{_QUOTED.pattern})+')
 _SPACE = re.compile(r"[ \t\r\n]+")
 _COMMENT = re.compile(r"#[^\n]*(?:\n|$)")
 
@@ -60,6 +61,34 @@ class Lexeme:
     line: int
 
 
+def _word_end(text: str, start: int, header: bool) -> int:
+    word = (_NAME if header else _WORD).match(text, start)
+    end = word.end() if word else start
+    # Keep the fast path for ordinary cells. A wrapped expression may also be
+    # the parameter in a dynamic column such as motor.$("axis" + n).
+    grouped = (text.startswith(("if(", "while("), start) if header else
+               text.startswith("$(", start) or text.find(".$(", start, end) >= 0)
+    if not grouped or not _SPACE.match(text, end):
+        return end
+    i, depth = start, 0
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            quoted = _QUOTED.match(text, i)
+            if not quoted:
+                break  # The caller reports the unterminated quote.
+            i = quoted.end()
+            continue
+        if c == "#" or (not header and c == ";") or (depth <= 0 and c in " \t\r\n"):
+            break
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        i += 1
+    return i
+
+
 def scan(text: str) -> Iterator[Lexeme]:
     from ..matrix import MAX_SCRIPT_BYTES, graph_name, struct_name
 
@@ -87,17 +116,19 @@ def scan(text: str) -> Iterator[Lexeme]:
         start = i
         if header:
             i += 1
-        word = (_NAME if header else _WORD).match(text, i)
-        end = word.end() if word else i
+        end = _word_end(text, i, header)
         if end < len(text) and text[end] == '"':
-            raise ScriptError(f"Line {line}: unterminated quoted string")
+            quote_line = line + text.count("\n", i, end)
+            raise ScriptError(f"Line {quote_line}: unterminated quoted string")
         value = text[i:end]
         i = end
         if not header:
             yield Lexeme("cell", value, start, end, line)
+            line += value.count("\n")
             boundary = False
             continue
         yield Lexeme("header" if value else "close", value, start, end, line)
+        line += value.count("\n")
         boundary = True
         if struct_name(value) is None and graph_name(value) is None:
             continue

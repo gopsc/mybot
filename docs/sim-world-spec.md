@@ -231,7 +231,7 @@ motion.forward;
 
 动作示例见 `tests/test_sim_motion.py`。以蜘蛛为主模型的场景继承 `demos/sim_spider/spider_world.toml` 的运动设备。蜘蛛作为挂载结构的场景实例时，该设备在子世界内生效。
 
-[平面编队示例](../demos/sim_formation/README.zh-CN.md)将每对 `pose_sensor` 和 `motion` 绑定到同一 `instance`。实例须采用未缩放的运动学模型，且不挂载独立结构或刚体。[腕部抛光示例](../demos/sim_polishing/README.zh-CN.md)用 `cartesian_wrist` 自带的三个平移关节和三个转动关节，要求 `joints = []`，不得添加腿或其他实例。三个腕部设备和手动时钟均使用模拟 I²C 总线。
+[平面编队示例](../demos/sim_formation/README.zh-CN.md)将每对 `pose_sensor` 和 `motion` 绑定到同一 `instance`。运动学世界中，实例须采用未缩放的运动学模型，且不挂载独立结构或刚体。MuJoCo 世界也可将这两种设备绑定到未缩放、没有独立结构的动态刚体，见[仓库车队](../demos/industrial_mt/fleet/README.md)。所有车辆使用同一求解器和时钟。传感器读取各自自由关节的实际位姿，速度保持只控制水平速度和偏航角速度。三个速度指令归零后解除保持，车辆可能在接触摩擦作用下继续滑行一段距离。高度由物理接触决定，拒绝写入高度寄存器。快照使用 `instance_poses`。[腕部抛光示例](../demos/sim_polishing/README.zh-CN.md)用 `cartesian_wrist` 自带的三个平移关节和三个转动关节，要求 `joints = []`，不得添加腿或其他实例。三个腕部设备和手动时钟均使用模拟 I²C 总线。
 
 > 仿真**相机不属于 `[[devices]]`**：现有 `hal.py:1172-1176` 的 `camera_capture` 分支直接调 `render_camera()`，不经过 `SimRig.device()`。它由独立的 `[camera]` 段描述。
 

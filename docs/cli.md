@@ -82,12 +82,14 @@ pymybot run --robot robot.sql --input action.mt --parallel-depth=path --parallel
   entry (JSON or typed HAL receipts) or the lightweight `mt_run_numeric` trajectory entry.
   See the [native runtime ABI](mt-runtime-abi.md) ([简体中文](mt-runtime-abi.zh-CN.md)) and
   [formal specification](mt-formal-spec.md) ([简体中文](mt-formal-spec.zh-CN.md)).
-- **Backends & caching:** `Robot.run(script, backend="auto")` uses MCJIT when LLVM is installed
-  and falls back cleanly to `backend="interpreter"`. Up to eight compiled images are cached in
-  memory (with dependency re-checks for `@Include`/`@Merge`/`@Replay`). Set `PYMYBOT_MT_CACHE` to a private,
-  user-owned directory to reuse verified bitcode across processes. Static checking and AOT
-  compilation enforce strict unary typing; live execution preserves compatibility unary parity.
-- **Verification & diagnostics:** Run `python -m formal.run_proofs` for the 36 language-level Z3
+- **Default execution**  `pymybot run` and `Robot.run(script)` select strict `llvm`.
+  Install `pymybot[compiler]` to run this mode. GUI, agent, MCP and test extras include it.
+  Before dispatch, the compiler checks all branches and Reflex definitions with the current session bindings.
+  An unavailable JIT or a compilation error stops the run. Choose `--backend interpreter` for the base installation.
+  Explicit `--backend auto` permits fallback only when the JIT is unavailable. No mode retries a failed action.
+- **Caching**  The process retains up to eight compiled images and rechecks expanded files and session bindings.
+  Set `PYMYBOT_MT_CACHE` to a private, user-owned directory to reuse verified bitcode across processes.
+- **Verification & diagnostics:** Run `python -m formal.run_proofs` for the 54 language-level Z3
   obligations. Passing `--verify-z3` to `compile` adds per-program MT-CIR checks (and post-optimization
   LLVM IR checks for native formats). `--stats` reports native SSA specialization, dynamic
   fallback, and trajectory fusion counts. See the [verification guide](../formal/README.md)
