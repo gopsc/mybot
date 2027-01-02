@@ -1,8 +1,8 @@
 # 工业矩阵动作工作站
 
-[English](README.md) · [基准测试结果](../../docs/benchmarks/industrial-mt.zh-CN.md) · [验证程序](verify_industrial_suite.py)
+[English](README.md) · [基准测试结果](../../docs/benchmarks/industrial-gains.zh-CN.md) · [验证程序](verify_industrial_suite.py)
 
-10 个 MuJoCo 工作站共运行 **34 个程序**，其中 14 个覆盖故障或恢复场景。各 `.mt` 程序定义工序顺序和联锁条件，以 `_` 开头的文件是共享片段。前五个工作站使用 `world.toml` 和模拟 I²C，后五个由受信任的本地 Python 驱动构建无界面的 MJCF 模型。
+12 个 MuJoCo 工作站共运行 **40 个程序**，其中 18 个覆盖故障或恢复场景。各 `.mt` 程序定义工序顺序和联锁条件，以 `_` 开头的文件是共享片段。前五个工作站使用 `world.toml` 和模拟 I²C，其余七个由受信任的本地 Python 驱动构建无界面的 MJCF 模型。
 
 | 工作站 | 常规场景 | 故障或恢复场景 | 物理检查 |
 | --- | --- | --- | --- |
@@ -16,6 +16,8 @@
 | [输送线](conveyor/) | [commission](conveyor/commission.mt)、[express](conveyor/express.mt)、[standard](conveyor/standard.mt) | [overweight](conveyor/overweight.mt) | 载荷、推杆接触、托盘支撑及计数 |
 | [点焊机](weld/) | [reverse](weld/reverse.mt)、[standard](weld/standard.mt) | [short_stroke](weld/short_stroke.mt) | 试片选择、电极压力及脉冲时长 |
 | [数控机床](cnc/) | [finish](cnc/finish.mt)、[stock](cnc/stock.mt) | [jam](cnc/jam.mt) | 滑台行程、防护门闭合、主轴转速及切削力 |
+| [四柱升降台](lift/README.zh-CN.md) | [nominal](lift/nominal.mt) | [recovery](lift/recovery.mt)、[jam](lift/jam.mt) | 顶杆高度差、台面倾角、阻力解除后的恢复及提前停机 |
+| [检测相机云台](gimbal/README.zh-CN.md) | [nominal](gimbal/nominal.mt) | [recovery](gimbal/recovery.mt)、[blur](gimbal/blur.mt) | 光轴偏差、连续稳定时间、曝光期间的位移及快门闭锁 |
 
 ## 复现数控机床精加工循环
 
@@ -48,9 +50,15 @@ set -- --robot "$cell/robot.sql" --module-path "$cell/modules" --input "$cell/fi
 export QT_QPA_PLATFORM=offscreen
 out=$(mktemp -d)
 .venv/bin/python -m demos.industrial_mt.verify_industrial_suite --jobs 8 --output "$out/full"
-.venv/bin/python -m demos.industrial_mt.verify_industrial_suite --cell fleet --cell finishing --jobs 2 --output "$out/subset"
+.venv/bin/python -m demos.industrial_mt.verify_industrial_suite --cell lift --cell gimbal --jobs 2 --output "$out/subset"
+# 在装有 C11 编译器的 Linux 上对比六个程序在三种后端的执行结果。
+.venv/bin/python -m tools.bench_industrial_mt --cell lift --cell gimbal --jobs 2 --repeat 5 > "$out/timing.json"
 .venv/bin/python -m pytest -q tests/test_industrial_mt.py tests/test_sim_motion.py
 ```
+
+## 如何核对增益图反馈
+
+13 个程序使用增益图。验证程序与独立执行基准均记录各程序的增益图调用次数（`graph_frames`）和根节点的最小权重（`min_weight`）。各工作站的断言会追踪图输出，直到控制指令写入仿真设备。[四项回归测试](../../tests/test_industrial_mt.py)保留图计算，分别用固定目标、单个惯性测量单元的读数或关闭同步修正来绕过图输出。每次回放都必须触发对应的反馈断言。
 
 ## DSL 覆盖范围
 
@@ -67,6 +75,8 @@ out=$(mktemp -d)
 | SQL 导入、触发器、控制器、守护任务、工艺文件引入及并行定位 | [`weld/robot.sql`](weld/robot.sql)、[`weld/_recipe.mt`](weld/_recipe.mt) |
 | 会话参数覆盖、主轴轮询及重试 | [`cnc/finish.mt`](cnc/finish.mt)、[`cnc/jam.mt`](cnc/jam.mt) |
 | 四元数融合、数据包、截止时间、预测及保持 | [`finishing/_controllers.mt`](finishing/_controllers.mt)、[`finishing/_cycle.mt`](finishing/_cycle.mt) |
+| 复数加权一致性和各顶杆的同步修正 | [`lift/_cycle.mt`](lift/_cycle.mt) |
+| Markley 姿态融合、机体系力矩及快门联锁 | [`gimbal/_inspect.mt`](gimbal/_inspect.mt) |
 | 复数相位和线性读出、平面控制及线性时不变控制 | [`fleet/dock.mt`](fleet/dock.mt)、[`fleet/stage.mt`](fleet/stage.mt)、[`fleet/recover.mt`](fleet/recover.mt) |
 
 质量、摩擦和伺服增益均为示例参数。Z3 验证语言及翻译属性。物理断言只覆盖特定仿真轨迹，无法证明实际设备的安全性。

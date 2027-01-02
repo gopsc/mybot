@@ -6,6 +6,35 @@ FAULTS = {"recover"}
 CARTS = ("east", "northwest", "southwest")
 
 
+def _check_commands(name, receipts, moves, radius):
+    """Follow each graph target through its node controller into the shared drive write."""
+    cursor = frame = 0
+    for tick, move in enumerate(moves[:-1]):
+        if name == "recover" and 100 <= tick < 112:
+            # The stuck drive writes directly, without a poll or controller.
+            assert receipts[cursor] is move
+            cursor += 1
+            continue
+        poll, graph, *controls = receipts[cursor:cursor+5]
+        assert receipts[cursor+5] is move, "expected one controller per cart"
+        cursor += 6
+        if name == "recover" and 112 <= tick < 152:
+            targets = [state[0] for state in graph["x_next"]]
+        else:
+            assert graph["frame"] == frame
+            frame += 1
+            targets = graph["states"]
+        poses = poll["sample"]["poses"]
+        for pose, goal, control, command in zip(poses, targets, controls, move["commands"], strict=True):
+            scale = radius / math.hypot(*goal)
+            distance = math.dist(pose[:2], [scale * v for v in goal])
+            phase = math.atan2(goal[1], goal[0]) - pose[2]
+            assert abs(control["formation_err"] - distance) < 1e-10, "fleet graph target distance"
+            assert abs(math.remainder(control["phase_err_rad"] - phase, math.tau)) < 1e-10, "fleet graph target angle"
+            assert math.dist(command, (control["vx"], control["vy"], control["yaw_rate"])) < 1e-10
+    assert len(receipts) == cursor + 2 and receipts[cursor] is moves[-1] and "sample" in receipts[-1]
+
+
 def verify(name, receipts, bot):
     target = 0.45 if name == "stage" else 0.60
     snapshot = bot.sim.snapshot()
@@ -21,6 +50,7 @@ def verify(name, receipts, bot):
     assert abs(snapshot["t"] - len(moves)*0.05) < 1e-8
     assert [r["next_tick"] for r in moves] == list(range(1, 1+len(moves)))
     assert moves[-1]["commands"] == [[0, 0, 0]]*3
+    _check_commands(name, receipts, moves, target)
     assert all(math.hypot(*cmd[:2]) <= 0.4+1e-12 and abs(cmd[2]) <= 1.5
                for move in moves for cmd in move["commands"])
     assert len(frames) == {"stage": 120, "dock": 100, "recover": 160}[name]

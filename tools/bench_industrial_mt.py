@@ -37,6 +37,8 @@ def build(job):
     data = ir.read_bytes()
     assert result["verified_z3"] and result["bytes"] == len(data)
     assert suite.VC <= result["proofs"].keys() and set(result["proofs"].values()) == {"unsat"}
+    if cell in suite.GRAPH_CELLS:
+        assert suite.GRAPH_VC <= result["proofs"].keys(), (cell, name)
     with binding.parse_assembly(data.decode()) as module:
         module.verify()
         obj.write_bytes(target_machine(module.triple, opt=2).emit_object(module))
@@ -86,6 +88,7 @@ def measure(cell, name, binary, repeat):
             samples[mode].append(elapsed)
     medians = {mode: median(values) for mode, values in samples.items()}
     return {"fault": name in suite.contracts(cell).FAULTS, "receipts": len(reference["receipts"]),
+            **suite.graph_usage(cell, reference["receipts"]),
             "echo": len(reference["echo"]), "metrics": reference["metrics"], "max_abs_delta": errors,
             "samples_ms": samples, "median_ms": medians,
             "speedup": {m: medians["interpreter"] / medians[m] for m in MODES[1:]}}

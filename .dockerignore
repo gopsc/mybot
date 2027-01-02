@@ -1,9 +1,11 @@
 .git
 .github
 .venv
+.tmp
 build
 dist
-docs
+docs/**
+!docs/mt-edge/manifest.schema.json
 tests
 *.egg-info
 __pycache__

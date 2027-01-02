@@ -2,13 +2,40 @@
 
 import math
 
-from pymybot.gain_graph import rotation_error
+from pymybot.gain_graph import propagate_rates, rotation_error
 
 FAULTS = {"delayed_hold", "overload"}
 
 
 def _rms(values):
     return math.hypot(*values) / math.sqrt(len(values))
+
+
+def _check_fusion(name, receipts, frames):
+    """Match delayed estimates to their source frames and commands to the physical writes."""
+    assert len(receipts) == 5 * len(frames) + (31 if name == "overload" else 0)
+    initial = receipts[0]["sample"]["obs"][0]
+    previous = 0
+    rates = []
+    for tick, frame in enumerate(frames):
+        poll, fusion, delivery, control, move = receipts[5*tick:5*tick+5]
+        assert fusion is frame and poll["tick"] == frame["frame"] == tick
+        assert move["next_tick"] == tick + 1
+        source = int(delivery["source_tick"])
+        assert previous <= source <= tick and source == delivery["source_tick"] == control["source_tick"]
+        assert control["age_ticks"] == tick - source
+        # Until the first packet arrives, tick zero may denote the initial raw reading.
+        bootstrap = source == 0 and math.dist(delivery["q"], initial) < 1e-10
+        assert bootstrap or math.dist(delivery["q"], frames[source]["q"]) < 1e-10, "delivered fusion differs from source"
+        expected = delivery["q"]
+        if name != "delayed_hold":
+            expected = propagate_rates(expected, rates[source:], .02, "zyx_hinge")
+        assert math.dist(control["q_pred"], expected) < 1e-10, "controller bypassed delivered fusion"
+        rates.append(poll["sample"]["rate"])
+        previous = source
+        assert math.dist(move["torque"], control["torque"]) < 1e-10
+        assert abs(move["position"][2] - (poll["sample"]["z"] + control["z_offset_m"])) < 1e-10
+    assert previous > 0, "no delivered fusion after startup"
 
 
 def verify(name, receipts, bot):
@@ -22,6 +49,7 @@ def verify(name, receipts, bot):
     assert not state["contact"] and state["pose"]["z"] > 0.05
     assert [m["next_tick"] for m in moves] == list(range(1, len(moves)+1))
     assert len(controls) == len(frames)
+    _check_fusion(name, receipts, frames)
     assert all(r["participants"] == 3 and r["all_participated"] for r in frames)
     floor = 0.06506609774 if name == "buff" else 3/4096
     assert min(r["min_weight"] for r in frames) >= floor-1e-15

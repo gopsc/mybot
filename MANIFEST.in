@@ -37,3 +37,6 @@ include .github/CONTRIBUTING.md
 include .github/CODE_OF_CONDUCT.md
 include .github/SECURITY.md
 include .github/SUPPORT.md
+include docs/mt-edge/*.json edge/host.c
+recursive-include edge/supervisor *.go go.mod
+recursive-include edge/mcu *.py *.c *.ld *.md *.sh *.txt *.conf

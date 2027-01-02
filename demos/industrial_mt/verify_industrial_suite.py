@@ -24,7 +24,9 @@ from pymybot.world_spec import load_world_spec
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parents[1]
 NATIVE = ("finishing", "inspection", "claw", "chute", "fleet")
-CELLS = (*NATIVE, "arm", "crane", "conveyor", "weld", "cnc")
+CELLS = (*NATIVE, "arm", "crane", "conveyor", "weld", "cnc", "lift", "gimbal")
+GRAPH_CELLS = {"finishing", "fleet", "lift", "gimbal"}
+GRAPH_VC = {"cir.graph_contracts", "llvm.graph_descriptor_integrity"}
 VC = {"cir.budget_cycles", "cir.row_atomicity", "cir.row_and_branch_refinement",
       "cir.expression_graphs", "cir.constant_folds", "llvm.budget_cycles", "llvm.fp_guards",
       "llvm.effect_order", "llvm.unwind_balance", "llvm.ssa_refinement"}
@@ -116,8 +118,11 @@ def translate(cell, name, baseline, script=None):
         assert response["verified_z3"] and response["bytes"] == len(ir) and b"define " in ir
         proofs = response["proofs"]
         expected = set(baseline) | VC
-        if any(x.startswith(("GainGraph(", "GraphControl(")) for x in check["action_blocks"]):
-            expected |= {"cir.graph_contracts", "llvm.graph_descriptor_integrity"}
+        blocks = check["action_blocks"]
+        if cell in GRAPH_CELLS:
+            assert any(x.startswith("GainGraph(") for x in blocks), (cell, name)
+        if any(x.startswith(("GainGraph(", "GraphControl(")) for x in blocks):
+            expected |= GRAPH_VC
         assert expected <= proofs.keys() and set(proofs.values()) == {"unsat"}
         assert set(response["stats"]["proofs_checked"]) == proofs.keys()
     return {"static": True, "cir_sha256": response["cir_sha256"], "llvm_sha256": digest(ir),
@@ -183,6 +188,15 @@ def replay(cell, name, backend, source=None):
     return {"receipts": receipts, "echo": echo.getvalue().splitlines(), "metrics": metrics, **observed}
 
 
+def graph_usage(cell, receipts):
+    """Report live fusion or consensus calls separately from controller calls."""
+    if cell not in GRAPH_CELLS:
+        return {}
+    frames = [r for r in receipts if "all_participated" in r]
+    assert frames and all(r["all_participated"] for r in frames), cell
+    return {"graph_frames": len(frames), "min_weight": min(r["min_weight"] for r in frames)}
+
+
 def verify(job):
     cell, name, baseline = job
     details = translate(cell, name, baseline)
@@ -193,6 +207,7 @@ def verify(job):
     data = json.dumps(a, sort_keys=True, allow_nan=False).encode()
     return {"cell": cell, "script": name, "fault": name in contracts(cell).FAULTS, **details,
             "max_abs_diff": delta, "exact_repeat": True, "run_sha256": digest(data),
+            **graph_usage(cell, a["receipts"]),
             **{k: len(v) if k in ("receipts", "echo") else v for k, v in a.items()}}
 
 
@@ -210,7 +225,7 @@ def main():
     baseline = language()
     work = [(c, n, baseline) for c, n in cases(args.cell or CELLS)]
     if not args.cell:
-        assert len(work) == 34 and sum(n in contracts(c).FAULTS for c, n, _ in work) == 14
+        assert len(work) == 40 and sum(n in contracts(c).FAULTS for c, n, _ in work) == 18
     results = []
     with ProcessPoolExecutor(args.jobs) as pool:
         for row in pool.map(verify, work):
